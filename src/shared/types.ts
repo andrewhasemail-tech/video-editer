@@ -105,6 +105,10 @@ export interface StoryframeApi {
   /** Stores the key encrypted by the system keychain; null removes it. */
   agentSetKey(provider: ProviderId, key: string | null): Promise<void>
   agentModels(provider: ProviderId): Promise<string[]>
+  /** Whether Claude Code is installed here and signed in to the user's claude.ai account. */
+  claudeStatus(): Promise<{ status: 'missing' | 'signed_out' | 'ready'; detail: string }>
+  /** Opens Claude Code's sign-in in its own window (it continues in the browser). */
+  claudeLogin(): Promise<void>
   agentSetActive(root: string | null, sceneId: string | null): Promise<void>
   agentSend(root: string, text: string, attach?: { sceneId: string; file: string }[]): Promise<void>
   agentStop(): Promise<void>

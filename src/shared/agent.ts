@@ -1,8 +1,12 @@
 import type { CamKey, ShotCamera, Vec3 } from './camera'
 import type { Shot } from './shots'
 
-/** Built-in agent providers. "local" is any OpenAI-compatible server, such as Ollama or LM Studio. */
+/**
+ * Built-in agent providers. "claudecode" runs the Claude Code program on this computer with the
+ * user's own claude.ai sign-in. "local" is any OpenAI-compatible server, such as Ollama or LM Studio.
+ */
 export const PROVIDERS = {
+  claudecode: { label: 'Claude (your Claude sign-in, no API key)', defaultModel: 'default', needsKey: false, baseURL: '' },
   anthropic: { label: 'Anthropic (Claude)', defaultModel: 'claude-opus-5-5', needsKey: true, baseURL: '' },
   openai: { label: 'OpenAI', defaultModel: '', needsKey: true, baseURL: '' },
   google: { label: 'Google (Gemini)', defaultModel: '', needsKey: true, baseURL: 'https://generativelanguage.googleapis.com/v1beta/openai/' },

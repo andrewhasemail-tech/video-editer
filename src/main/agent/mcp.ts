@@ -13,6 +13,10 @@ import { TOOL_DEFS, type ToolResult } from './tools'
 export class McpHttpServer {
   private server: http.Server | null = null
   private sessions = new Map<string, { transport: StreamableHTTPServerTransport; server: Server }>()
+  /** One-off tokens for agents the app starts itself (Claude Code), each with the name shown for it. */
+  readonly runTokens = new Map<string, string>()
+  /** Whether the shared token for outside agents is accepted. */
+  acceptMainToken = true
 
   constructor(
     private run: (name: string, input: Record<string, unknown>, source: string) => Promise<ToolResult>,
@@ -23,14 +27,14 @@ export class McpHttpServer {
     return !!this.server?.listening
   }
 
-  private makeServer(): Server {
+  private makeServer(label: string | null): Server {
     const server = new Server({ name: 'storyframe', version: this.version }, { capabilities: { tools: {} } })
     server.setRequestHandler(ListToolsRequestSchema, async () => ({
       tools: TOOL_DEFS.map((t) => ({ name: t.name, description: t.description, inputSchema: t.input_schema as unknown as { type: 'object' } }))
     }))
     server.setRequestHandler(CallToolRequestSchema, async (req) => {
       const client = server.getClientVersion()?.name ?? 'outside agent'
-      const r = await this.run(req.params.name, (req.params.arguments ?? {}) as Record<string, unknown>, `MCP: ${client}`)
+      const r = await this.run(req.params.name, (req.params.arguments ?? {}) as Record<string, unknown>, label ?? `MCP: ${client}`)
       return {
         isError: r.isError,
         content: [{ type: 'text' as const, text: r.text }, ...(r.images ?? []).map((im) => ({ type: 'image' as const, data: im.data, mimeType: im.mime }))]
@@ -50,7 +54,16 @@ export class McpHttpServer {
         // Web pages must not reach it: no browser origins, and only the local host names.
         if (req.headers.origin || !hosts.includes(req.headers.host ?? '')) return void res.writeHead(403).end()
         const auth = Buffer.from(String(req.headers.authorization ?? ''))
-        if (auth.length !== expected.length || !timingSafeEqual(auth, expected)) {
+        const same = (b: Buffer): boolean => auth.length === b.length && timingSafeEqual(auth, b)
+        let label: string | null = null
+        let ok = this.acceptMainToken && same(expected)
+        for (const [t, name] of this.runTokens) {
+          if (!ok && same(Buffer.from(`Bearer ${t}`))) {
+            ok = true
+            label = name
+          }
+        }
+        if (!ok) {
           return void res.writeHead(401, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: 'Missing or wrong Storyframe token' }))
         }
         let body: unknown
@@ -70,7 +83,7 @@ export class McpHttpServer {
           if (req.method !== 'POST' || !isInitializeRequest(body)) {
             return void res.writeHead(400, { 'Content-Type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32000, message: 'No valid session' }, id: null }))
           }
-          const server = this.makeServer()
+          const server = this.makeServer(label)
           const transport: StreamableHTTPServerTransport = new StreamableHTTPServerTransport({
             sessionIdGenerator: () => randomUUID(),
             onsessioninitialized: (id) => void this.sessions.set(id, { transport, server }),

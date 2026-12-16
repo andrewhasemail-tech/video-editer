@@ -190,7 +190,8 @@ const hub = new AgentHub({
     await b.request('build_set', { blend, starter: STARTER_SET, set }, 300_000)
   },
   syncCameras: async (root, sceneId) => void (await syncCamerasFor(root, sceneId)),
-  version: app.getVersion()
+  version: app.getVersion(),
+  claudeWorkDir: path.join(app.getPath('userData'), 'claude-run')
 })
 
 const IMAGE_TYPES: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif' }
@@ -218,6 +219,8 @@ function registerAgentIpc(): void {
   ipcMain.handle('agentUpdateSettings', (_e, patch) => hub.updateSettings(patch))
   ipcMain.handle('agentSetKey', (_e, provider: ProviderId, key: string | null) => hub.setKey(provider, key))
   ipcMain.handle('agentModels', (_e, provider: ProviderId) => hub.models(provider))
+  ipcMain.handle('claudeStatus', () => hub.claudeStatus())
+  ipcMain.handle('claudeLogin', () => hub.claudeLogin())
   ipcMain.handle('agentSetActive', (_e, root: string | null, sceneId: string | null) => hub.setActive(root, sceneId))
   ipcMain.handle('agentNewChat', () => hub.newChat())
   ipcMain.handle('agentStop', () => hub.stop())

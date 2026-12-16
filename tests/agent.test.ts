@@ -5,6 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { AgentHub, type StoredAgentSettings } from '../src/main/agent/hub'
+import { claudeArgs, cleanEnv, readEvent, type ReadState } from '../src/main/agent/claudecode'
 import { applyTextEdit, parseCamKeyLoose, parseSetSpec } from '../src/shared/agent'
 import { listScenes } from '../src/shared/binder'
 import type { ProjectMeta } from '../src/shared/types'
@@ -33,6 +34,41 @@ describe('agent input cleaning', () => {
     expect(applyTextEdit('a b a', 'a', 'c')).toBeNull()
     expect(applyTextEdit('a b', 'z', 'c')).toBeNull()
     expect(applyTextEdit('a b', '', 'c')).toBeNull()
+  })
+})
+
+describe('Claude Code runner', () => {
+  it('runs with only Storyframe tools and no API key in the environment', () => {
+    const args = claudeArgs({ model: 'default', systemPrompt: 'hi', resume: null }, '/tmp/c.json')
+    expect(args).toEqual(expect.arrayContaining(['-p', '--strict-mcp-config', '--mcp-config', '/tmp/c.json', '--allowedTools', 'mcp__storyframe__*', '--setting-sources', 'project']))
+    expect(args[args.indexOf('--tools') + 1]).toBe('')
+    expect(args).not.toContain('--model')
+    expect(claudeArgs({ model: 'sonnet', systemPrompt: '', resume: 's1' }, 'x').join(' ')).toContain('--model sonnet --resume s1')
+    process.env.ANTHROPIC_API_KEY_TEST = 'x'
+    process.env.CLAUDE_TEST_VAR = 'x'
+    const env = cleanEnv()
+    expect(env.ANTHROPIC_API_KEY_TEST).toBeUndefined()
+    expect(env.CLAUDE_TEST_VAR).toBeUndefined()
+    expect(env.PATH).toBe(process.env.PATH)
+    delete process.env.ANTHROPIC_API_KEY_TEST
+    delete process.env.CLAUDE_TEST_VAR
+  })
+
+  it('reads streamed text, tool use and the result', () => {
+    const parts: unknown[] = []
+    let changes = 0
+    const st: ReadState = { text: null, sessionId: null, error: null }
+    const out = { part: (p: never) => void parts.push(p), changed: () => void changes++ }
+    const ev = (e: unknown): void => readEvent(JSON.stringify(e), st, out)
+    ev({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Hel' } } })
+    ev({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'lo' } } })
+    ev({ type: 'stream_event', event: { type: 'content_block_start', content_block: { type: 'tool_use', name: 'mcp__storyframe__read_scene' } } })
+    ev({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Done' } } })
+    readEvent('not json', st, out)
+    ev({ type: 'result', is_error: false, session_id: 'abc' })
+    expect(parts).toEqual([{ type: 'text', text: 'Hello' }, { type: 'tool', name: 'read_scene', summary: '', ok: true }, { type: 'text', text: 'Done' }])
+    expect(changes).toBe(1)
+    expect(st).toMatchObject({ sessionId: 'abc', error: null })
   })
 })
 
@@ -68,7 +104,8 @@ describe('agent hub over MCP', () => {
       writeSettings: async (s) => void (stored = s),
       buildSet: async (_r, _s, set) => void built.push(set),
       syncCameras: async () => undefined,
-      version: 'test'
+      version: 'test',
+      claudeWorkDir: path.join(os.tmpdir(), 'sf-claude-run')
     })
     await hub.init()
     hub.setActive(root, scene.id)
@@ -134,6 +171,55 @@ describe('agent hub over MCP', () => {
     const kinds = Object.fromEntries(hub.getState().proposals.map((p) => [p.kind, p.status]))
     expect(kinds).toEqual({ environment: 'accepted', edit: 'pending' })
     await client.close()
+  })
+
+  it.skipIf(process.platform === 'win32')('runs Claude Code with a one-off token that reaches the tools', async () => {
+    // A stand-in for the claude program: reads the MCP config it was given, calls a tool, streams a reply.
+    const bin = path.join(dir, 'bin')
+    await fs.mkdir(bin)
+    const sdk = path.resolve(__dirname, '../node_modules/@modelcontextprotocol/sdk/dist/cjs/client')
+    await fs.writeFile(
+      path.join(bin, 'claude'),
+      `#!/usr/bin/env node
+const fs = require('fs')
+const { Client } = require(${JSON.stringify(sdk + '/index.js')})
+const { StreamableHTTPClientTransport } = require(${JSON.stringify(sdk + '/streamableHttp.js')})
+const args = process.argv.slice(2)
+const cfg = JSON.parse(fs.readFileSync(args[args.indexOf('--mcp-config') + 1], 'utf8')).mcpServers.storyframe
+let input = ''
+process.stdin.on('data', (d) => (input += d))
+process.stdin.on('end', async () => {
+  const msg = JSON.parse(input).message.content.at(-1).text
+  const out = (e) => process.stdout.write(JSON.stringify(e) + '\\n')
+  const c = new Client({ name: 'claude-code', version: '1' })
+  await c.connect(new StreamableHTTPClientTransport(new URL(cfg.url), { requestInit: { headers: cfg.headers } }))
+  out({ type: 'stream_event', event: { type: 'content_block_start', content_block: { type: 'tool_use', name: 'mcp__storyframe__list_scenes' } } })
+  const r = await c.callTool({ name: 'list_scenes', arguments: {} })
+  await c.close()
+  out({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'You said ' + msg + '. ' + (r.isError ? 'error' : 'ok') + ' ' + (process.env.ANTHROPIC_API_KEY ? 'KEY' : 'nokey') + ' ' + (args.includes('--resume') ? 'resumed' : 'new') } } })
+  out({ type: 'result', is_error: false, session_id: 'sess-1' })
+})
+`,
+      { mode: 0o755 }
+    )
+    const oldPath = process.env.PATH
+    process.env.PATH = `${bin}${path.delimiter}${oldPath}`
+    process.env.ANTHROPIC_API_KEY = 'should-not-pass'
+    try {
+      expect(hub.settings().provider).toBe('claudecode')
+      await hub.updateSettings({ mcpEnabled: false })
+      await hub.send('hello')
+      await hub.send('again')
+    } finally {
+      process.env.PATH = oldPath
+      delete process.env.ANTHROPIC_API_KEY
+    }
+    const st = hub.getState()
+    const texts = st.messages.filter((m) => m.role === 'assistant').map((m) => m.parts.map((p) => (p.type === 'text' ? p.text : `[${p.type === 'tool' ? p.name : ''}]`)).join(''))
+    expect(texts).toEqual(['[list_scenes]You said hello. ok nokey new', '[list_scenes]You said again. ok nokey resumed'])
+    expect(st.activity[0]).toMatchObject({ source: 'Claude', tool: 'list_scenes', ok: true })
+    // Outside agents are off, and the run's token is gone.
+    await expect(connect(stored.mcpToken!)).rejects.toThrow()
   })
 
   it('keeps keys encrypted and a new token locks out the old one', async () => {

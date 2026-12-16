@@ -3,7 +3,8 @@ import { PROVIDERS, applyTextEdit, type AgentSettings, type AgentState, type Cha
 import { findNode } from '../../shared/binder'
 import { newShot } from '../../shared/shots'
 import * as project from '../project'
-import { Conversation, listModels } from './llm'
+import { claudeLogin, claudeStatus, findClaude, runClaude, type ClaudeStatus } from './claudecode'
+import { Conversation, SYSTEM_PROMPT, listModels } from './llm'
 import { McpHttpServer } from './mcp'
 import { runTool, summarize, type ToolResult, type ToolServices } from './tools'
 
@@ -18,6 +19,8 @@ export interface HubDeps extends Omit<ToolServices, 'propose' | 'active'> {
   buildSet(root: string, sceneId: string, set: unknown): Promise<void>
   syncCameras(root: string, sceneId: string): Promise<void>
   version: string
+  /** An empty folder Claude Code runs in. */
+  claudeWorkDir: string
 }
 
 export interface StoredAgentSettings {
@@ -41,6 +44,8 @@ export class AgentHub {
   private stored: StoredAgentSettings = {}
   private mcp: McpHttpServer
   private mcpError = ''
+  /** Claude Code conversation to resume, per project. */
+  private claudeSession: string | null = null
 
   constructor(private deps: HubDeps) {
     this.mcp = new McpHttpServer((name, input, source) => this.tool(name, input, source), deps.version)
@@ -52,11 +57,12 @@ export class AgentHub {
       this.stored.mcpToken = randomBytes(24).toString('base64url')
       await this.deps.writeSettings(this.stored)
     }
-    if (this.stored.mcpEnabled ?? true) await this.startMcp()
+    await this.startMcp()
   }
 
   private async startMcp(): Promise<void> {
     try {
+      this.mcp.acceptMainToken = this.stored.mcpEnabled ?? true
       await this.mcp.start(this.stored.mcpPort ?? 47321, this.stored.mcpToken!)
       this.mcpError = ''
     } catch (e) {
@@ -67,15 +73,15 @@ export class AgentHub {
   settings(): AgentSettings & { mcpError: string } {
     const s = this.stored
     return {
-      provider: s.provider ?? 'anthropic',
-      models: { anthropic: PROVIDERS.anthropic.defaultModel, ...s.models },
+      provider: s.provider ?? 'claudecode',
+      models: { claudecode: PROVIDERS.claudecode.defaultModel, anthropic: PROVIDERS.anthropic.defaultModel, ...s.models },
       localURL: s.localURL ?? PROVIDERS.local.baseURL,
       hasKey: Object.fromEntries(Object.entries(s.keys ?? {}).map(([k, v]) => [k, !!v])),
       autoApplyBlender: s.autoApplyBlender ?? false,
       mcpEnabled: s.mcpEnabled ?? true,
       mcpPort: s.mcpPort ?? 47321,
       mcpToken: s.mcpToken ?? '',
-      mcpRunning: this.mcp.running,
+      mcpRunning: this.mcp.running && this.mcp.acceptMainToken,
       mcpError: this.mcpError
     }
   }
@@ -92,9 +98,13 @@ export class AgentHub {
     if (patch.newToken) s.mcpToken = randomBytes(24).toString('base64url')
     await this.deps.writeSettings(s)
     const after = this.settings()
-    if (before.provider !== after.provider || before.models[before.provider] !== after.models[after.provider] || before.localURL !== after.localURL) this.convo = null
-    if (!after.mcpEnabled) await this.mcp.stop()
-    else if (!this.mcp.running || before.mcpPort !== after.mcpPort || patch.newToken) await this.startMcp()
+    if (before.provider !== after.provider || before.models[before.provider] !== after.models[after.provider] || before.localURL !== after.localURL) {
+      this.convo = null
+      this.claudeSession = null
+    }
+    // The server also serves Claude Code runs, so it keeps running; the setting decides whether outside agents get in.
+    this.mcp.acceptMainToken = after.mcpEnabled
+    if (!this.mcp.running || before.mcpPort !== after.mcpPort || patch.newToken) await this.startMcp()
     return this.settings()
   }
 
@@ -115,12 +125,22 @@ export class AgentHub {
   }
 
   async models(provider: ProviderId): Promise<string[]> {
+    if (provider === 'claudecode') return ['default', 'opus', 'sonnet', 'haiku', 'claude-opus-5-5', 'claude-sonnet-5-5']
     return listModels(this.config(provider))
+  }
+
+  claudeStatus(): Promise<{ status: ClaudeStatus; detail: string }> {
+    return claudeStatus()
+  }
+
+  claudeLogin(): void {
+    claudeLogin()
   }
 
   setActive(root: string | null, sceneId: string | null): void {
     if (this.activeProject?.root !== root) {
       this.convo = null
+      this.claudeSession = null
       this.state = { ...this.state, messages: [] }
       this.push()
     }
@@ -138,6 +158,7 @@ export class AgentHub {
   newChat(): void {
     this.abort?.abort()
     this.convo = null
+    this.claudeSession = null
     this.state = { ...this.state, messages: [], busy: false }
     this.push()
   }
@@ -167,6 +188,7 @@ export class AgentHub {
     if (this.state.busy) throw new Error('The agent is still working on the last message')
     const cfg = this.config()
     if (!cfg.model) throw new Error('Pick a model in the agent settings first')
+    if (cfg.provider === 'claudecode') return this.sendClaude(text, images, cfg.model)
     if (!this.convo) this.convo = Conversation.create(cfg)
     const convo = this.convo
     const source = `${PROVIDERS[cfg.provider].label.replace(/ \(.*\)$/, '')} (${cfg.model})`
@@ -190,6 +212,48 @@ export class AgentHub {
       const msg = abort.signal.aborted ? 'Stopped.' : e instanceof Error ? e.message : String(e)
       this.state.messages = [...this.state.messages, { role: 'error', parts: [{ type: 'text', text: msg }] }]
     } finally {
+      this.state.busy = false
+      this.abort = null
+      this.push()
+    }
+  }
+
+  /** One message through Claude Code with the user's own sign-in; its tools come back through the MCP server. */
+  private async sendClaude(text: string, images: { mime: string; data: string; url?: string }[], model: string): Promise<void> {
+    const bin = findClaude()
+    if (!bin) throw new Error('Claude Code is not installed on this computer. Install it, or pick another provider in the agent settings.')
+    if (!this.mcp.running) await this.startMcp()
+    if (!this.mcp.running) throw new Error(`Storyframe's tool server is not running: ${this.mcpError}`)
+    const source = model === 'default' ? 'Claude' : `Claude (${model})`
+    const token = randomBytes(24).toString('base64url')
+    const reply: ChatMessage = { role: 'assistant', parts: [] }
+    this.state.messages = [...this.state.messages, { role: 'user', parts: [...images.filter((i) => i.url).map((i) => ({ type: 'image' as const, url: i.url! })), { type: 'text', text }] }, reply]
+    this.state.busy = true
+    this.push()
+    const abort = new AbortController()
+    this.abort = abort
+    this.mcp.runTokens.set(token, source)
+    try {
+      this.claudeSession = await runClaude({
+        bin,
+        model,
+        systemPrompt: SYSTEM_PROMPT,
+        mcpUrl: `http://127.0.0.1:${this.settings().mcpPort}/mcp`,
+        token,
+        resume: this.claudeSession,
+        text,
+        images: images.map(({ mime, data }) => ({ mime, data })),
+        part: (p) => (reply.parts.push(p), this.push()),
+        changed: () => this.push(),
+        signal: abort.signal,
+        workDir: this.deps.claudeWorkDir
+      })
+    } catch (e) {
+      this.claudeSession = null
+      const msg = abort.signal.aborted ? 'Stopped.' : e instanceof Error ? e.message : String(e)
+      this.state.messages = [...this.state.messages, { role: 'error', parts: [{ type: 'text', text: msg }] }]
+    } finally {
+      this.mcp.runTokens.delete(token)
       this.state.busy = false
       this.abort = null
       this.push()

@@ -42,9 +42,14 @@ On Windows, `powershell -ExecutionPolicy Bypass -File scripts\desktop-shortcut.p
   renders the camera move to `Scenes/<scene>/Takes/4B_take1.mp4` with live frame progress and
   Cancel. Play it in place, then **Approve** to file it in `Approved/` (the shot is marked
   approved) or **Reject** to move it to `Trash/Rejected takes/`. `takes.json` lists them.
-- **Agent panel:** chat with a built-in agent on Anthropic (Claude), OpenAI, Google (Gemini) or
-  any OpenAI-compatible local server (Ollama, LM Studio). Pick the provider and model and paste a
-  key in **Settings**; keys are encrypted with the system keychain and never reach the window.
+- **Agent panel:** chat with a built-in agent. By default it is **Claude through your own
+  Claude sign-in**: Storyframe runs the Claude Code program on this computer (`claude -p`) with
+  your claude.ai plan, so no API key is needed; **Sign in** in Settings opens Claude's sign-in if
+  you aren't. Claude Code's own tools are switched off for these runs, so Claude can only use
+  Storyframe's tools, reached through the local MCP server with a token made for each run.
+  Other providers ask for an API key: Anthropic API, OpenAI, Google (Gemini) or any
+  OpenAI-compatible local server (Ollama, LM Studio). Keys are encrypted with the system
+  keychain and never reach the window.
   The agent reads the scene, proposes shots, frames shot cameras, builds Blender sets, looks at
   reference pictures and renders previews to check its work. Changes it wants to make land in
   **Suggestions** with Accept / Reject; script and shot-list changes always ask, camera and set
