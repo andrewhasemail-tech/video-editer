@@ -1,0 +1,174 @@
+import { promises as fs } from 'node:fs'
+import path from 'node:path'
+import { countWords, findNode, listScenes, newId, sceneFileName } from '../shared/binder'
+import type { BinderNode, ProjectInfo, ProjectMeta } from '../shared/types'
+
+/**
+ * Project folder layout (one folder per project):
+ *
+ *   project.json            binder, saved layouts
+ *   Draft/<NN Title>.md     scene text
+ *   Scenes/<NN Title>/      shots.json, references/, Approved/
+ *   Research/
+ *   Trash/                  scenes removed from the binder
+ */
+export const META_FILE = 'project.json'
+
+async function exists(p: string): Promise<boolean> {
+  try {
+    await fs.access(p)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** Writes through a temporary file and a rename, so a crash never leaves half a file. */
+export async function writeFileAtomic(file: string, data: string): Promise<void> {
+  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`
+  await fs.writeFile(tmp, data, 'utf8')
+  await fs.rename(tmp, file)
+}
+
+export function defaultMeta(name: string): ProjectMeta {
+  const act = newId()
+  return {
+    format: 1,
+    name,
+    binder: [
+      {
+        id: newId(),
+        kind: 'folder',
+        title: 'Draft',
+        children: [{ id: act, kind: 'folder', title: 'Act One', children: [{ id: newId(), kind: 'scene', title: 'Scene 1' }] }]
+      },
+      { id: newId(), kind: 'folder', title: 'Characters', children: [] },
+      { id: newId(), kind: 'folder', title: 'Locations', children: [] }
+    ],
+    layouts: {}
+  }
+}
+
+export async function createProject(parentDir: string, name: string): Promise<ProjectInfo> {
+  const clean = name.trim()
+  if (!clean) throw new Error('Give the project a name')
+  if (/[\\/:*?"<>|]/.test(clean)) throw new Error('Project names cannot contain \\ / : * ? " < > |')
+  const root = path.join(parentDir, clean)
+  if (await exists(root)) {
+    const entries = await fs.readdir(root)
+    if (entries.length > 0) throw new Error(`A folder named "${clean}" already exists there and is not empty`)
+  }
+  await fs.mkdir(root, { recursive: true })
+  for (const dir of ['Draft', 'Scenes', 'Research']) await fs.mkdir(path.join(root, dir), { recursive: true })
+  const meta = await saveProject(root, defaultMeta(clean))
+  return { root, meta, wordCounts: await readWordCounts(root, meta) }
+}
+
+export async function loadProject(root: string): Promise<ProjectInfo> {
+  const raw = await fs.readFile(path.join(root, META_FILE), 'utf8')
+  const meta = JSON.parse(raw) as ProjectMeta
+  if (meta.format !== 1 || !Array.isArray(meta.binder)) throw new Error('This folder is not a Storyframe project')
+  meta.layouts ??= {}
+  const synced = await saveProject(root, meta)
+  return { root, meta: synced, wordCounts: await readWordCounts(root, synced) }
+}
+
+/**
+ * Brings the files on disk in line with the binder, then writes project.json.
+ * Scenes are numbered in reading order, so adding, moving or renaming a scene renames its
+ * Draft file and Scenes folder. Renames go through temporary names so two scenes can swap.
+ */
+export async function saveProject(root: string, meta: ProjectMeta): Promise<ProjectMeta> {
+  const draft = path.join(root, 'Draft')
+  const scenesDir = path.join(root, 'Scenes')
+  await fs.mkdir(draft, { recursive: true })
+  await fs.mkdir(scenesDir, { recursive: true })
+
+  const next: ProjectMeta = structuredClone(meta)
+  const scenes = listScenes(next.binder)
+  const moves: { node: BinderNode; from?: string; to: string }[] = scenes.map((node, i) => ({
+    node,
+    from: node.file,
+    to: sceneFileName(i, node.title, scenes.length)
+  }))
+
+  // Phase 1: move every renamed scene's files to a temporary name.
+  const stamp = `.moving-${Date.now()}`
+  for (const m of moves) {
+    if (!m.from || m.from === m.to) continue
+    const mdFrom = path.join(draft, `${m.from}.md`)
+    const dirFrom = path.join(scenesDir, m.from)
+    if (await exists(mdFrom)) await fs.rename(mdFrom, path.join(draft, `${m.node.id}${stamp}.md`))
+    if (await exists(dirFrom)) await fs.rename(dirFrom, path.join(scenesDir, `${m.node.id}${stamp}`))
+  }
+  // Phase 2: temporary names to final names, and create whatever is missing.
+  for (const m of moves) {
+    const mdTmp = path.join(draft, `${m.node.id}${stamp}.md`)
+    const dirTmp = path.join(scenesDir, `${m.node.id}${stamp}`)
+    const md = path.join(draft, `${m.to}.md`)
+    const dir = path.join(scenesDir, m.to)
+    if (await exists(mdTmp)) await fs.rename(mdTmp, md)
+    if (await exists(dirTmp)) await fs.rename(dirTmp, dir)
+    if (!(await exists(md))) await fs.writeFile(md, '', 'utf8')
+    await fs.mkdir(path.join(dir, 'references'), { recursive: true })
+    await fs.mkdir(path.join(dir, 'Approved'), { recursive: true })
+    const shots = path.join(dir, 'shots.json')
+    if (!(await exists(shots))) await fs.writeFile(shots, JSON.stringify({ format: 1, shots: [] }, null, 2) + '\n', 'utf8')
+    m.node.file = m.to
+  }
+
+  await writeFileAtomic(path.join(root, META_FILE), JSON.stringify(next, null, 2) + '\n')
+  return next
+}
+
+/** Moves the files of scenes that are no longer in the binder into Trash/, never deleting them. */
+export async function trashOrphans(root: string, before: ProjectMeta, after: ProjectMeta): Promise<string[]> {
+  const kept = new Set(listScenes(after.binder).map((s) => s.id))
+  const gone = listScenes(before.binder).filter((s) => !kept.has(s.id) && s.file)
+  if (gone.length === 0) return []
+  const trash = path.join(root, 'Trash', new Date().toISOString().replace(/[:.]/g, '-'))
+  await fs.mkdir(trash, { recursive: true })
+  for (const s of gone) {
+    const md = path.join(root, 'Draft', `${s.file}.md`)
+    const dir = path.join(root, 'Scenes', s.file!)
+    if (await exists(md)) await fs.rename(md, path.join(trash, `${s.file}.md`))
+    if (await exists(dir)) await fs.rename(dir, path.join(trash, s.file!))
+  }
+  return gone.map((s) => s.id)
+}
+
+/**
+ * The main process is the authority on which file each scene lives in: copy those names onto an
+ * incoming binder by scene id, so a renderer that saved with stale names cannot lose a file.
+ */
+export function carryFiles(before: ProjectMeta, incoming: ProjectMeta): ProjectMeta {
+  const files = new Map(listScenes(before.binder).map((s) => [s.id, s.file]))
+  const next = structuredClone(incoming)
+  for (const s of listScenes(next.binder)) s.file = files.get(s.id)
+  return next
+}
+
+function scenePath(root: string, meta: ProjectMeta, sceneId: string): string {
+  const node = findNode(meta.binder, sceneId)
+  if (!node || node.kind !== 'scene' || !node.file) throw new Error('Scene not found')
+  return path.join(root, 'Draft', `${node.file}.md`)
+}
+
+export async function readScene(root: string, meta: ProjectMeta, sceneId: string): Promise<string> {
+  try {
+    return await fs.readFile(scenePath(root, meta, sceneId), 'utf8')
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return ''
+    throw e
+  }
+}
+
+export async function writeScene(root: string, meta: ProjectMeta, sceneId: string, markdown: string): Promise<void> {
+  await writeFileAtomic(scenePath(root, meta, sceneId), markdown)
+}
+
+export async function readWordCounts(root: string, meta: ProjectMeta): Promise<Record<string, number>> {
+  const counts: Record<string, number> = {}
+  for (const s of listScenes(meta.binder)) counts[s.id] = countWords(await readScene(root, meta, s.id))
+  return counts
+}
