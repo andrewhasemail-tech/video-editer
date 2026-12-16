@@ -16,6 +16,7 @@ export function ShotsPanel(_: IDockviewPanelProps): ReactNode {
   const [rendering, setRendering] = useState<{ shotId: string; quality: TakeQuality | 'export' } | null>(null)
   const [lastStill, setLastStill] = useState<Record<string, boolean>>({})
   const [exported, setExported] = useState<{ shotId: string; label: string; files: string[] } | null>(null)
+  const [exportQuality, setExportQuality] = useState<'quick' | 'final'>(() => (localStorage.getItem('storyframe.exportQuality') === 'final' ? 'final' : 'quick'))
   const [progress, setProgress] = useState<RenderProgress | null>(null)
   const [takeError, setTakeError] = useState<string | null>(null)
   const scenes = listScenes(meta.binder)
@@ -96,7 +97,6 @@ export function ShotsPanel(_: IDockviewPanelProps): ReactNode {
       setRendering(null)
     }
   }
-  const [exportQuality, setExportQuality] = useState<'quick' | 'final'>(() => (localStorage.getItem('storyframe.exportQuality') === 'final' ? 'final' : 'quick'))
   const exportShot = async (shotId: string, label: string, last: boolean): Promise<void> => {
     setTakeError(null)
     setExported(null)

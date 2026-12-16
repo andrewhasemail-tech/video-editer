@@ -12,14 +12,23 @@ import { ShotsPanel } from './panels/Shots'
 import { ReferencesPanel } from './panels/References'
 import { ViewportPanel } from './panels/Viewport'
 import { AgentPanel } from './panels/Agent'
+import { PanelBoundary } from './PanelBoundary'
+
+const guard =
+  (id: PanelId, Panel: (p: IDockviewPanelProps) => ReactNode) =>
+  (p: IDockviewPanelProps): ReactNode => (
+    <PanelBoundary name={PANELS[id]}>
+      <Panel {...p} />
+    </PanelBoundary>
+  )
 
 const components: Record<PanelId, (p: IDockviewPanelProps) => ReactNode> = {
-  binder: BinderPanel,
-  editor: EditorPanel,
-  shots: ShotsPanel,
-  references: ReferencesPanel,
-  viewport: ViewportPanel,
-  agent: AgentPanel
+  binder: guard('binder', BinderPanel),
+  editor: guard('editor', EditorPanel),
+  shots: guard('shots', ShotsPanel),
+  references: guard('references', ReferencesPanel),
+  viewport: guard('viewport', ViewportPanel),
+  agent: guard('agent', AgentPanel)
 }
 
 /** Where the panels folded into the left rail are kept, inside project.json's layouts. */
