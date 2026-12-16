@@ -13,7 +13,18 @@ const api: StoryframeApi = {
   revealInFolder: (root, id) => ipcRenderer.invoke('revealInFolder', root, id),
   readShots: (root, id) => ipcRenderer.invoke('readShots', root, id),
   writeShots: (root, id, shots) => ipcRenderer.invoke('writeShots', root, id, shots),
-  exportShots: (root, id, format) => ipcRenderer.invoke('exportShots', root, id, format)
+  exportShots: (root, id, format) => ipcRenderer.invoke('exportShots', root, id, format),
+  blenderStatus: () => ipcRenderer.invoke('blenderStatus'),
+  blenderStart: () => ipcRenderer.invoke('blenderStart'),
+  blenderChoose: () => ipcRenderer.invoke('blenderChoose'),
+  onBlenderStatus: (cb) => {
+    const fn = (_e: Electron.IpcRendererEvent, s: Parameters<typeof cb>[0]): void => cb(s)
+    ipcRenderer.on('blenderStatus', fn)
+    return () => void ipcRenderer.removeListener('blenderStatus', fn)
+  },
+  loadSet: (root, id) => ipcRenderer.invoke('loadSet', root, id),
+  syncCameras: (root, id) => ipcRenderer.invoke('syncCameras', root, id),
+  renderFrame: (root, id, key) => ipcRenderer.invoke('renderFrame', root, id, key)
 }
 
 contextBridge.exposeInMainWorld('storyframe', api)

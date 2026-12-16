@@ -102,7 +102,7 @@ export function ShotsPanel(_: IDockviewPanelProps): ReactNode {
                 <div className="shot-sum" onClick={() => selectShot(open ? null : s.id)}>
                   <div className="shot-desc">{s.description || <span className="muted">No description</span>}</div>
                   <div className="muted small">
-                    {s.type} · {s.lens}mm · {s.move} · {s.length}s
+                    {s.type} · {s.lens}mm · {s.move} · {s.length}s{s.camera ? (s.camera.end ? ' · camera move set' : ' · camera set') : ''}
                   </div>
                 </div>
                 <span className={`pill ${s.status}`}>{STATUS_LABEL[s.status]}</span>

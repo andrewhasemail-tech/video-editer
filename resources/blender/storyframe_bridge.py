@@ -1,0 +1,347 @@
+"""Storyframe bridge: runs inside Blender in the background and takes commands from the app.
+
+Started by the app as:
+    blender --background --factory-startup --python storyframe_bridge.py -- --token <secret>
+
+It listens on 127.0.0.1 on a free port, prints "STORYFRAME_READY <port>" and then serves one
+connection at a time. Each request is one line of JSON: {"id", "token", "cmd", "args"}, and each
+reply is one line: {"id", "ok", "result"} or {"id", "ok": false, "error"}.
+
+Everything runs on Blender's main thread, so commands are handled one after another. The open
+.blend file is saved after every change and never on a switch, so a scene folder renamed by the
+app is never written back under its old name.
+"""
+
+import json
+import math
+import os
+import socket
+import sys
+import traceback
+
+import bpy  # first: when bpy is a Python module, it provides bmesh and mathutils
+import bmesh
+from mathutils import Vector
+
+FPS = 24
+SENSOR_WIDTH = 36.0
+CAMERA_PREFIX = "SF_"
+PREVIEW_CAMERA = "SF__preview"
+
+
+def parse_args():
+    argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
+    opts = {"token": "", "port": 0}
+    i = 0
+    while i < len(argv):
+        if argv[i] == "--token" and i + 1 < len(argv):
+            opts["token"] = argv[i + 1]
+            i += 1
+        elif argv[i] == "--port" and i + 1 < len(argv):
+            opts["port"] = int(argv[i + 1])
+            i += 1
+        i += 1
+    return opts
+
+
+# ---------------------------------------------------------------- file handling
+
+def current_path():
+    return os.path.normcase(os.path.abspath(bpy.data.filepath)) if bpy.data.filepath else ""
+
+
+def no_backups():
+    # Factory settings turn .blend1 backups back on, so this runs before every save.
+    try:
+        bpy.context.preferences.filepaths.save_version = 0
+    except Exception:
+        pass
+
+
+def save():
+    no_backups()
+    bpy.ops.wm.save_as_mainfile(filepath=bpy.data.filepath, check_existing=False)
+
+
+def reset_empty():
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+
+
+def set_color(mat, rgb):
+    mat.diffuse_color = (rgb[0], rgb[1], rgb[2], 1.0)
+    try:
+        if not mat.node_tree:
+            mat.use_nodes = True
+        bsdf = mat.node_tree.nodes.get("Principled BSDF")
+        if bsdf:
+            bsdf.inputs["Base Color"].default_value = (rgb[0], rgb[1], rgb[2], 1.0)
+            bsdf.inputs["Roughness"].default_value = 0.8
+    except Exception:  # Older or newer node layouts: the viewport colour is still set.
+        pass
+
+
+def add_box(scene, box):
+    mesh = bpy.data.meshes.new(box["name"])
+    bm = bmesh.new()
+    bmesh.ops.create_cube(bm, size=1.0)
+    sx, sy, sz = box["size"]
+    for v in bm.verts:
+        v.co.x *= sx
+        v.co.y *= sy
+        v.co.z *= sz
+    bm.to_mesh(mesh)
+    bm.free()
+    obj = bpy.data.objects.new(box["name"], mesh)
+    obj.location = box["pos"]
+    mat = bpy.data.materials.new(box["name"])
+    set_color(mat, box["color"])
+    mesh.materials.append(mat)
+    scene.collection.objects.link(obj)
+    return obj
+
+
+def build_starter(boxes):
+    scene = bpy.context.scene
+    scene.render.fps = FPS
+    scene.render.resolution_x = 1920
+    scene.render.resolution_y = 1080
+    for box in boxes:
+        add_box(scene, box)
+    sun_data = bpy.data.lights.new("Sun", type="SUN")
+    sun_data.energy = 3.0
+    sun = bpy.data.objects.new("Sun", sun_data)
+    sun.rotation_euler = (math.radians(50), math.radians(10), math.radians(35))
+    scene.collection.objects.link(sun)
+    world = bpy.data.worlds.new("World")
+    world.color = (0.05, 0.06, 0.09)
+    try:
+        if not world.node_tree:
+            world.use_nodes = True
+        bg = world.node_tree.nodes.get("Background")
+        if bg:
+            bg.inputs["Color"].default_value = (0.05, 0.06, 0.09, 1.0)
+            bg.inputs["Strength"].default_value = 1.0
+    except Exception:
+        pass
+    scene.world = world
+
+
+def open_set(path, starter=None):
+    """Opens the scene's .blend, creating it with the starter set when it does not exist yet."""
+    path = os.path.abspath(path)
+    if current_path() == os.path.normcase(path):
+        return {"created": False}
+    if os.path.exists(path):
+        bpy.ops.wm.open_mainfile(filepath=path)
+        return {"created": False}
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    reset_empty()
+    build_starter(starter or [])
+    no_backups()
+    bpy.ops.wm.save_as_mainfile(filepath=path, check_existing=False)
+    return {"created": True}
+
+
+def require_open(args):
+    open_set(args["blend"], args.get("starter"))
+
+
+# ---------------------------------------------------------------- cameras
+
+def look_rotation(pos, target, previous=None):
+    direction = Vector(target) - Vector(pos)
+    quat = direction.to_track_quat("-Z", "Y")
+    return quat.to_euler("XYZ", previous) if previous is not None else quat.to_euler("XYZ")
+
+
+def camera_object(name):
+    obj = bpy.data.objects.get(name)
+    if obj and obj.type == "CAMERA":
+        return obj
+    if obj:
+        bpy.data.objects.remove(obj)
+    data = bpy.data.cameras.new(name)
+    obj = bpy.data.objects.new(name, data)
+    bpy.context.scene.collection.objects.link(obj)
+    return obj
+
+
+def place(obj, key, frame=None, previous=None):
+    obj.location = key["pos"]
+    obj.rotation_mode = "XYZ"
+    obj.rotation_euler = look_rotation(key["pos"], key["target"], previous)
+    obj.data.lens = key["lens"]
+    obj.data.sensor_fit = "HORIZONTAL"
+    obj.data.sensor_width = SENSOR_WIDTH
+    obj.data.clip_end = 1000
+    if frame is not None:
+        obj.keyframe_insert("location", frame=frame)
+        obj.keyframe_insert("rotation_euler", frame=frame)
+        obj.data.keyframe_insert("lens", frame=frame)
+    return obj.rotation_euler.copy()
+
+
+def sync_cameras(args):
+    """Makes one camera per shot (SF_4A, SF_4B…) with start and end keys, and removes stale ones."""
+    require_open(args)
+    scene = bpy.context.scene
+    scene.render.fps = FPS
+    wanted = set()
+    for shot in args["shots"]:
+        name = CAMERA_PREFIX + shot["label"]
+        wanted.add(name)
+        obj = camera_object(name)
+        obj.animation_data_clear()
+        if obj.data.animation_data:
+            obj.data.animation_data_clear()
+        cam = shot["camera"]
+        frames = max(1, round(shot["length"] * FPS))
+        if cam.get("end"):
+            rot = place(obj, cam["start"], frame=1)
+            place(obj, cam["end"], frame=1 + frames, previous=rot)
+        else:
+            place(obj, cam["start"])
+        obj["storyframe_shot"] = shot["id"]
+        obj["storyframe_frames"] = frames
+    for obj in list(bpy.data.objects):
+        if obj.name.startswith(CAMERA_PREFIX) and obj.name not in wanted:
+            data = obj.data
+            bpy.data.objects.remove(obj)
+            if data and data.users == 0:
+                bpy.data.cameras.remove(data)
+    if wanted:
+        scene.camera = bpy.data.objects[sorted(wanted)[0]]
+    save()
+    return {"cameras": sorted(wanted)}
+
+
+# ---------------------------------------------------------------- preview export and renders
+
+def export_glb(args):
+    require_open(args)
+    out = args["out"]
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    options = dict(filepath=out, export_format="GLB", export_cameras=False, export_yup=True, export_apply=True)
+    try:
+        bpy.ops.export_scene.gltf(export_lights=False, **options)
+    except TypeError:
+        bpy.ops.export_scene.gltf(**options)
+    return {"path": out}
+
+
+def engines():
+    """Render engines to try, best first. EEVEE needs a GPU; Cycles on the CPU always works."""
+    items = bpy.types.RenderSettings.bl_rna.properties["engine"].enum_items.keys()
+    names = [e for e in ("BLENDER_EEVEE_NEXT", "BLENDER_EEVEE") if e in items]
+    return names + ["CYCLES"]
+
+
+def render_frame(args):
+    require_open(args)
+    scene = bpy.context.scene
+    obj = camera_object(PREVIEW_CAMERA)
+    place(obj, args["key"])
+    previous_camera = scene.camera
+    scene.camera = obj
+    scene.render.resolution_x = int(args.get("width", 1280))
+    scene.render.resolution_y = int(args.get("height", 720))
+    scene.render.resolution_percentage = 100
+    scene.render.image_settings.file_format = "PNG"
+    scene.render.filepath = args["out"]
+    used, errors = None, []
+    try:
+        # The app passes engine="CYCLES" after EEVEE has crashed Blender on this machine.
+        for engine in ([args["engine"]] if args.get("engine") else engines()):
+            try:
+                scene.render.engine = engine
+                if engine == "CYCLES":
+                    scene.cycles.samples = 16
+                    scene.cycles.device = "CPU"
+                bpy.ops.render.render(write_still=True)
+                if os.path.exists(args["out"]):
+                    used = engine
+                    break
+            except Exception as e:  # e.g. EEVEE without a usable GPU
+                errors.append(f"{engine}: {e}")
+    finally:
+        scene.camera = previous_camera
+        data = obj.data
+        bpy.data.objects.remove(obj)
+        if data.users == 0:
+            bpy.data.cameras.remove(data)
+    if not used:
+        raise RuntimeError("Blender could not render: " + "; ".join(errors))
+    return {"path": args["out"], "engine": used}
+
+
+def info(_args):
+    return {"version": bpy.app.version_string, "file": bpy.data.filepath, "engines": engines()}
+
+
+COMMANDS = {
+    "ping": info,
+    "open_set": lambda a: open_set(a["blend"], a.get("starter")),
+    "export_glb": export_glb,
+    "sync_cameras": sync_cameras,
+    "render_frame": render_frame,
+}
+
+
+# ---------------------------------------------------------------- server
+
+def handle(line, token):
+    try:
+        req = json.loads(line)
+    except ValueError:
+        return {"id": None, "ok": False, "error": "bad json"}
+    rid = req.get("id")
+    if req.get("token") != token:
+        return {"id": rid, "ok": False, "error": "bad token"}
+    cmd = req.get("cmd")
+    if cmd == "quit":
+        return {"id": rid, "ok": True, "result": None, "quit": True}
+    fn = COMMANDS.get(cmd)
+    if not fn:
+        return {"id": rid, "ok": False, "error": f"unknown command {cmd}"}
+    try:
+        return {"id": rid, "ok": True, "result": fn(req.get("args") or {})}
+    except Exception as e:
+        traceback.print_exc()
+        return {"id": rid, "ok": False, "error": f"{type(e).__name__}: {e}"}
+
+
+def serve(opts):
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("127.0.0.1", opts["port"]))
+    srv.listen(1)
+    print(f"STORYFRAME_READY {srv.getsockname()[1]}", flush=True)
+    while True:
+        conn, _ = srv.accept()
+        buf = b""
+        with conn:
+            while True:
+                chunk = conn.recv(65536)
+                if not chunk:
+                    break
+                buf += chunk
+                while b"\n" in buf:
+                    line, buf = buf.split(b"\n", 1)
+                    if not line.strip():
+                        continue
+                    reply = handle(line.decode("utf-8"), opts["token"])
+                    conn.sendall((json.dumps(reply) + "\n").encode("utf-8"))
+                    if reply.get("quit"):
+                        srv.close()
+                        return
+                if len(buf) > 64 * 1024 * 1024:
+                    break
+
+
+if __name__ == "__main__":
+    options = parse_args()
+    if not options["token"]:
+        print("STORYFRAME_ERROR missing --token", flush=True)
+        sys.exit(2)
+    serve(options)
+    sys.exit(0)

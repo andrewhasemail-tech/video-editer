@@ -1,3 +1,5 @@
+import { parseShotCamera, type ShotCamera } from './camera'
+
 /** Shot list model, stored per scene in Scenes/<NN Title>/shots.json. Pure helpers only. */
 
 export const SHOT_TYPES = ['Wide', 'Full', 'Medium', 'Medium close-up', 'Close-up', 'Extreme close-up', 'Over the shoulder', 'Two-shot', 'POV', 'Insert', 'Establishing'] as const
@@ -20,6 +22,8 @@ export interface Shot {
   notes?: string
   /** The words in the scene this shot came from, used to jump back to that line. */
   quote?: string
+  /** Camera start and end keys, set in the 3D preview and mirrored to Blender. */
+  camera?: ShotCamera
 }
 
 export interface ShotFile {
@@ -66,6 +70,8 @@ export function parseShotFile(text: string): ShotFile {
       }
       if (str(s.notes)) shot.notes = str(s.notes)
       if (str(s.quote)) shot.quote = str(s.quote)
+      const camera = parseShotCamera(s.camera)
+      if (camera) shot.camera = camera
       return shot
     })
   return { format: 1, shots }

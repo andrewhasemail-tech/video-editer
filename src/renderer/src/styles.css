@@ -124,3 +124,19 @@ input:not([type]), input[type='text'], select { background: var(--bg); border: 1
 .prose mark.quote-hit, .prose ::selection { background: #5a4220; }
 .shot-edit select, .shot-edit input, .shot-edit textarea { width: 100%; min-width: 0; box-sizing: border-box; }
 .grid2 > label { min-width: 0; }
+
+/* 3D preview */
+.viewport { display: flex; flex-direction: column; height: 100%; }
+.viewport .stage { overflow: hidden; background: #0a0f1e; }
+.viewport .stage canvas { outline: none; display: block; }
+.viewport .stage canvas:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.vp-status { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }
+.cam-bar { display: flex; gap: 6px; align-items: center; padding: 6px 8px; border-top: 1px solid var(--line); flex-wrap: wrap; }
+.shot-chip { font-family: 'JetBrains Mono', ui-monospace, monospace; font-weight: 700; font-size: 12px; color: var(--accent-text); background: var(--accent-soft); border-radius: 4px; padding: 3px 8px; white-space: nowrap; }
+.cam-bar .lens { display: inline-flex; gap: 6px; align-items: center; }
+.cam-bar .lens input { width: 90px; accent-color: var(--accent); }
+.cam-bar .scrub { width: 80px; accent-color: var(--accent); }
+.mono { font-family: 'JetBrains Mono', ui-monospace, monospace; }
+.render-view { position: absolute; inset: 0; z-index: 2; background: #000d; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 10px; }
+.render-view img { max-width: 100%; max-height: calc(100% - 40px); object-fit: contain; border: 1px solid var(--line-2); }
+.render-bar { display: flex; gap: 10px; align-items: center; }

@@ -2,6 +2,9 @@ import { DockviewReact, themeDark, type DockviewApi, type DockviewReadyEvent, ty
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { LAST_LAYOUT, PANELS, PRESETS, applyPreset, reopenPanel, type PanelId, type PresetName } from './layouts'
 import { useProject } from './store'
+
+/** The empty page popped-out panels are drawn into, next to index.html in dev and in the build. */
+const POPOUT_URL = new URL('popout.html', window.location.href).href
 import { BinderPanel } from './panels/Binder'
 import { EditorPanel } from './panels/Editor'
 import { ShotsPanel } from './panels/Shots'
@@ -133,7 +136,7 @@ export function Workspace(): ReactNode {
         </span>
         <button className="btn" onClick={close}>Close project</button>
       </header>
-      <DockviewReact className="dock" theme={themeDark} components={components} onReady={onReady} />
+      <DockviewReact className="dock" theme={themeDark} components={components} onReady={onReady} popoutUrl={POPOUT_URL} />
     </div>
   )
 }

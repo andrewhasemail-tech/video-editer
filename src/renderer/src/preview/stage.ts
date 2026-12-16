@@ -1,0 +1,234 @@
+import * as THREE from 'three'
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
+import { STARTER_SET, fromThree, keyAt, toThree, verticalFov, type CamKey, type ShotCamera, type Vec3 } from '../../../shared/camera'
+
+const ASPECT = 16 / 9
+const FLY_KEYS = new Set(['w', 'a', 's', 'd', 'q', 'e'])
+
+/**
+ * The live 3D preview: a three.js copy of the scene's Blender set with an orbit and fly camera.
+ * Camera keys go in and out in Blender coordinates, so what is framed here is what Blender renders.
+ */
+export class Stage {
+  readonly renderer: THREE.WebGLRenderer
+  readonly scene = new THREE.Scene()
+  readonly camera = new THREE.PerspectiveCamera(40, ASPECT, 0.05, 2000)
+  readonly controls: OrbitControls
+  private set = new THREE.Group()
+  private lens = 35
+  private held = new Set<string>()
+  private fast = false
+  private last = performance.now()
+  private frame = 0
+  private resize: ResizeObserver
+  private anim: { cam: ShotCamera; seconds: number; t0: number; onProgress(t: number): void; done(): void } | null = null
+  /** Called when the user moves the camera by hand. */
+  onUserMove: () => void = () => {}
+
+  constructor(private host: HTMLElement) {
+    this.renderer = new THREE.WebGLRenderer({ antialias: true })
+    this.renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1))
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace
+    this.renderer.domElement.tabIndex = 0
+    this.renderer.domElement.setAttribute('aria-label', '3D preview. Drag to orbit, right-drag to pan, scroll to dolly, W A S D Q E to fly.')
+    host.appendChild(this.renderer.domElement)
+
+    this.scene.background = new THREE.Color('#0d1630')
+    this.scene.add(new THREE.HemisphereLight(0xdfe8ff, 0x2a2622, 1.4))
+    const sun = new THREE.DirectionalLight(0xffffff, 2.2)
+    sun.position.set(6, 12, 5)
+    this.scene.add(sun)
+    const grid = new THREE.GridHelper(40, 40, 0x3a3f47, 0x262a30)
+    grid.position.y = 0.002
+    this.scene.add(grid)
+    this.scene.add(this.set)
+
+    this.controls = new OrbitControls(this.camera, this.renderer.domElement)
+    this.controls.enableDamping = true
+    this.controls.dampingFactor = 0.12
+    this.controls.screenSpacePanning = true
+    this.controls.addEventListener('start', () => {
+      this.stopMove()
+      this.onUserMove()
+    })
+
+    const el = this.renderer.domElement
+    el.addEventListener('keydown', this.keyDown)
+    el.addEventListener('keyup', this.keyUp)
+    el.addEventListener('blur', () => this.held.clear())
+    el.addEventListener('pointerdown', () => el.focus())
+
+    const RO = (host.ownerDocument.defaultView as (Window & typeof globalThis) | null)?.ResizeObserver ?? ResizeObserver
+    this.resize = new RO(() => this.fit())
+    this.resize.observe(host)
+    this.fit()
+    this.setKey({ pos: [7, -9, 1.7], target: [0, 0, 1.2], lens: 35 })
+    this.useStarterSet()
+    this.loop()
+  }
+
+  /** Keeps a 16:9 frame inside the panel, matching Blender's render size. */
+  private fit(): void {
+    const w = this.host.clientWidth
+    const h = this.host.clientHeight
+    if (!w || !h) return
+    const fw = Math.min(w, h * ASPECT)
+    const fh = fw / ASPECT
+    this.renderer.setSize(Math.round(fw), Math.round(fh))
+    const s = this.renderer.domElement.style
+    s.position = 'absolute'
+    s.left = `${Math.round((w - fw) / 2)}px`
+    s.top = `${Math.round((h - fh) / 2)}px`
+  }
+
+  private keyDown = (e: KeyboardEvent): void => {
+    const k = e.key.toLowerCase()
+    if (!FLY_KEYS.has(k) || e.ctrlKey || e.metaKey || e.altKey) return
+    e.preventDefault()
+    if (!this.held.size) {
+      this.stopMove()
+      this.onUserMove()
+    }
+    this.held.add(k)
+    this.fast = e.shiftKey
+  }
+
+  private keyUp = (e: KeyboardEvent): void => {
+    this.held.delete(e.key.toLowerCase())
+    this.fast = e.shiftKey
+  }
+
+  private fly(dt: number): void {
+    if (!this.held.size) return
+    const speed = (this.fast ? 6 : 2) * dt
+    const forward = new THREE.Vector3()
+    this.camera.getWorldDirection(forward)
+    forward.y = 0
+    if (forward.lengthSq() < 1e-6) forward.set(0, 0, -1)
+    forward.normalize()
+    const right = new THREE.Vector3().crossVectors(forward, this.camera.up).normalize()
+    const move = new THREE.Vector3()
+    if (this.held.has('w')) move.add(forward)
+    if (this.held.has('s')) move.sub(forward)
+    if (this.held.has('d')) move.add(right)
+    if (this.held.has('a')) move.sub(right)
+    if (this.held.has('e')) move.y += 1
+    if (this.held.has('q')) move.y -= 1
+    if (!move.lengthSq()) return
+    move.normalize().multiplyScalar(speed)
+    this.camera.position.add(move)
+    this.controls.target.add(move)
+  }
+
+  private loop = (): void => {
+    this.frame = requestAnimationFrame(this.loop)
+    const now = performance.now()
+    const dt = Math.min(0.1, (now - this.last) / 1000)
+    this.last = now
+    if (this.anim) {
+      const t = Math.min(1, (now - this.anim.t0) / 1000 / this.anim.seconds)
+      this.applyKey(keyAt(this.anim.cam, t))
+      this.anim.onProgress(t)
+      if (t >= 1) {
+        const done = this.anim.done
+        this.anim = null
+        done()
+      }
+    } else {
+      this.fly(dt)
+      this.controls.update()
+    }
+    this.renderer.render(this.scene, this.camera)
+  }
+
+  private applyKey(k: CamKey): void {
+    this.camera.position.set(...toThree(k.pos))
+    this.controls.target.set(...toThree(k.target))
+    this.camera.lookAt(this.controls.target)
+    this.setLens(k.lens)
+  }
+
+  setKey(k: CamKey): void {
+    this.stopMove()
+    this.applyKey(k)
+    this.controls.update()
+  }
+
+  getKey(): CamKey {
+    return {
+      pos: fromThree(this.camera.position.toArray() as Vec3),
+      target: fromThree(this.controls.target.toArray() as Vec3),
+      lens: this.lens
+    }
+  }
+
+  setLens(mm: number): void {
+    this.lens = mm
+    this.camera.fov = verticalFov(mm, ASPECT)
+    this.camera.updateProjectionMatrix()
+  }
+
+  getLens(): number {
+    return this.lens
+  }
+
+  /** Plays the shot's move in real time. */
+  playMove(cam: ShotCamera, seconds: number, onProgress: (t: number) => void, done: () => void): void {
+    this.anim = { cam, seconds: Math.max(0.2, seconds), t0: performance.now(), onProgress, done }
+  }
+
+  /** Shows the move at one point, 0 to 1, for scrubbing. */
+  scrub(cam: ShotCamera, t: number): void {
+    this.stopMove()
+    this.applyKey(keyAt(cam, t))
+  }
+
+  stopMove(): void {
+    if (!this.anim) return
+    const done = this.anim.done
+    this.anim = null
+    done()
+  }
+
+  private clearSet(): void {
+    this.set.traverse((o) => {
+      const m = o as THREE.Mesh
+      m.geometry?.dispose()
+      const mats = Array.isArray(m.material) ? m.material : m.material ? [m.material] : []
+      for (const mat of mats) mat.dispose()
+    })
+    this.set.clear()
+  }
+
+  /** The same starter set Blender builds, shown when Blender isn't available. */
+  useStarterSet(): void {
+    this.clearSet()
+    for (const box of STARTER_SET) {
+      const [sx, sy, sz] = box.size
+      const mesh = new THREE.Mesh(
+        new THREE.BoxGeometry(sx, sz, sy),
+        new THREE.MeshStandardMaterial({ color: new THREE.Color().setRGB(...box.color, THREE.LinearSRGBColorSpace), roughness: 0.8 })
+      )
+      mesh.position.set(...toThree(box.pos))
+      mesh.name = box.name
+      this.set.add(mesh)
+    }
+  }
+
+  async loadGlb(bytes: Uint8Array): Promise<void> {
+    const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer
+    const gltf = await new GLTFLoader().parseAsync(buf, '')
+    this.clearSet()
+    this.set.add(gltf.scene)
+  }
+
+  dispose(): void {
+    cancelAnimationFrame(this.frame)
+    this.resize.disconnect()
+    this.controls.dispose()
+    this.clearSet()
+    this.renderer.dispose()
+    this.renderer.domElement.remove()
+  }
+}
