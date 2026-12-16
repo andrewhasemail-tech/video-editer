@@ -25,9 +25,11 @@ On Windows, `powershell -ExecutionPolicy Bypass -File scripts\desktop-shortcut.p
 
 - **Projects:** create a project in any folder, open an existing one, recent projects list.
 - **Workspace:** every pane is a dockable panel. Drag tabs to move or stack them, drag edges to
-  resize, close what you don't need and bring it back from **Panels**. Presets: Layout A,
-  Writing, Shot planning, Blender. **Save layout as…** keeps your own. The arrangement you
-  leave is restored when you reopen the project.
+  resize, close what you don't need and bring it back from **Panels**. **⇤** on a panel's tab
+  bar folds it into a rail on the left edge; click its name there to open it again where it was.
+  **Panels → Reset layout** puts everything back. Presets: Layout A, Writing, Shot planning,
+  Blender. **Save layout as…** keeps your own. The arrangement you leave, folded panels
+  included, is restored when you reopen the project.
 - **Blender panel:** a live 3D preview of the scene's set. Drag to orbit, right-drag to pan,
   scroll to dolly, W A S D Q E to fly (Shift for faster), lens slider. Pick a shot, then **Set
   start** and **Set end** to key its camera move, **Play** or scrub it, and **Render in Blender**
