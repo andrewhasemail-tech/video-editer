@@ -4,8 +4,25 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { STARTER_SET, fromThree, keyAt, toThree, verticalFov, type CamKey, type ShotCamera, type Vec3 } from '../../../shared/camera'
 
 const ASPECT = 16 / 9
-export type NudgeAction = 'orbitLeft' | 'orbitRight' | 'tiltUp' | 'tiltDown' | 'in' | 'out' | 'left' | 'right' | 'up' | 'down'
-const FLY_KEYS = new Set(['w', 'a', 's', 'd', 'q', 'e'])
+export type NudgeAction =
+  | 'orbitLeft'
+  | 'orbitRight'
+  | 'orbitUp'
+  | 'orbitDown'
+  | 'lookLeft'
+  | 'lookRight'
+  | 'lookUp'
+  | 'lookDown'
+  | 'in'
+  | 'out'
+  | 'forward'
+  | 'back'
+  | 'left'
+  | 'right'
+  | 'up'
+  | 'down'
+// W A S D Q E move the camera; the arrow keys turn it (look left, right, up, down).
+const FLY_KEYS = new Set(['w', 'a', 's', 'd', 'q', 'e', 'arrowleft', 'arrowright', 'arrowup', 'arrowdown'])
 
 /**
  * The live 3D preview: a three.js copy of the scene's Blender set with an orbit and fly camera.
@@ -102,6 +119,11 @@ export class Stage {
 
   private fly(dt: number): void {
     if (!this.held.size) return
+    const turn = (this.fast ? 90 : 40) * dt
+    if (this.held.has('arrowleft')) this.look(turn, 0)
+    if (this.held.has('arrowright')) this.look(-turn, 0)
+    if (this.held.has('arrowup')) this.look(0, turn)
+    if (this.held.has('arrowdown')) this.look(0, -turn)
     const speed = (this.fast ? 6 : 2) * dt
     const forward = new THREE.Vector3()
     this.camera.getWorldDirection(forward)
@@ -154,6 +176,20 @@ export class Stage {
    * One step of an on-screen camera button. Orbit and tilt turn around the point the camera
    * looks at; in and out move toward it; left, right, up and down move camera and target together.
    */
+  /** Turns the camera where it stands: pan by yaw degrees (left positive), tilt by pitch degrees (up positive). */
+  private look(yaw: number, pitch: number): void {
+    const pos = this.camera.position
+    const offset = this.controls.target.clone().sub(pos)
+    if (yaw) offset.applyAxisAngle(new THREE.Vector3(0, 1, 0), THREE.MathUtils.degToRad(yaw))
+    if (pitch) {
+      const s = new THREE.Spherical().setFromVector3(offset)
+      s.phi = THREE.MathUtils.clamp(s.phi - THREE.MathUtils.degToRad(pitch), 0.05, Math.PI - 0.05)
+      offset.setFromSpherical(s)
+    }
+    this.controls.target.copy(pos).add(offset)
+    this.camera.lookAt(this.controls.target)
+  }
+
   nudge(action: NudgeAction): void {
     this.stopMove()
     const target = this.controls.target
@@ -164,16 +200,42 @@ export class Stage {
     this.camera.getWorldDirection(forward)
     const right = new THREE.Vector3().crossVectors(forward, this.camera.up).normalize()
     switch (action) {
+      case 'lookLeft':
+        this.look(1.5, 0)
+        this.controls.update()
+        return
+      case 'lookRight':
+        this.look(-1.5, 0)
+        this.controls.update()
+        return
+      case 'lookUp':
+        this.look(0, 1.5)
+        this.controls.update()
+        return
+      case 'lookDown':
+        this.look(0, -1.5)
+        this.controls.update()
+        return
+      case 'forward':
+      case 'back': {
+        const flat = forward.clone()
+        flat.y = 0
+        if (flat.lengthSq() < 1e-6) flat.set(0, 0, -1)
+        flat.normalize().multiplyScalar(action === 'forward' ? step : -step)
+        this.camera.position.add(flat)
+        target.add(flat)
+        break
+      }
       case 'orbitLeft':
       case 'orbitRight': {
         offset.applyAxisAngle(new THREE.Vector3(0, 1, 0), (action === 'orbitLeft' ? -1 : 1) * THREE.MathUtils.degToRad(2))
         this.camera.position.copy(target).add(offset)
         break
       }
-      case 'tiltUp':
-      case 'tiltDown': {
+      case 'orbitUp':
+      case 'orbitDown': {
         const s = new THREE.Spherical().setFromVector3(offset)
-        s.phi = THREE.MathUtils.clamp(s.phi + (action === 'tiltUp' ? 1 : -1) * THREE.MathUtils.degToRad(2), 0.05, Math.PI - 0.05)
+        s.phi = THREE.MathUtils.clamp(s.phi + (action === 'orbitUp' ? 1 : -1) * THREE.MathUtils.degToRad(2), 0.05, Math.PI - 0.05)
         this.camera.position.copy(target).add(new THREE.Vector3().setFromSpherical(s))
         break
       }
@@ -186,7 +248,11 @@ export class Stage {
       }
       default: {
         const move =
-          action === 'left' ? right.clone().multiplyScalar(-step) : action === 'right' ? right.clone().multiplyScalar(step) : new THREE.Vector3(0, action === 'up' ? step : -step, 0)
+          action === 'left'
+            ? right.clone().multiplyScalar(-step)
+            : action === 'right'
+              ? right.clone().multiplyScalar(step)
+              : new THREE.Vector3(0, action === 'up' ? step : -step, 0)
         this.camera.position.add(move)
         target.add(move)
       }

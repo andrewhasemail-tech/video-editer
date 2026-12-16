@@ -223,17 +223,19 @@ input:not([type]), input[type='text'], select { background: var(--bg); border: 1
 .viewport .toolbar { flex-shrink: 0; }
 .viewport .stage { min-height: 120px; }
 .viewport { overflow-y: auto; }
-.cam-pad { position: absolute; right: 6px; bottom: 6px; display: grid; grid-template-columns: repeat(4, 24px); grid-template-rows: repeat(3, 24px); gap: 2px; z-index: 2; }
+.cam-pads { position: absolute; right: 6px; bottom: 6px; display: flex; gap: 8px; z-index: 2; }
+.cam-pad { position: relative; display: grid; grid-template-columns: repeat(4, 24px); grid-template-rows: 14px repeat(3, 24px); gap: 2px; }
 .pad-btn { width: 24px; height: 24px; padding: 0; border: 1px solid #ffffff22; border-radius: 4px; background: #000b; color: var(--text); font-size: 11px; line-height: 1; cursor: pointer; user-select: none; touch-action: none; }
 .pad-btn:hover { background: #222c; border-color: var(--accent); }
 .pad-btn:active { background: var(--accent); color: var(--accent-ink); }
-.pad-btn.up { grid-column: 2; grid-row: 1; }
-.pad-btn.left { grid-column: 1; grid-row: 2; }
-.pad-btn.mid { grid-column: 2; grid-row: 2; color: var(--accent-text); }
-.pad-btn.right { grid-column: 3; grid-row: 2; }
-.pad-btn.down { grid-column: 2; grid-row: 3; }
-.pad-btn.zin { grid-column: 4; grid-row: 1; font-size: 14px; }
-.pad-btn.zout { grid-column: 4; grid-row: 3; font-size: 14px; }
+.pad-name { grid-column: 1 / -1; grid-row: 1; font-size: 10px; color: #fffc; text-shadow: 0 1px 3px #000; white-space: nowrap; }
+.pad-btn.up { grid-column: 2; grid-row: 2; }
+.pad-btn.left { grid-column: 1; grid-row: 3; }
+.pad-btn.mid { grid-column: 2; grid-row: 3; }
+.pad-btn.right { grid-column: 3; grid-row: 3; }
+.pad-btn.down { grid-column: 2; grid-row: 4; }
+.pad-btn.zin { grid-column: 4; grid-row: 2; }
+.pad-btn.zout { grid-column: 4; grid-row: 4; }
 .stage-hint { max-width: calc(100% - 130px); }
 .export-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 6px 0; }
 .export-row .check { display: inline-flex; gap: 4px; align-items: center; }
@@ -247,3 +249,4 @@ input:not([type]), input[type='text'], select { background: var(--bg); border: 1
 @keyframes rec-blink { 50% { opacity: 0.2; } }
 .rec-btn { color: #ff8a7a; }
 .shot-edit .export-row label.check { display: inline-flex; flex-direction: row; align-items: center; gap: 4px; margin: 0; }
+.cam-pad.look { grid-template-columns: repeat(3, 24px); }

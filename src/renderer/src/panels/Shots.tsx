@@ -249,7 +249,7 @@ export function ShotsPanel(_: IDockviewPanelProps): ReactNode {
                       >
                         Export shot
                       </button>
-                      <label className="check small">
+                      <label className="check small" style={{ display: 'inline-flex', flexDirection: 'row', alignItems: 'center', gap: 4, whiteSpace: 'nowrap' }}>
                         <input type="checkbox" checked={lastStill[s.id] ?? !!s.camera?.end} onChange={(e) => setLastStill((m) => ({ ...m, [s.id]: e.target.checked }))} />
                         Last frame too
                       </label>

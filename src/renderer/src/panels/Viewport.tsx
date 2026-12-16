@@ -12,8 +12,22 @@ type SetState = { kind: 'starter' } | { kind: 'loading' } | { kind: 'blender' } 
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e)).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 
 export function ViewportPanel({ api, containerApi }: IDockviewPanelProps): ReactNode {
-  const { root, meta, selectedId, shots, selectedShotId, updateShots, flushShots, setVersion, overlay, setOverlay, agent, agentSettings, setAgentSettings, addShot } =
-    useProject()
+  const {
+    root,
+    meta,
+    selectedId,
+    shots,
+    selectedShotId,
+    updateShots,
+    flushShots,
+    setVersion,
+    overlay,
+    setOverlay,
+    agent,
+    agentSettings,
+    setAgentSettings,
+    addShot
+  } = useProject()
   const auto = agentSettings?.cameraMode === 'auto'
   const [askError, setAskError] = useState<string | null>(null)
   const [overlayOpacity, setOverlayOpacity] = useState(0.5)
@@ -301,7 +315,6 @@ export function ViewportPanel({ api, containerApi }: IDockviewPanelProps): React
     nudgeTimer.current = window.setInterval(() => stage.current?.nudge(a), 40)
   }
   useEffect(() => stopNudge, [])
-  const [padMode, setPadMode] = useState<'orbit' | 'move'>('orbit')
   const nb = (a: NudgeAction, label: string, title: string, cls: string): ReactNode => (
     <button
       className={`pad-btn ${cls}`}
@@ -395,31 +408,26 @@ export function ViewportPanel({ api, containerApi }: IDockviewPanelProps): React
           </div>
         )}
         {!glError && sceneId && !render && (
-          <div className="cam-pad" aria-label="Camera buttons" title="Camera: hold an arrow to orbit (or move, after clicking the middle button), + and − to dolly. In the view: drag to orbit, right-drag to pan, scroll to zoom, W A S D Q E to fly.">
-            {padMode === 'orbit' ? (
-              <>
-                {nb('tiltUp', '▲', 'Tilt up (orbit over)', 'up')}
-                {nb('orbitLeft', '◀', 'Orbit left', 'left')}
-                {nb('orbitRight', '▶', 'Orbit right', 'right')}
-                {nb('tiltDown', '▼', 'Tilt down (orbit under)', 'down')}
-              </>
-            ) : (
-              <>
-                {nb('up', '▲', 'Move up', 'up')}
-                {nb('left', '◀', 'Move left', 'left')}
-                {nb('right', '▶', 'Move right', 'right')}
-                {nb('down', '▼', 'Move down', 'down')}
-              </>
-            )}
-            <button
-              className="pad-btn mid"
-              title={padMode === 'orbit' ? 'Arrows orbit. Click to make them move the camera' : 'Arrows move. Click to make them orbit'}
-              onClick={() => setPadMode((m) => (m === 'orbit' ? 'move' : 'orbit'))}
+          <div className="cam-pads">
+            <div className="cam-pad look" title="Turn the camera where it stands. Keys: the arrow keys (click the view first)">
+              <span className="pad-name">Look ←↑↓→</span>
+              {nb('lookUp', '▲', 'Tilt up (↑)', 'up')}
+              {nb('lookLeft', '◀', 'Pan left (←)', 'left')}
+              {nb('lookRight', '▶', 'Pan right (→)', 'right')}
+              {nb('lookDown', '▼', 'Tilt down (↓)', 'down')}
+            </div>
+            <div
+              className="cam-pad"
+              title="Move the camera. Keys: W S forward and back, A D left and right, E Q up and down; hold Shift to go faster (click the view first)"
             >
-              {padMode === 'orbit' ? '⟳' : '✥'}
-            </button>
-            {nb('in', '+', 'Dolly in', 'zin')}
-            {nb('out', '−', 'Dolly out', 'zout')}
+              <span className="pad-name">Move WASD QE</span>
+              {nb('forward', 'W', 'Forward (W)', 'up')}
+              {nb('left', 'A', 'Left (A)', 'left')}
+              {nb('back', 'S', 'Back (S)', 'mid')}
+              {nb('right', 'D', 'Right (D)', 'right')}
+              {nb('up', 'E', 'Up (E)', 'zin')}
+              {nb('down', 'Q', 'Down (Q)', 'zout')}
+            </div>
           </div>
         )}
         {overlay && (
@@ -493,7 +501,12 @@ export function ViewportPanel({ api, containerApi }: IDockviewPanelProps): React
             >
               ● Record move
             </button>
-            <button className="btn small" disabled={!sceneId} title={shot ? "Save this view as the shot's start" : 'No shot is picked: makes a new shot starting from this view'} onClick={() => setCamera((c, k) => ({ ...c, start: k }))}>
+            <button
+              className="btn small"
+              disabled={!sceneId}
+              title={shot ? "Save this view as the shot's start" : 'No shot is picked: makes a new shot starting from this view'}
+              onClick={() => setCamera((c, k) => ({ ...c, start: k }))}
+            >
               Set start
             </button>
             <button
