@@ -240,7 +240,7 @@ function parseTakes(text: string): Take[] {
     return raw.takes.filter(
       (t): t is Take =>
         !!t && typeof t === 'object' && TAKE_FILE.test((t as Take).file) && typeof (t as Take).shotId === 'string' && ((t as Take).state === 'review' || (t as Take).state === 'approved')
-    ).map((t) => ({ file: t.file, shotId: t.shotId, state: t.state, quality: t.quality === 'final' ? 'final' : 'draft', engine: String(t.engine ?? ''), at: String(t.at ?? '') }))
+    ).map((t) => ({ file: t.file, shotId: t.shotId, state: t.state, quality: t.quality === 'final' ? 'final' : 'draft', engine: String(t.engine ?? ''), at: String(t.at ?? ''), ...(typeof t.prompt === 'string' && t.prompt ? { prompt: t.prompt.slice(0, 8000) } : {}) }))
   } catch {
     return []
   }
@@ -260,7 +260,7 @@ export async function readTakes(root: string, meta: ProjectMeta, sceneId: string
 }
 
 async function writeTakes(root: string, meta: ProjectMeta, sceneId: string, takes: Take[]): Promise<void> {
-  const clean = takes.map(({ file, shotId, state, quality, engine, at }) => ({ file, shotId, state, quality, engine, at }))
+  const clean = takes.map(({ file, shotId, state, quality, engine, at, prompt }) => ({ file, shotId, state, quality, engine, at, ...(prompt ? { prompt } : {}) }))
   await writeFileAtomic(path.join(sceneDir(root, meta, sceneId), 'takes.json'), JSON.stringify({ format: 1, takes: clean }, null, 2) + '\n')
 }
 
@@ -281,7 +281,7 @@ export async function addTake(
   root: string,
   meta: ProjectMeta,
   sceneId: string,
-  info: { shotId: string; label: string; quality: TakeQuality; engine: string },
+  info: { shotId: string; label: string; quality: TakeQuality; engine: string; prompt?: string },
   rendered: string
 ): Promise<Take> {
   const dir = sceneDir(root, meta, sceneId)
@@ -298,7 +298,7 @@ export async function addTake(
       if (m) highest = Math.max(highest, Number(m[1]))
     }
   }
-  const take: Take = { file: `${info.label}_take${highest + 1}.mp4`, shotId: info.shotId, state: 'review', quality: info.quality, engine: info.engine, at: new Date().toISOString() }
+  const take: Take = { file: `${info.label}_take${highest + 1}.mp4`, shotId: info.shotId, state: 'review', quality: info.quality, engine: info.engine, at: new Date().toISOString(), ...(info.prompt ? { prompt: info.prompt } : {}) }
   await moveFile(rendered, takePath(root, meta, sceneId, take))
   await writeTakes(root, meta, sceneId, [...(await readTakes(root, meta, sceneId)), take])
   return take

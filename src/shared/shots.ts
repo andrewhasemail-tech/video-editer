@@ -1,4 +1,5 @@
 import { parseShotCamera, type ShotCamera } from './camera'
+import { isVideoModel, parseRefPhotos, type VideoModel } from './video'
 
 /** Shot list model, stored per scene in Scenes/<NN Title>/shots.json. Pure helpers only. */
 
@@ -24,6 +25,12 @@ export interface Shot {
   quote?: string
   /** Camera start and end keys, set in the 3D preview and mirrored to Blender. */
   camera?: ShotCamera
+  /** What the AI video model is asked to make of this shot. */
+  prompt?: string
+  /** Which model makes the shot's video. */
+  videoModel?: VideoModel
+  /** Photos from the Photos panel sent with the prompt, as "Characters/Mia/front.jpg". */
+  refPhotos?: string[]
 }
 
 export interface ShotFile {
@@ -72,6 +79,10 @@ export function parseShotFile(text: string): ShotFile {
       if (str(s.quote)) shot.quote = str(s.quote)
       const camera = parseShotCamera(s.camera)
       if (camera) shot.camera = camera
+      if (str(s.prompt, 8000)) shot.prompt = str(s.prompt, 8000)
+      if (isVideoModel(s.videoModel)) shot.videoModel = s.videoModel
+      const refs = parseRefPhotos(s.refPhotos)
+      if (refs) shot.refPhotos = refs
       return shot
     })
   return { format: 1, shots }

@@ -413,7 +413,7 @@ async function run(s: ToolServices, name: string, input: Record<string, unknown>
       const sc = resolveScene(s, input)
       const [text, shots] = await s.serial(sc.root, async () => [await project.readScene(sc.root, sc.meta, sc.id), await project.readShots(sc.root, sc.meta, sc.id)] as const)
       const node = findNode(sc.meta.binder, sc.id)!
-      const list = shots.map((x, i) => ({ label: shotLabel(sc.number, i), id: x.id, description: x.description, type: x.type, lens: x.lens, move: x.move, length: x.length, status: x.status, quote: x.quote, camera: x.camera && { start: x.camera.start, end: x.camera.end, ...(x.camera.path ? { recorded_by_hand: `${x.camera.path.length} samples` } : {}) } }))
+      const list = shots.map((x, i) => ({ label: shotLabel(sc.number, i), id: x.id, description: x.description, type: x.type, lens: x.lens, move: x.move, length: x.length, status: x.status, quote: x.quote, ...(x.prompt ? { video_prompt: x.prompt, video_model: x.videoModel ?? 'seedance' } : {}), camera: x.camera && { start: x.camera.start, end: x.camera.end, ...(x.camera.path ? { recorded_by_hand: `${x.camera.path.length} samples` } : {}) } }))
       const refs = await listReferenceFiles(sc.root, sc.file)
       return {
         text: JSON.stringify({ scene_id: sc.id, number: sc.number, title: sc.title, synopsis: node.synopsis ?? '', references: refs, shots: list }, null, 1) + `\n\n--- Scene text ---\n${text}`

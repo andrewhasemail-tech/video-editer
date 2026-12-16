@@ -1,0 +1,314 @@
+import { useEffect, useState, type ReactNode } from 'react'
+import type { Shot } from '../../../shared/shots'
+import type { PhotoLibrary, Take, VideoProgress, VideoSettingsView } from '../../../shared/types'
+import { VIDEO_MODELS, VIDEO_MODEL_INFO, clipSeconds, estimateCost, money, starterPrompt, type VideoModel } from '../../../shared/video'
+
+const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e)).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
+
+interface Props {
+  root: string
+  sceneId: string
+  shot: Shot
+  edit: (patch: Partial<Shot>) => void
+  flush: () => Promise<void>
+  /** Called with the new take once the clip is filed. */
+  onTake: (take: Take) => void
+  /** Another render or export is running for this scene. */
+  busy: boolean
+}
+
+/** The shot's AI video: prompt, model, reference photos and the Generate button. */
+export function ShotVideo({ root, sceneId, shot, edit, flush, onTake, busy }: Props): ReactNode {
+  const [lib, setLib] = useState<PhotoLibrary | null>(null)
+  const [settings, setSettings] = useState<VideoSettingsView | null>(null)
+  const [showSettings, setShowSettings] = useState(false)
+  const [progress, setProgress] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [done, setDone] = useState<string | null>(null)
+  const model: VideoModel = shot.videoModel ?? 'seedance'
+  const info = VIDEO_MODEL_INFO[model]
+  const refs = shot.refPhotos ?? []
+
+  useEffect(() => {
+    window.storyframe.photosList(root).then(setLib, () => setLib({ locations: [], characters: [] }))
+    window.storyframe.videoSettings().then(setSettings, () => undefined)
+  }, [root])
+  useEffect(
+    () =>
+      window.storyframe.onVideoProgress((p: VideoProgress) => {
+        if (p.shotId !== shot.id) return
+        setProgress(p.text || null)
+      }),
+    [shot.id]
+  )
+
+  const ready = model === 'seedance' ? settings?.hasFalKey : settings?.hasRunpodKey && !!settings?.runpodEndpoint
+  const seconds = clipSeconds(model, shot.length)
+  const cost = estimateCost(model, seconds)
+  const costText = cost.low === cost.high ? `about ${money(cost.low)}` : `about ${money(cost.low)} to ${money(cost.high)}`
+
+  const toggle = (ref: string): void => {
+    const next = refs.includes(ref) ? refs.filter((r) => r !== ref) : [...refs, ref]
+    edit({ refPhotos: next.length ? next : undefined })
+  }
+
+  const generate = async (): Promise<void> => {
+    setError(null)
+    setDone(null)
+    setProgress('Starting')
+    try {
+      await flush()
+      const take = await window.storyframe.videoGenerate(root, sceneId, shot.id)
+      setDone(`${info.name} clip added to the takes as ${take.file}`)
+      onTake(take)
+    } catch (e) {
+      setError(errText(e))
+    } finally {
+      setProgress(null)
+    }
+  }
+
+  const over = refs.length > info.maxImages
+  const groups = lib ? [...lib.characters.map((g) => ({ ...g, top: 'Characters' })), ...lib.locations.map((g) => ({ ...g, top: 'Locations' }))] : []
+
+  return (
+    <div className="shot-video">
+      <div className="takes-head">
+        <span className="muted small">AI video</span>
+        <span className="spacer" />
+        <button className="link small" title="API keys and options for the video services" onClick={() => setShowSettings((v) => !v)}>
+          {showSettings ? 'Hide video settings' : 'Video settings'}
+        </button>
+      </div>
+      {showSettings && settings && <VideoSettings settings={settings} onChange={setSettings} />}
+      <label>
+        Prompt
+        <textarea
+          rows={4}
+          value={shot.prompt ?? ''}
+          placeholder="Describe what happens in this shot: who is in it, what they do, the light and the mood. The camera move comes from the 3D preview."
+          onChange={(e) => edit({ prompt: e.target.value || undefined })}
+        />
+      </label>
+      <div className="row" style={{ flexWrap: 'wrap' }}>
+        <button
+          className="btn small"
+          title="Write a first draft from the shot's description, type, lens, move and chosen photos. It replaces the prompt."
+          onClick={() => {
+            if (shot.prompt?.trim() && !confirm('Replace the prompt with a draft made from the shot details?')) return
+            edit({ prompt: starterPrompt(shot, refs) })
+          }}
+        >
+          Draft from shot
+        </button>
+        <label className="small" style={{ display: 'inline-flex', flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+          Model
+          <select
+            className="small"
+            value={model}
+            title="Which AI video model makes this shot"
+            onChange={(e) => edit({ videoModel: e.target.value as VideoModel })}
+          >
+            {VIDEO_MODELS.map((m) => (
+              <option key={m} value={m}>
+                {VIDEO_MODEL_INFO[m].name} ({VIDEO_MODEL_INFO[m].service})
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+      <p className="muted small">
+        {model === 'seedance'
+          ? 'Seedance follows the guide video’s camera and keeps faces and places close to the photos.'
+          : 'LTX follows the guide video’s camera and layout closely. It uses the prompt for faces and places; photos help less than with Seedance.'}{' '}
+        {seconds}s clip, {costText}.
+      </p>
+
+      <div className="small">
+        Photos to send{' '}
+        <span className="muted">
+          ({refs.length} of up to {info.maxImages})
+        </span>
+      </div>
+      {lib && !groups.length && <p className="muted small">Add characters and locations in the Photos panel to send their pictures with the prompt.</p>}
+      {groups.map((g) => (
+        <div key={`${g.top}/${g.name}`} className="ref-group">
+          <div className="muted small">
+            {g.top === 'Characters' ? 'Character' : 'Location'}: {g.name}
+          </div>
+          <div className="ref-strip">
+            {g.photos.length === 0 && <span className="muted small">No photos yet</span>}
+            {g.photos.map((p) => {
+              const ref = `${g.top}/${g.name}/${p.file}`
+              const on = refs.includes(ref)
+              const n = refs.indexOf(ref) + 1
+              return (
+                <button
+                  key={ref}
+                  className={`ref-thumb ${on ? 'on' : ''}`}
+                  title={on ? `Sent as image ${n}. Click to leave it out.` : 'Click to send this photo with the prompt'}
+                  onClick={() => toggle(ref)}
+                >
+                  <img src={p.url} alt={p.file} loading="lazy" />
+                  {on && <span className="ref-n">{n}</span>}
+                </button>
+              )
+            })}
+          </div>
+        </div>
+      ))}
+      {over && (
+        <p className="warn small">
+          {info.name} takes at most {info.maxImages} photos; only the first {info.maxImages} are sent.
+        </p>
+      )}
+
+      <div className="row" style={{ flexWrap: 'wrap' }}>
+        {progress ? (
+          <>
+            <span className="small">{progress}…</span>
+            <button
+              className="btn small"
+              title="Stop this clip. A job the service already started may still be charged."
+              onClick={() => void window.storyframe.videoCancel(shot.id)}
+            >
+              Cancel
+            </button>
+          </>
+        ) : (
+          <button
+            className="btn small primary"
+            disabled={busy || !shot.camera || !shot.prompt?.trim() || !ready}
+            title={
+              !shot.camera
+                ? 'Set the camera in the 3D preview first; its move becomes the guide video'
+                : !shot.prompt?.trim()
+                  ? 'Write a prompt first'
+                  : !ready
+                    ? `Add your ${info.service} details in Video settings first`
+                    : `Render the guide video, send it with the prompt and photos to ${info.name}, and add the clip to the takes (${costText})`
+            }
+            onClick={() => void generate()}
+          >
+            Generate with {info.name}
+          </button>
+        )}
+        {!ready && settings && (
+          <button className="link small" onClick={() => setShowSettings(true)}>
+            Set up {info.service}
+          </button>
+        )}
+      </div>
+      {error && <p className="error small">{error}</p>}
+      {done && <p className="ok small">{done}</p>}
+    </div>
+  )
+}
+
+function VideoSettings({ settings, onChange }: { settings: VideoSettingsView; onChange: (s: VideoSettingsView) => void }): ReactNode {
+  const [fal, setFal] = useState('')
+  const [runpod, setRunpod] = useState('')
+  const [endpoint, setEndpoint] = useState(settings.runpodEndpoint)
+  const [msg, setMsg] = useState<string | null>(null)
+  const save = async (patch: Parameters<typeof window.storyframe.videoUpdateSettings>[0], note: string): Promise<void> => {
+    try {
+      onChange(await window.storyframe.videoUpdateSettings(patch))
+      setMsg(note)
+    } catch (e) {
+      setMsg(errText(e))
+    }
+  }
+  return (
+    <div className="video-settings">
+      <p className="muted small">Keys are stored encrypted on this computer and only sent to their own service.</p>
+      <div className="small">
+        <strong>Seedance 2.0 on fal.ai</strong> · {settings.hasFalKey ? <span className="ok">key saved</span> : <span className="muted">no key</span>}
+      </div>
+      <div className="row">
+        <input type="password" placeholder="fal.ai API key" value={fal} onChange={(e) => setFal(e.target.value)} aria-label="fal.ai API key" />
+        <button
+          className="btn small"
+          disabled={!fal.trim()}
+          title="Save the fal.ai key"
+          onClick={() => void save({ falKey: fal }, 'fal.ai key saved').then(() => setFal(''))}
+        >
+          Save
+        </button>
+        {settings.hasFalKey && (
+          <button className="btn small danger" title="Forget the fal.ai key" onClick={() => void save({ falKey: null }, 'fal.ai key removed')}>
+            Remove
+          </button>
+        )}
+      </div>
+      <div className="row">
+        <label className="small" style={{ display: 'inline-flex', flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+          Speed
+          <select
+            className="small"
+            value={settings.seedanceTier}
+            title="Fast is cheaper and quicker, with a little less detail"
+            onChange={(e) => void save({ seedanceTier: e.target.value as 'standard' | 'fast' }, 'Saved')}
+          >
+            <option value="standard">Standard</option>
+            <option value="fast">Fast</option>
+          </select>
+        </label>
+        <label className="small" style={{ display: 'inline-flex', flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+          <input type="checkbox" checked={settings.seedanceAudio} onChange={(e) => void save({ seedanceAudio: e.target.checked }, 'Saved')} />
+          Generate sound
+        </label>
+      </div>
+      <div className="small" style={{ marginTop: 6 }}>
+        <strong>LTX 2.5 on RunPod</strong> · {settings.hasRunpodKey ? <span className="ok">key saved</span> : <span className="muted">no key</span>}
+      </div>
+      <div className="row">
+        <input type="password" placeholder="RunPod API key" value={runpod} onChange={(e) => setRunpod(e.target.value)} aria-label="RunPod API key" />
+        <button
+          className="btn small"
+          disabled={!runpod.trim()}
+          title="Save the RunPod key"
+          onClick={() => void save({ runpodKey: runpod }, 'RunPod key saved').then(() => setRunpod(''))}
+        >
+          Save
+        </button>
+        {settings.hasRunpodKey && (
+          <button className="btn small danger" title="Forget the RunPod key" onClick={() => void save({ runpodKey: null }, 'RunPod key removed')}>
+            Remove
+          </button>
+        )}
+      </div>
+      <div className="row">
+        <input
+          placeholder="LTX endpoint id, from the endpoint's page on runpod.io"
+          value={endpoint}
+          onChange={(e) => setEndpoint(e.target.value)}
+          aria-label="RunPod endpoint id"
+        />
+        <button
+          className="btn small"
+          disabled={endpoint.trim() === settings.runpodEndpoint}
+          title="Save the endpoint id"
+          onClick={() => void save({ runpodEndpoint: endpoint }, 'Endpoint saved')}
+        >
+          Save
+        </button>
+        <button
+          className="btn small"
+          disabled={!settings.hasRunpodKey || !settings.runpodEndpoint}
+          title="Ask the LTX server whether it answers. This does not start a GPU."
+          onClick={() => {
+            setMsg('Checking…')
+            window.storyframe.videoCheckLtx().then(setMsg, (e) => setMsg(errText(e)))
+          }}
+        >
+          Test
+        </button>
+      </div>
+      {msg && (
+        <p className="small muted" role="status">
+          {msg}
+        </p>
+      )}
+    </div>
+  )
+}

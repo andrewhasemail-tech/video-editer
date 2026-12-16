@@ -1,0 +1,153 @@
+import { promises as fs } from 'node:fs'
+import path from 'node:path'
+import { REF_PHOTO, VIDEO_MODEL_INFO, clipSeconds, composePrompt, splitRef, type VideoModel } from '../../shared/video'
+import type { Shot } from '../../shared/shots'
+import type { VideoProgress, VideoSettingsView } from '../../shared/types'
+import { generateLtx, generateSeedance, ltxHealth, type Fetch, type MediaFile, type SeedanceTier } from './services'
+
+/** What Storyframe keeps in settings.json under "video". Keys are encrypted with safeStorage. */
+export interface StoredVideoSettings {
+  falKey?: string
+  runpodKey?: string
+  runpodEndpoint?: string
+  seedanceTier?: SeedanceTier
+  seedanceAudio?: boolean
+}
+
+export interface VideoDeps {
+  fetch: Fetch
+  encrypt(text: string): string
+  decrypt(blob: string): string
+  readSettings(): Promise<StoredVideoSettings>
+  writeSettings(s: StoredVideoSettings): Promise<void>
+  /** The shot as saved, its label, and its scene's photo notes. */
+  shot(root: string, sceneId: string, shotId: string): Promise<{ shot: Shot; label: string }>
+  /** Renders the shot's quick guide video (the Export shot render) and returns the animation.mp4 path. */
+  guideVideo(root: string, sceneId: string, shotId: string): Promise<string>
+  /** A photo, shrunk to at most `max` px on its long side, as JPEG; null if it cannot be read. */
+  shrinkImage(data: Buffer, max: number): Buffer | null
+  /** Files a finished clip as the shot's next take. */
+  addTake(root: string, sceneId: string, info: { shotId: string; label: string; engine: string; prompt: string }, file: string): Promise<unknown>
+  tempFile(ext: string): string
+  /** An empty text means the shot is done (or failed). */
+  progress(p: VideoProgress): void
+  /** Time between status checks, in ms (tests use 0). */
+  pollMs?: number
+}
+
+const NOTE_LIMIT = 600
+
+export class VideoService {
+  private running = new Map<string, AbortController>()
+
+  constructor(private deps: VideoDeps) {}
+
+  async settings(): Promise<VideoSettingsView> {
+    const s = await this.deps.readSettings()
+    return {
+      hasFalKey: !!s.falKey,
+      hasRunpodKey: !!s.runpodKey,
+      runpodEndpoint: s.runpodEndpoint ?? '',
+      seedanceTier: s.seedanceTier ?? 'standard',
+      seedanceAudio: !!s.seedanceAudio
+    }
+  }
+
+  async update(patch: {
+    falKey?: string | null
+    runpodKey?: string | null
+    runpodEndpoint?: string
+    seedanceTier?: SeedanceTier
+    seedanceAudio?: boolean
+  }): Promise<VideoSettingsView> {
+    const s = { ...(await this.deps.readSettings()) }
+    const setKey = (field: 'falKey' | 'runpodKey', v: string | null | undefined): void => {
+      if (v === undefined) return
+      if (v && v.trim()) s[field] = this.deps.encrypt(v.trim())
+      else delete s[field]
+    }
+    setKey('falKey', patch.falKey)
+    setKey('runpodKey', patch.runpodKey)
+    if (typeof patch.runpodEndpoint === 'string') s.runpodEndpoint = patch.runpodEndpoint.trim().slice(0, 200)
+    if (patch.seedanceTier === 'standard' || patch.seedanceTier === 'fast') s.seedanceTier = patch.seedanceTier
+    if (typeof patch.seedanceAudio === 'boolean') s.seedanceAudio = patch.seedanceAudio
+    await this.deps.writeSettings(s)
+    return this.settings()
+  }
+
+  /** Checks the LTX endpoint with the saved key. */
+  async checkLtx(): Promise<string> {
+    const s = await this.deps.readSettings()
+    if (!s.runpodKey || !s.runpodEndpoint) throw new Error('Add your RunPod API key and endpoint id first')
+    const h = await ltxHealth(this.deps.fetch, { key: this.deps.decrypt(s.runpodKey), endpointId: s.runpodEndpoint })
+    return `Connected. ${h.running} running, ${h.idle + h.ready} ready.`
+  }
+
+  cancel(shotId?: string): void {
+    for (const [id, c] of this.running) if (!shotId || id === shotId) c.abort()
+  }
+
+  isRunning(shotId: string): boolean {
+    return this.running.has(shotId)
+  }
+
+  /** Renders the guide, sends prompt, guide and photos to the shot's model, and files the clip as a take. */
+  async generate(root: string, sceneId: string, shotId: string): Promise<unknown> {
+    if (this.running.has(shotId)) throw new Error('This shot is already being generated')
+    const ctrl = new AbortController()
+    this.running.set(shotId, ctrl)
+    const status = (text: string): void => this.deps.progress({ sceneId, shotId, text })
+    try {
+      const { shot, label } = await this.deps.shot(root, sceneId, shotId)
+      const model: VideoModel = shot.videoModel ?? 'seedance'
+      const info = VIDEO_MODEL_INFO[model]
+      if (!shot.prompt?.trim()) throw new Error('Write a prompt for this shot first')
+      if (!shot.camera) throw new Error("Set the shot's camera in the 3D preview first; it becomes the guide video")
+      const s = await this.deps.readSettings()
+      if (model === 'seedance' && !s.falKey) throw new Error('Add your fal.ai API key in Video settings first')
+      if (model === 'ltx' && (!s.runpodKey || !s.runpodEndpoint)) throw new Error('Add your RunPod API key and LTX endpoint id in Video settings first')
+
+      const refs = (shot.refPhotos ?? []).filter((r) => REF_PHOTO.test(r)).slice(0, info.maxImages)
+      const images: MediaFile[] = []
+      const notes: Record<string, string> = {}
+      for (const ref of refs) {
+        const { kind, group, file } = splitRef(ref)
+        const dir = path.join(root, 'Photos', kind === 'characters' ? 'Characters' : 'Locations', path.basename(group))
+        const data = await fs.readFile(path.join(dir, path.basename(file))).catch(() => null)
+        const small = data && this.deps.shrinkImage(data, 1280)
+        if (!small) throw new Error(`Could not read the photo ${ref}. It may have been moved or deleted.`)
+        images.push({ name: `${images.length + 1}.jpg`, mime: 'image/jpeg', data: small })
+        const key = `${kind === 'characters' ? 'Characters' : 'Locations'}/${group}`
+        if (!(key in notes)) notes[key] = (await fs.readFile(path.join(dir, 'notes.md'), 'utf8').catch(() => '')).slice(0, NOTE_LIMIT)
+      }
+
+      status('Rendering the guide video in Blender')
+      const guidePath = await this.deps.guideVideo(root, sceneId, shotId)
+      if (ctrl.signal.aborted) throw new Error('Cancelled')
+      const video: MediaFile = { name: `${label}_guide.mp4`, mime: 'video/mp4', data: await fs.readFile(guidePath) }
+      const prompt = composePrompt({ prompt: shot.prompt, model, refs, notes })
+      const job = { prompt, video, images, seconds: clipSeconds(model, shot.length), signal: ctrl.signal, onStatus: status, pollMs: this.deps.pollMs }
+
+      const result =
+        model === 'seedance'
+          ? await generateSeedance(this.deps.fetch, job, { key: this.deps.decrypt(s.falKey!), tier: s.seedanceTier, audio: s.seedanceAudio })
+          : await generateLtx(this.deps.fetch, job, { key: this.deps.decrypt(s.runpodKey!), endpointId: s.runpodEndpoint! })
+
+      const tmp = this.deps.tempFile('mp4')
+      await fs.mkdir(path.dirname(tmp), { recursive: true })
+      await fs.writeFile(tmp, result.video)
+      status('Adding the clip to the takes')
+      try {
+        return await this.deps.addTake(root, sceneId, { shotId, label, engine: info.name, prompt: shot.prompt.trim() }, tmp)
+      } finally {
+        await fs.rm(tmp, { force: true }).catch(() => undefined)
+      }
+    } catch (e) {
+      if (ctrl.signal.aborted) throw new Error('Cancelled')
+      throw e
+    } finally {
+      this.running.delete(shotId)
+      this.deps.progress({ sceneId, shotId, text: '' })
+    }
+  }
+}

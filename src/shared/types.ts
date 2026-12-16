@@ -61,6 +61,8 @@ export interface Take {
   at: string
   /** URL the interface can play it from. */
   url?: string
+  /** For a clip made by an AI video model: the prompt it was sent. */
+  prompt?: string
 }
 
 export interface RenderProgress {
@@ -68,6 +70,22 @@ export interface RenderProgress {
   shotId: string
   done: number
   total: number
+}
+
+/** Where a shot's AI video is; an empty text means it finished or stopped. */
+export interface VideoProgress {
+  sceneId: string
+  shotId: string
+  text: string
+}
+
+/** Video service settings as the window sees them: never the keys themselves. */
+export interface VideoSettingsView {
+  hasFalKey: boolean
+  hasRunpodKey: boolean
+  runpodEndpoint: string
+  seedanceTier: 'standard' | 'fast'
+  seedanceAudio: boolean
 }
 
 export interface StoryframeApi {
@@ -147,6 +165,17 @@ export interface StoryframeApi {
   photosImport(root: string, kind: PhotoKind, name: string, paths?: string[]): Promise<PhotoLibrary>
   /** Moves the picture to the project's Trash. */
   photosRemove(root: string, kind: PhotoKind, name: string, file: string): Promise<PhotoLibrary>
+
+  // AI video: a shot's prompt, guide render and photos sent to Seedance (fal.ai) or LTX (RunPod)
+  videoSettings(): Promise<VideoSettingsView>
+  /** A key given as null is removed; keys are stored encrypted and never come back. */
+  videoUpdateSettings(patch: { falKey?: string | null; runpodKey?: string | null; runpodEndpoint?: string; seedanceTier?: 'standard' | 'fast'; seedanceAudio?: boolean }): Promise<VideoSettingsView>
+  /** Asks the LTX endpoint whether it answers; returns a short status line. */
+  videoCheckLtx(): Promise<string>
+  /** Makes the shot's clip with its model and files it as the shot's next take. */
+  videoGenerate(root: string, sceneId: string, shotId: string): Promise<Take>
+  videoCancel(shotId?: string): Promise<void>
+  onVideoProgress(cb: (p: VideoProgress) => void): () => void
 
   // Reference pictures
   listReferences(root: string, sceneId: string): Promise<{ file: string; url: string }[]>

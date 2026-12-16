@@ -16,6 +16,7 @@ import { PolyHaven } from './polyhaven'
 import * as photos from './photos'
 import { listReferenceFiles, referencesDir } from './agent/tools'
 import type { ProviderId } from '../shared/agent'
+import { VideoService, type StoredVideoSettings } from './video/generate'
 
 /** The last saved meta per open project root; scene reads and writes resolve file names through it. */
 const open = new Map<string, ProjectMeta>()
@@ -55,6 +56,7 @@ interface Settings {
   blenderPath?: string
   eeveeBroken?: boolean
   agent?: StoredAgentSettings
+  video?: StoredVideoSettings
 }
 const settingsFile = (): string => path.join(app.getPath('userData'), 'settings.json')
 async function readSettings(): Promise<Settings> {
@@ -270,6 +272,38 @@ const hub = new AgentHub({
   }
 })
 
+// AI video for a shot: Seedance 2.0 on fal.ai or LTX 2.5 on the user's RunPod endpoint (see video/).
+const video = new VideoService({
+  fetch: (url, init) => net.fetch(url, init),
+  encrypt: (t) => (safeStorage.isEncryptionAvailable() ? safeStorage.encryptString(t).toString('base64') : `plain:${Buffer.from(t).toString('base64')}`),
+  decrypt: (b) => (b.startsWith('plain:') ? Buffer.from(b.slice(6), 'base64').toString('utf8') : safeStorage.decryptString(Buffer.from(b, 'base64'))),
+  readSettings: async () => (await readSettings()).video ?? {},
+  writeSettings: async (v) => writeSettings({ ...(await readSettings()), video: v }),
+  shot: (root, sceneId, shotId) =>
+    serial(root, async () => {
+      const meta = metaFor(root)
+      const shots = await project.readShots(root, meta, sceneId)
+      const i = shots.findIndex((s) => s.id === shotId)
+      if (i < 0) throw new Error('That shot is no longer in the list')
+      return { shot: shots[i], label: shotLabel(project.sceneNumber(meta, sceneId), i) }
+    }),
+  guideVideo: async (root, sceneId, shotId) => {
+    const r = await exportShotFor(root, sceneId, shotId, { quality: 'quick', lastStill: false })
+    return path.join(r.folder, r.files[0])
+  },
+  shrinkImage: (data, max) => {
+    const img = nativeImage.createFromBuffer(data)
+    if (img.isEmpty()) return null
+    const { width, height } = img.getSize()
+    const scale = Math.min(1, max / Math.max(width, height))
+    return (scale < 1 ? img.resize({ width: Math.round(width * scale), height: Math.round(height * scale), quality: 'good' }) : img).toJPEG(88)
+  },
+  addTake: (root, sceneId, info, file) =>
+    serial(root, async () => withUrl(root, sceneId, [await project.addTake(root, metaFor(root), sceneId, { ...info, quality: 'final' }, file)])[0]),
+  tempFile: (ext) => cacheFile(ext),
+  progress: (p) => sendAll('videoProgress', p)
+})
+
 // The phone camera page and its link (see phone.ts).
 const phone = new PhoneLink({
   dir: app.getPath('userData'),
@@ -338,6 +372,16 @@ function registerAgentIpc(): void {
     void hub.send(text, images).catch((e) => sendAll('agentError', e instanceof Error ? e.message : String(e)))
   })
   ipcMain.handle('proposalResolve', (_e, id: string, verdict: 'accept' | 'reject', appliedLocally: boolean) => hub.resolve(id, verdict, appliedLocally))
+
+  ipcMain.handle('videoSettings', () => video.settings())
+  ipcMain.handle('videoUpdateSettings', (_e, patch) => video.update(patch ?? {}))
+  ipcMain.handle('videoCheckLtx', () => video.checkLtx())
+  ipcMain.handle('videoGenerate', (_e, root: string, sceneId: string, shotId: string) => video.generate(root, sceneId, shotId))
+  ipcMain.handle('videoCancel', (_e, shotId?: string) => {
+    video.cancel(shotId)
+    // The guide render may still be running in Blender.
+    if (jobs.size) bridge?.kill()
+  })
 
   ipcMain.handle('listReferences', (_e, root: string, sceneId: string) => referenceList(root, sceneId))
   // Photos: location bible and character folders.

@@ -314,3 +314,18 @@ input:not([type]), input[type='text'], select { background: var(--bg); border: 1
   .photos-body { flex-direction: column; }
   .photos-list { width: auto; max-height: 38%; border-right: 0; border-bottom: 1px solid var(--line); }
 }
+
+/* AI video section of a shot */
+.shot-video { display: flex; flex-direction: column; gap: 6px; border-top: 1px solid var(--line); padding-top: 8px; }
+.shot-video textarea { width: 100%; }
+.ref-group { display: flex; flex-direction: column; gap: 3px; }
+.ref-strip { display: flex; gap: 4px; flex-wrap: wrap; }
+.ref-thumb { position: relative; width: 56px; height: 56px; padding: 0; border: 2px solid transparent; border-radius: 5px; background: var(--bg); cursor: pointer; overflow: hidden; }
+.ref-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; opacity: 0.6; }
+.ref-thumb.on { border-color: var(--accent); }
+.ref-thumb.on img { opacity: 1; }
+.ref-thumb:hover img { opacity: 1; }
+.ref-n { position: absolute; top: 2px; left: 2px; background: var(--accent); color: var(--accent-ink); font-size: 10px; font-weight: 700; border-radius: 3px; padding: 0 4px; }
+.video-settings { display: flex; flex-direction: column; gap: 5px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px; }
+.video-settings input:not([type='checkbox']) { flex: 1; min-width: 0; }
+.warn { color: #e3b341; }

@@ -1,0 +1,264 @@
+/**
+ * Clients for the two video services a shot can be sent to:
+ *
+ * - Seedance 2.0 reference-to-video on fal.ai: files go to fal's storage first, then the request
+ *   joins fal's queue (queue.fal.run) and is polled until the clip is ready.
+ * - LTX 2.5 on the user's own RunPod serverless endpoint, running workers/ltx-runpod. Files travel
+ *   inside the request as base64; the endpoint is polled through /status.
+ *
+ * Both take a `fetch` so tests can stand in for the services. Keys are only ever sent in headers.
+ */
+
+export type Fetch = (url: string, init?: RequestInit) => Promise<Response>
+
+export interface MediaFile {
+  name: string
+  mime: string
+  data: Buffer
+}
+
+export interface GenerateJob {
+  prompt: string
+  /** The Blender guide render: the shot's camera move, H.264 at 24 fps. */
+  video: MediaFile
+  images: MediaFile[]
+  seconds: number
+  signal?: AbortSignal
+  /** Short status lines for the interface, like "In queue" or "Generating". */
+  onStatus?: (text: string) => void
+  /** How long to wait between polls, in ms (tests use 0). */
+  pollMs?: number
+  /** Give up after this long, in ms. */
+  timeoutMs?: number
+}
+
+export interface GenerateResult {
+  video: Buffer
+  /** The service's own id for the job, for support questions. */
+  jobId: string
+  seed?: number
+}
+
+const sleep = (ms: number, signal?: AbortSignal): Promise<void> =>
+  new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(new Error('Cancelled'))
+    const t = setTimeout(resolve, ms)
+    signal?.addEventListener(
+      'abort',
+      () => {
+        clearTimeout(t)
+        reject(new Error('Cancelled'))
+      },
+      { once: true }
+    )
+  })
+
+/** The service's own error message, without echoing anything that could hold a key. */
+async function failure(res: Response, what: string): Promise<Error> {
+  let detail = ''
+  try {
+    const text = await res.text()
+    try {
+      const j = JSON.parse(text) as { detail?: unknown; error?: unknown; message?: unknown }
+      const d = j.detail ?? j.error ?? j.message
+      detail = typeof d === 'string' ? d : JSON.stringify(d)
+    } catch {
+      detail = text
+    }
+  } catch {
+    /* no body */
+  }
+  detail = detail.replace(/\s+/g, ' ').slice(0, 400)
+  if (res.status === 401 || res.status === 403) return new Error(`${what}: the API key was refused. Check it in Video settings.${detail ? ` (${detail})` : ''}`)
+  if (res.status === 402) return new Error(`${what}: the account is out of credit. Add credit on the service's billing page.`)
+  return new Error(`${what} failed (HTTP ${res.status})${detail ? `: ${detail}` : ''}`)
+}
+
+async function download(fetch: Fetch, url: string, signal?: AbortSignal): Promise<Buffer> {
+  if (!/^https:\/\//.test(url)) throw new Error('The service returned a video address that is not https')
+  const res = await fetch(url, { signal })
+  if (!res.ok) throw await failure(res, 'Downloading the clip')
+  return Buffer.from(await res.arrayBuffer())
+}
+
+// ---------------------------------------------------------------- Seedance 2.0 on fal.ai
+
+export const FAL_REST = 'https://rest.fal.ai'
+export const FAL_QUEUE = 'https://queue.fal.run'
+export const SEEDANCE_ENDPOINTS = {
+  standard: 'bytedance/seedance-2.0/reference-to-video',
+  fast: 'bytedance/seedance-2.0/fast/reference-to-video'
+} as const
+export type SeedanceTier = keyof typeof SEEDANCE_ENDPOINTS
+
+/** Uploads one file to fal's storage and returns its public https address. */
+export async function falUpload(fetch: Fetch, key: string, file: MediaFile, signal?: AbortSignal): Promise<string> {
+  const init = await fetch(`${FAL_REST}/storage/upload/initiate?storage_type=fal-cdn-v3`, {
+    method: 'POST',
+    headers: { Authorization: `Key ${key}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ content_type: file.mime, file_name: file.name }),
+    signal
+  })
+  if (!init.ok) throw await failure(init, `Uploading ${file.name} to fal.ai`)
+  const { upload_url, file_url } = (await init.json()) as { upload_url?: string; file_url?: string }
+  if (!upload_url || !file_url) throw new Error('fal.ai did not return an upload address')
+  const put = await fetch(upload_url, { method: 'PUT', headers: { 'Content-Type': file.mime }, body: new Uint8Array(file.data), signal })
+  if (!put.ok) throw await failure(put, `Uploading ${file.name} to fal.ai`)
+  return file_url
+}
+
+export interface SeedanceOptions {
+  key: string
+  tier?: SeedanceTier
+  resolution?: '480p' | '720p' | '1080p'
+  /** Seedance can add sound; Storyframe leaves it off by default. */
+  audio?: boolean
+}
+
+export function seedanceInput(
+  job: Pick<GenerateJob, 'prompt' | 'seconds'>,
+  videoUrl: string,
+  imageUrls: string[],
+  opts: Pick<SeedanceOptions, 'resolution' | 'audio'>
+): Record<string, unknown> {
+  return {
+    prompt: job.prompt,
+    video_urls: [videoUrl],
+    ...(imageUrls.length ? { image_urls: imageUrls.slice(0, 9) } : {}),
+    duration: String(Math.min(15, Math.max(4, Math.round(job.seconds)))),
+    resolution: opts.resolution ?? '720p',
+    aspect_ratio: '16:9',
+    generate_audio: !!opts.audio
+  }
+}
+
+export async function generateSeedance(fetch: Fetch, job: GenerateJob, opts: SeedanceOptions): Promise<GenerateResult> {
+  const { signal, onStatus } = job
+  const auth = { Authorization: `Key ${opts.key}` }
+  onStatus?.('Uploading the guide video')
+  const videoUrl = await falUpload(fetch, opts.key, job.video, signal)
+  const imageUrls: string[] = []
+  for (const [i, img] of job.images.entries()) {
+    onStatus?.(`Uploading photo ${i + 1} of ${job.images.length}`)
+    imageUrls.push(await falUpload(fetch, opts.key, img, signal))
+  }
+  onStatus?.('Sending to Seedance')
+  const endpoint = SEEDANCE_ENDPOINTS[opts.tier ?? 'standard']
+  const sub = await fetch(`${FAL_QUEUE}/${endpoint}`, {
+    method: 'POST',
+    headers: { ...auth, 'Content-Type': 'application/json' },
+    body: JSON.stringify(seedanceInput(job, videoUrl, imageUrls, opts)),
+    signal
+  })
+  if (!sub.ok) throw await failure(sub, 'Seedance')
+  const queued = (await sub.json()) as { request_id?: string; status_url?: string; response_url?: string; cancel_url?: string }
+  if (!queued.request_id || !queued.status_url || !queued.response_url) throw new Error('fal.ai did not accept the job')
+  const statusUrl = queued.status_url
+  const cancel = (): void =>
+    void fetch(queued.cancel_url ?? `${statusUrl.replace(/\/status$/, '')}/cancel`, { method: 'PUT', headers: auth }).catch(() => undefined)
+  const deadline = Date.now() + (job.timeoutMs ?? 30 * 60_000)
+  try {
+    for (;;) {
+      await sleep(job.pollMs ?? 4000, signal)
+      const st = await fetch(`${statusUrl}?logs=0`, { headers: auth, signal })
+      if (!st.ok) throw await failure(st, 'Checking on Seedance')
+      const s = (await st.json()) as { status?: string; queue_position?: number; error?: string }
+      if (s.error) throw new Error(`Seedance could not make the clip: ${String(s.error).slice(0, 400)}`)
+      if (s.status === 'COMPLETED') break
+      onStatus?.(s.status === 'IN_QUEUE' ? `In queue${typeof s.queue_position === 'number' ? ` (position ${s.queue_position + 1})` : ''}` : 'Generating')
+      if (Date.now() > deadline) throw new Error('Seedance took too long; the job was cancelled')
+    }
+  } catch (e) {
+    cancel()
+    throw e
+  }
+  const res = await fetch(queued.response_url, { headers: auth, signal })
+  if (!res.ok) throw await failure(res, 'Seedance')
+  const out = (await res.json()) as { video?: { url?: string }; seed?: number; detail?: unknown }
+  if (!out.video?.url) throw new Error(`Seedance returned no video${out.detail ? `: ${JSON.stringify(out.detail).slice(0, 300)}` : ''}`)
+  onStatus?.('Downloading the clip')
+  return { video: await download(fetch, out.video.url, signal), jobId: queued.request_id, seed: out.seed }
+}
+
+// ---------------------------------------------------------------- LTX 2.5 on RunPod
+
+export const RUNPOD_API = 'https://api.runpod.ai/v2'
+
+export interface LtxOptions {
+  key: string
+  endpointId: string
+  seed?: number
+}
+
+/** The request body for workers/ltx-runpod (see its README for the full contract). */
+export function ltxInput(job: Pick<GenerateJob, 'prompt' | 'seconds' | 'video' | 'images'>, seed?: number): Record<string, unknown> {
+  return {
+    input: {
+      prompt: job.prompt,
+      guide_video: job.video.data.toString('base64'),
+      images: job.images.slice(0, 4).map((i) => ({ name: i.name, data: i.data.toString('base64') })),
+      seconds: job.seconds,
+      fps: 24,
+      width: 1280,
+      height: 704,
+      ...(seed !== undefined ? { seed } : {})
+    }
+  }
+}
+
+export const cleanEndpointId = (id: string): string => {
+  const m = /([a-z0-9]{8,32})\/?(?:run|runsync|status.*)?$/i.exec(id.trim())
+  if (!m) throw new Error('The RunPod endpoint id looks wrong. Copy it from the endpoint page on runpod.io.')
+  return m[1]
+}
+
+export async function generateLtx(fetch: Fetch, job: GenerateJob, opts: LtxOptions): Promise<GenerateResult> {
+  const { signal, onStatus } = job
+  const base = `${RUNPOD_API}/${cleanEndpointId(opts.endpointId)}`
+  const auth = { Authorization: `Bearer ${opts.key}` }
+  onStatus?.('Sending to your RunPod server')
+  const body = JSON.stringify(ltxInput(job, opts.seed))
+  if (body.length > 9.5 * 1024 * 1024)
+    throw new Error('The guide video and photos are too big for one RunPod request (10 MB). Use fewer photos or a shorter shot.')
+  const sub = await fetch(`${base}/run`, { method: 'POST', headers: { ...auth, 'Content-Type': 'application/json' }, body, signal })
+  if (!sub.ok) throw await failure(sub, 'RunPod')
+  const { id } = (await sub.json()) as { id?: string }
+  if (!id) throw new Error('RunPod did not accept the job')
+  const cancel = (): void => void fetch(`${base}/cancel/${id}`, { method: 'POST', headers: auth }).catch(() => undefined)
+  const deadline = Date.now() + (job.timeoutMs ?? 40 * 60_000)
+  let out: { video?: string; video_url?: string; seed?: number; error?: string } | undefined
+  try {
+    for (;;) {
+      await sleep(job.pollMs ?? 4000, signal)
+      const st = await fetch(`${base}/status/${id}`, { headers: auth, signal })
+      if (!st.ok) throw await failure(st, 'Checking on RunPod')
+      const s = (await st.json()) as { status?: string; output?: typeof out; error?: unknown }
+      if (s.status === 'COMPLETED') {
+        out = s.output
+        break
+      }
+      if (s.status === 'FAILED' || s.status === 'CANCELLED' || s.status === 'TIMED_OUT') {
+        const e = typeof s.error === 'string' ? s.error : JSON.stringify(s.error ?? s.output?.error ?? '')
+        throw new Error(`The LTX server could not make the clip (${s.status.toLowerCase().replace('_', ' ')})${e ? `: ${e.slice(0, 400)}` : ''}`)
+      }
+      onStatus?.(s.status === 'IN_QUEUE' ? 'Starting a GPU (the first clip after a break takes a few minutes)' : 'Generating')
+      if (Date.now() > deadline) throw new Error('The LTX server took too long; the job was cancelled')
+    }
+  } catch (e) {
+    cancel()
+    throw e
+  }
+  if (out?.error) throw new Error(`The LTX server could not make the clip: ${out.error.slice(0, 400)}`)
+  onStatus?.('Downloading the clip')
+  if (out?.video) return { video: Buffer.from(out.video, 'base64'), jobId: id, seed: out.seed }
+  if (out?.video_url) return { video: await download(fetch, out.video_url, signal), jobId: id, seed: out.seed }
+  throw new Error('The LTX server returned no video')
+}
+
+/** Checks a RunPod endpoint answers with this key; returns its worker counts. */
+export async function ltxHealth(fetch: Fetch, opts: Pick<LtxOptions, 'key' | 'endpointId'>): Promise<{ idle: number; running: number; ready: number }> {
+  const res = await fetch(`${RUNPOD_API}/${cleanEndpointId(opts.endpointId)}/health`, { headers: { Authorization: `Bearer ${opts.key}` } })
+  if (!res.ok) throw await failure(res, 'RunPod')
+  const h = (await res.json()) as { workers?: { idle?: number; running?: number; ready?: number } }
+  return { idle: h.workers?.idle ?? 0, running: h.workers?.running ?? 0, ready: h.workers?.ready ?? 0 }
+}

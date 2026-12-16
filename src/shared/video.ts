@@ -1,0 +1,124 @@
+/**
+ * AI video generation for a shot: which models there are, how a shot's prompt and reference photos
+ * become one request, and rough costs. Pure code, used by main and the window.
+ */
+
+export const VIDEO_MODELS = ['seedance', 'ltx'] as const
+export type VideoModel = (typeof VIDEO_MODELS)[number]
+
+export const VIDEO_MODEL_INFO: Record<VideoModel, { name: string; service: string; maxImages: number; minSeconds: number; maxSeconds: number }> = {
+  seedance: { name: 'Seedance 2.0', service: 'fal.ai', maxImages: 9, minSeconds: 4, maxSeconds: 15 },
+  ltx: { name: 'LTX 2.5', service: 'RunPod', maxImages: 4, minSeconds: 1, maxSeconds: 10 }
+}
+
+export const isVideoModel = (v: unknown): v is VideoModel => (VIDEO_MODELS as readonly unknown[]).includes(v)
+
+/** A reference photo from the Photos panel, as "Characters/Mia/front.jpg" or "Locations/Court/wide.png". */
+export const REF_PHOTO = /^(Characters|Locations)\/[^/\\]+\/[^/\\]+\.(png|jpe?g|webp|gif)$/i
+
+export function parseRefPhotos(v: unknown): string[] | undefined {
+  if (!Array.isArray(v)) return undefined
+  const list = [
+    ...new Set(v.filter((p): p is string => typeof p === 'string' && REF_PHOTO.test(p) && !p.split('/').some((s) => s === '..' || s === '.')))
+  ].slice(0, 12)
+  return list.length ? list : undefined
+}
+
+/** Seconds of video the model is asked for: the shot's length, kept inside what the model accepts. */
+export function clipSeconds(model: VideoModel, length: number): number {
+  const { minSeconds, maxSeconds } = VIDEO_MODEL_INFO[model]
+  const s = Math.round(Number.isFinite(length) ? length : 5)
+  return Math.min(maxSeconds, Math.max(minSeconds, s))
+}
+
+/** LTX wants 8k+1 frames. */
+export function ltxFrames(seconds: number, fps = 24): number {
+  return Math.max(9, Math.round((seconds * fps) / 8) * 8 + 1)
+}
+
+/**
+ * Rough cost in US dollars, from the services' published prices (December 2026). Seedance on fal.ai
+ * bills per "video token" (width × height × fps × seconds / 1024), at a lower rate when a reference
+ * video is sent. LTX on RunPod bills GPU seconds; about 90 s of an 80 GB GPU per clip, plus start-up.
+ */
+export function estimateCost(model: VideoModel, seconds: number): { low: number; high: number } {
+  if (model === 'seedance') {
+    const tokens = (1280 * 720 * 24 * seconds) / 1024
+    const c = (tokens / 1000) * 0.0086016
+    return { low: c, high: c }
+  }
+  const perSecond = 0.00116 // H100 serverless, flex worker
+  return { low: 60 * perSecond, high: (150 + 60 * seconds) * perSecond }
+}
+
+export const money = (n: number): string => (n < 1 ? `${Math.max(1, Math.round(n * 100))}¢` : `$${n.toFixed(2)}`)
+
+/** "Characters/Mia/front.jpg" → { kind: 'characters', group: 'Mia', file: 'front.jpg' } */
+export function splitRef(ref: string): { kind: 'characters' | 'locations'; group: string; file: string } {
+  const [top, group, file] = ref.split('/')
+  return { kind: top.toLowerCase() === 'characters' ? 'characters' : 'locations', group, file }
+}
+
+export interface PromptParts {
+  prompt: string
+  model: VideoModel
+  /** In the order they are sent. */
+  refs: string[]
+  /** Notes from the Photos panel, by "Characters/Mia" or "Locations/Court". */
+  notes?: Record<string, string>
+}
+
+/**
+ * The text sent to the model: the user's prompt, then a short key that says what each attached
+ * file is. Seedance names files @Video1, @Image1…; LTX gets the guide video as its control signal.
+ */
+export function composePrompt({ prompt, model, refs, notes = {} }: PromptParts): string {
+  const text = prompt.trim()
+  if (model === 'ltx') return text
+  const lines: string[] = []
+  lines.push(
+    '@Video1 is the camera reference: a plain grey layout render. Follow its camera position, framing and movement exactly, but replace the grey shapes with the real scene described here.'
+  )
+  const seen = new Set<string>()
+  refs.forEach((r, i) => {
+    const { kind, group } = splitRef(r)
+    const key = `${kind === 'characters' ? 'Characters' : 'Locations'}/${group}`
+    const what = kind === 'characters' ? `the character ${group}` : `the location ${group}`
+    let line = `@Image${i + 1} shows ${what}.`
+    const note = (notes[key] ?? '').replace(/\s+/g, ' ').trim()
+    if (note && !seen.has(key)) line += ` ${note.slice(0, 300)}`
+    seen.add(key)
+    lines.push(line)
+  })
+  return `${text}\n\n${lines.join('\n')}`.trim()
+}
+
+/** A first draft of a prompt from the shot's own details, for the user to rewrite. */
+export function starterPrompt(shot: { description: string; type: string; lens: number; move: string; notes?: string; quote?: string }, refs: string[]): string {
+  const who = [
+    ...new Set(
+      refs
+        .map(splitRef)
+        .filter((r) => r.kind === 'characters')
+        .map((r) => r.group)
+    )
+  ]
+  const where = [
+    ...new Set(
+      refs
+        .map(splitRef)
+        .filter((r) => r.kind === 'locations')
+        .map((r) => r.group)
+    )
+  ]
+  const parts = [
+    `${shot.type} shot, ${shot.lens}mm lens, ${shot.move.toLowerCase()} camera.`,
+    shot.description.trim(),
+    who.length ? `With ${who.join(' and ')}.` : '',
+    where.length ? `Set in ${where.join(' and ')}.` : '',
+    shot.quote ? `The moment in the script: "${shot.quote.trim()}"` : '',
+    shot.notes?.trim() ?? '',
+    'Cinematic, natural light, realistic film look.'
+  ]
+  return parts.filter(Boolean).join(' ')
+}

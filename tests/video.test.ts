@@ -1,0 +1,227 @@
+import { describe, expect, it } from 'vitest'
+import { promises as fs } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { parseShotFile, serializeShotFile, newShot } from '../src/shared/shots'
+import { clipSeconds, composePrompt, ltxFrames, parseRefPhotos, starterPrompt } from '../src/shared/video'
+import { cleanEndpointId, generateLtx, generateSeedance, type Fetch } from '../src/main/video/services'
+import { VideoService, type StoredVideoSettings } from '../src/main/video/generate'
+
+/** A stand-in for the network: each handler matches a method and URL and returns a Response. */
+function fakeNet(routes: [RegExp, (url: string, init?: RequestInit) => Response | Promise<Response>][]): {
+  fetch: Fetch
+  calls: { method: string; url: string; init?: RequestInit }[]
+} {
+  const calls: { method: string; url: string; init?: RequestInit }[] = []
+  const fetch: Fetch = async (url, init) => {
+    const method = init?.method ?? 'GET'
+    calls.push({ method, url, init })
+    for (const [re, fn] of routes) if (re.test(`${method} ${url}`)) return fn(url, init)
+    return new Response('not found', { status: 404 })
+  }
+  return { fetch, calls }
+}
+const json = (v: unknown, status = 200): Response => new Response(JSON.stringify(v), { status, headers: { 'Content-Type': 'application/json' } })
+const clip = Buffer.from('fake mp4 bytes')
+const job = {
+  prompt: 'A girl shoots a free throw',
+  video: { name: 'g.mp4', mime: 'video/mp4', data: Buffer.from('guide') },
+  images: [{ name: '1.jpg', mime: 'image/jpeg', data: Buffer.from('img') }],
+  seconds: 5,
+  pollMs: 0
+}
+
+describe('shot video fields', () => {
+  it('keeps prompt, model and photo picks, and drops bad ones', () => {
+    const text = serializeShotFile([
+      { ...newShot('a'), prompt: 'Rain on the court', videoModel: 'ltx', refPhotos: ['Characters/Mia/front.jpg', 'Locations/Court/wide.png'] }
+    ])
+    const [s] = parseShotFile(text).shots
+    expect(s.prompt).toBe('Rain on the court')
+    expect(s.videoModel).toBe('ltx')
+    expect(s.refPhotos).toEqual(['Characters/Mia/front.jpg', 'Locations/Court/wide.png'])
+    const [bad] = parseShotFile(
+      JSON.stringify({ shots: [{ id: 'b', videoModel: 'sora', refPhotos: ['../../etc/passwd', 'Characters/../x.png', 'Characters/Mia/notes.md'] }] })
+    ).shots
+    expect(bad.videoModel).toBeUndefined()
+    expect(bad.refPhotos).toBeUndefined()
+    expect(parseShotFile(JSON.stringify({ shots: [{ id: 'old' }] })).shots[0].prompt).toBeUndefined()
+  })
+
+  it('fits clip lengths to each model and LTX frame counts to 8k+1', () => {
+    expect(clipSeconds('seedance', 2)).toBe(4)
+    expect(clipSeconds('seedance', 30)).toBe(15)
+    expect(clipSeconds('ltx', 30)).toBe(10)
+    expect(ltxFrames(5)).toBe(121)
+    expect((ltxFrames(3.3) - 1) % 8).toBe(0)
+    expect(parseRefPhotos('x')).toBeUndefined()
+  })
+
+  it('tells Seedance what each file is, and leaves LTX prompts alone', () => {
+    const p = composePrompt({
+      prompt: 'Mia walks in.',
+      model: 'seedance',
+      refs: ['Characters/Mia/a.jpg', 'Locations/Gym/b.jpg'],
+      notes: { 'Characters/Mia': 'Red hoodie, 16.' }
+    })
+    expect(p).toMatch(/^Mia walks in\./)
+    expect(p).toContain('@Video1 is the camera reference')
+    expect(p).toContain('@Image1 shows the character Mia. Red hoodie, 16.')
+    expect(p).toContain('@Image2 shows the location Gym.')
+    expect(composePrompt({ prompt: ' Mia walks in. ', model: 'ltx', refs: ['Characters/Mia/a.jpg'] })).toBe('Mia walks in.')
+    expect(starterPrompt({ description: 'Mia enters', type: 'Wide', lens: 24, move: 'Dolly', quote: 'She stops.' }, ['Characters/Mia/a.jpg'])).toContain(
+      'With Mia.'
+    )
+  })
+})
+
+describe('Seedance on fal.ai', () => {
+  const routes = (status: () => Response): [RegExp, (url: string, init?: RequestInit) => Response][] => [
+    [
+      /^POST https:\/\/rest\.fal\.ai\/storage\/upload\/initiate/,
+      (_u, init) =>
+        json({
+          upload_url: `https://up.example/${JSON.parse(String(init!.body)).file_name}`,
+          file_url: `https://v3.fal.media/${JSON.parse(String(init!.body)).file_name}`
+        })
+    ],
+    [/^PUT https:\/\/up\.example\//, () => new Response('', { status: 200 })],
+    [
+      /^POST https:\/\/queue\.fal\.run\/bytedance\/seedance-2\.0\/reference-to-video$/,
+      () =>
+        json({
+          request_id: 'r1',
+          status_url: 'https://queue.fal.run/bytedance/requests/r1/status',
+          response_url: 'https://queue.fal.run/bytedance/requests/r1',
+          cancel_url: 'https://queue.fal.run/bytedance/requests/r1/cancel'
+        })
+    ],
+    [/^GET https:\/\/queue\.fal\.run\/bytedance\/requests\/r1\/status/, status],
+    [/^GET https:\/\/queue\.fal\.run\/bytedance\/requests\/r1$/, () => json({ video: { url: 'https://v3.fal.media/out.mp4' }, seed: 7 })],
+    [/^GET https:\/\/v3\.fal\.media\/out\.mp4$/, () => new Response(new Uint8Array(clip))],
+    [/^PUT .*\/cancel$/, () => json({})]
+  ]
+
+  it('uploads the files, queues the job, waits and downloads the clip', async () => {
+    let n = 0
+    const net = fakeNet(routes(() => json({ status: ++n < 3 ? 'IN_QUEUE' : 'COMPLETED', queue_position: 0 })))
+    const seen: string[] = []
+    const r = await generateSeedance(net.fetch, { ...job, onStatus: (t) => seen.push(t) }, { key: 'k123' })
+    expect(r.video.equals(clip)).toBe(true)
+    expect(r.seed).toBe(7)
+    const submit = net.calls.find((c) => c.url.endsWith('/reference-to-video'))!
+    const body = JSON.parse(String(submit.init!.body))
+    expect(body).toMatchObject({
+      prompt: job.prompt,
+      video_urls: ['https://v3.fal.media/g.mp4'],
+      image_urls: ['https://v3.fal.media/1.jpg'],
+      duration: '5',
+      aspect_ratio: '16:9',
+      generate_audio: false
+    })
+    expect((submit.init!.headers as Record<string, string>).Authorization).toBe('Key k123')
+    // The key only goes to fal's own addresses, never to the upload or download links.
+    for (const c of net.calls.filter((c) => !/fal\.(ai|run)\//.test(c.url))) expect(JSON.stringify(c.init?.headers ?? {})).not.toContain('k123')
+    expect(seen).toContain('In queue (position 1)')
+  })
+
+  it('explains a refused key and cancels a failed job', async () => {
+    const refused = fakeNet([[/initiate/, () => json({ detail: 'Invalid key' }, 401)]])
+    await expect(generateSeedance(refused.fetch, job, { key: 'bad' })).rejects.toThrow(/API key was refused/)
+    const failing = fakeNet(routes(() => json({ status: 'IN_PROGRESS', error: 'Content policy: real person' })))
+    await expect(generateSeedance(failing.fetch, job, { key: 'k' })).rejects.toThrow(/Content policy/)
+    expect(failing.calls.some((c) => c.method === 'PUT' && c.url.endsWith('/cancel'))).toBe(true)
+  })
+})
+
+describe('LTX on RunPod', () => {
+  it('sends the guide as base64, polls, and decodes the clip', async () => {
+    let n = 0
+    const net = fakeNet([
+      [/^POST https:\/\/api\.runpod\.ai\/v2\/abc12345xyz\/run$/, () => json({ id: 'job1', status: 'IN_QUEUE' })],
+      [
+        /^GET https:\/\/api\.runpod\.ai\/v2\/abc12345xyz\/status\/job1$/,
+        () => json(++n < 2 ? { status: 'IN_PROGRESS' } : { status: 'COMPLETED', output: { video: clip.toString('base64'), seed: 3 } })
+      ]
+    ])
+    const r = await generateLtx(net.fetch, job, { key: 'rp', endpointId: 'https://api.runpod.ai/v2/abc12345xyz/run' })
+    expect(r.video.equals(clip)).toBe(true)
+    const input = JSON.parse(String(net.calls[0].init!.body)).input
+    expect(Buffer.from(input.guide_video, 'base64').toString()).toBe('guide')
+    expect(input).toMatchObject({ prompt: job.prompt, seconds: 5, fps: 24, width: 1280, height: 704 })
+    expect((net.calls[0].init!.headers as Record<string, string>).Authorization).toBe('Bearer rp')
+  })
+
+  it('reports a failed job with the worker error', async () => {
+    const net = fakeNet([
+      [/\/run$/, () => json({ id: 'j' })],
+      [/\/status\/j$/, () => json({ status: 'FAILED', error: 'CUDA out of memory' })]
+    ])
+    await expect(generateLtx(net.fetch, job, { key: 'rp', endpointId: 'abc12345xyz' })).rejects.toThrow(/\(failed\): CUDA out of memory/)
+    expect(() => cleanEndpointId('not an id!')).toThrow(/endpoint id/)
+  })
+})
+
+describe('VideoService', () => {
+  it('renders the guide, sends photos and notes, and files the take with its prompt', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'sf-video-'))
+    const mia = path.join(root, 'Photos', 'Characters', 'Mia')
+    await fs.mkdir(mia, { recursive: true })
+    await fs.writeFile(path.join(mia, 'front.jpg'), 'photo')
+    await fs.writeFile(path.join(mia, 'notes.md'), 'Red hoodie.')
+    const guide = path.join(root, 'guide.mp4')
+    await fs.writeFile(guide, 'guide')
+    let stored: StoredVideoSettings = {}
+    let submitted: Record<string, unknown> = {}
+    const takes: { info: unknown; data: string }[] = []
+    const net = fakeNet([
+      [/initiate/, (_u, init) => json({ upload_url: 'https://up.example/x', file_url: `https://v3.fal.media/${JSON.parse(String(init!.body)).file_name}` })],
+      [/^PUT https:\/\/up/, () => new Response('')],
+      [
+        /reference-to-video$/,
+        (_u, init) => (
+          (submitted = JSON.parse(String(init!.body))),
+          json({ request_id: 'r', status_url: 'https://queue.fal.run/b/requests/r/status', response_url: 'https://queue.fal.run/b/requests/r' })
+        )
+      ],
+      [/requests\/r\/status/, () => json({ status: 'COMPLETED' })],
+      [/requests\/r$/, () => json({ video: { url: 'https://v3.fal.media/o.mp4' } })],
+      [/o\.mp4$/, () => new Response(new Uint8Array(clip))]
+    ])
+    const progress: string[] = []
+    const svc = new VideoService({
+      fetch: net.fetch,
+      encrypt: (t) => `enc:${t}`,
+      decrypt: (b) => b.slice(4),
+      readSettings: async () => stored,
+      writeSettings: async (s) => void (stored = s),
+      shot: async () => ({
+        shot: {
+          ...newShot('s1'),
+          length: 6,
+          prompt: 'Mia shoots.',
+          camera: { start: { pos: [0, -5, 1.6], target: [0, 0, 1.6], lens: 35 } },
+          refPhotos: ['Characters/Mia/front.jpg']
+        },
+        label: '1A'
+      }),
+      guideVideo: async () => guide,
+      shrinkImage: (d) => Buffer.concat([Buffer.from('small:'), d]),
+      addTake: async (_r, _s, info, file) => takes.push({ info, data: await fs.readFile(file, 'utf8') }),
+      tempFile: (ext) => path.join(root, 'tmp', `clip.${ext}`),
+      progress: (p) => progress.push(p.text),
+      pollMs: 0
+    })
+    await expect(svc.generate(root, 'sc', 's1')).rejects.toThrow(/fal.ai API key/)
+    expect(await svc.update({ falKey: ' fal-secret ' })).toMatchObject({ hasFalKey: true })
+    expect(stored.falKey).toBe('enc:fal-secret')
+    expect(JSON.stringify(await svc.settings())).not.toContain('secret')
+    await svc.generate(root, 'sc', 's1')
+    expect(takes).toEqual([{ info: { shotId: 's1', label: '1A', engine: 'Seedance 2.0', prompt: 'Mia shoots.' }, data: clip.toString() }])
+    expect(submitted.duration).toBe('6')
+    expect(String(submitted.prompt)).toContain('@Image1 shows the character Mia. Red hoodie.')
+    expect(progress.at(-1)).toBe('')
+    expect(await fs.readdir(path.join(root, 'tmp'))).toEqual([])
+    await fs.rm(root, { recursive: true, force: true })
+  })
+})

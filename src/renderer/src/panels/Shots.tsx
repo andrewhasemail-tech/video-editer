@@ -4,6 +4,7 @@ import { findNode, listScenes } from '../../../shared/binder'
 import { MOVES, SHOT_TYPES, STATUSES, STATUS_LABEL, formatSeconds, moveShot, runtime, shotLabel, type Shot } from '../../../shared/shots'
 import type { RenderProgress, Take, TakeQuality } from '../../../shared/types'
 import { useProject } from '../store'
+import { ShotVideo } from './ShotVideo'
 
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e)).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 
@@ -211,6 +212,18 @@ export function ShotsPanel(_: IDockviewPanelProps): ReactNode {
                     Notes
                     <textarea rows={2} value={s.notes ?? ''} onChange={(e) => edit(s.id, { notes: e.target.value || undefined })} />
                   </label>
+                  <ShotVideo
+                    root={root}
+                    sceneId={scene.id}
+                    shot={s}
+                    edit={(patch) => edit(s.id, patch)}
+                    flush={flushShots}
+                    busy={!!rendering}
+                    onTake={(take) => {
+                      void window.storyframe.listTakes(root, scene.id).then(setTakes, () => undefined)
+                      setPlaying(take.file)
+                    }}
+                  />
                   <div className="takes">
                     <div className="takes-head">
                       <span className="muted small">Takes</span>
@@ -290,7 +303,9 @@ export function ShotsPanel(_: IDockviewPanelProps): ReactNode {
                             <button className="link" onClick={() => setPlaying(playing === t.file ? null : t.file)}>
                               {playing === t.file ? '▾' : '▸'} {t.file}
                             </button>
-                            <span className="muted small">{t.quality}</span>
+                            <span className="muted small" title={t.prompt ? `Prompt: ${t.prompt}` : undefined}>
+                              {/Seedance|LTX/.test(t.engine) ? t.engine : t.quality}
+                            </span>
                             <span className={`pill ${t.state === 'approved' ? 'approved' : 'review'}`}>{t.state === 'approved' ? 'Approved' : 'To review'}</span>
                           </div>
                           {playing === t.file && t.url && <video className="take-video" src={t.url} controls autoPlay loop muted />}
