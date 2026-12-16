@@ -3,7 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { addNode, listScenes, moveNode, removeNode, updateNode } from '../src/shared/binder'
-import { carryFiles, createProject, initProject, isProject, loadProject, readShots, writeShots, readScene, saveProject, trashOrphans, writeScene } from '../src/main/project'
+import { addTake, approveTake, readTakes, rejectTake, carryFiles, createProject, initProject, isProject, loadProject, readShots, writeShots, readScene, saveProject, trashOrphans, writeScene } from '../src/main/project'
 
 let dir: string
 beforeEach(async () => {
@@ -105,5 +105,36 @@ describe('shots and existing folders', () => {
     await fs.mkdir(path.join(folder, 'Draft'), { recursive: true })
     await fs.writeFile(path.join(folder, 'Draft', 'notes.md'), 'x')
     await expect(initProject(folder)).rejects.toThrow(/Draft folder/)
+  })
+})
+
+describe('takes', () => {
+  it('numbers takes per shot, approves into Approved and rejects into Trash', async () => {
+    const info = await createProject(dir, 'Film')
+    const id = listScenes(info.meta.binder)[0].id
+    const scene = path.join(info.root, 'Scenes', '01 Scene 1')
+    const rendered = async (): Promise<string> => {
+      const p = path.join(dir, `r${Math.random()}.mp4`)
+      await fs.writeFile(p, 'video')
+      return p
+    }
+    const meta = info.meta
+    const t1 = await addTake(info.root, meta, id, { shotId: 's1', label: '1A', quality: 'draft', engine: 'BLENDER_WORKBENCH' }, await rendered())
+    const t2 = await addTake(info.root, meta, id, { shotId: 's1', label: '1A', quality: 'final', engine: 'BLENDER_EEVEE' }, await rendered())
+    expect([t1.file, t2.file]).toEqual(['1A_take1.mp4', '1A_take2.mp4'])
+    expect(await ls(path.join(scene, 'Takes'))).toEqual(['1A_take1.mp4', '1A_take2.mp4'])
+
+    await approveTake(info.root, meta, id, '1A_take2.mp4')
+    expect(await ls(path.join(scene, 'Approved'))).toEqual(['1A_take2.mp4'])
+    const left = await rejectTake(info.root, meta, id, '1A_take1.mp4')
+    expect(left.map((t) => [t.file, t.state])).toEqual([['1A_take2.mp4', 'approved']])
+    expect((await ls(path.join(info.root, 'Trash', 'Rejected takes', '01 Scene 1')))[0]).toMatch(/1A_take1\.mp4$/)
+
+    // Numbering continues after approved takes, and a scene rename keeps the takes.
+    const t3 = await addTake(info.root, meta, id, { shotId: 's1', label: '1A', quality: 'draft', engine: 'x' }, await rendered())
+    expect(t3.file).toBe('1A_take3.mp4')
+    const renamed = await saveProject(info.root, { ...meta, binder: updateNode(meta.binder, id, { title: 'Roof' }) })
+    expect((await readTakes(info.root, renamed, id)).map((t) => t.file)).toEqual(['1A_take2.mp4', '1A_take3.mp4'])
+    await expect(rejectTake(info.root, renamed, id, '../x.mp4')).rejects.toThrow()
   })
 })

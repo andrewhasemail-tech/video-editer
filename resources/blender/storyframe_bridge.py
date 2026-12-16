@@ -236,7 +236,7 @@ def engines():
     return names + ["CYCLES"]
 
 
-def render_frame(args):
+def render_frame(args):  # noqa: C901
     require_open(args)
     scene = bpy.context.scene
     obj = camera_object(PREVIEW_CAMERA)
@@ -274,6 +274,84 @@ def render_frame(args):
     return {"path": args["out"], "engine": used}
 
 
+def set_video_output(scene, crf):
+    ims = scene.render.image_settings
+    if hasattr(ims, "media_type"):  # Blender 5: still images and video are chosen separately
+        ims.media_type = "VIDEO"
+    ims.file_format = "FFMPEG"
+    ff = scene.render.ffmpeg
+    ff.format = "MPEG4"
+    ff.codec = "H264"
+    ff.constant_rate_factor = crf
+    ff.ffmpeg_preset = "GOOD"
+    try:
+        ff.audio_codec = "NONE"
+    except Exception:
+        pass
+
+
+QUALITY = {
+    # Draft: Workbench solid shading, quick on any GPU. Final: EEVEE with modest samples.
+    "draft": {"engine": "BLENDER_WORKBENCH", "size": (960, 540), "crf": "MEDIUM"},
+    "final": {"engine": None, "size": (1280, 720), "crf": "HIGH"},
+}
+
+
+def render_take(args):
+    """Renders the shot camera's move (from sync_cameras) to an .mp4 in args["out_dir"]."""
+    require_open(args)
+    scene = bpy.context.scene
+    cam = bpy.data.objects.get(args["camera"])
+    if not cam or cam.type != "CAMERA":
+        raise RuntimeError(f"No camera {args['camera']} in the set. Set the shot's start first.")
+    frames = int(cam.get("storyframe_frames", 72))
+    q = QUALITY.get(args.get("quality"), QUALITY["draft"])
+    out_dir = args["out_dir"]
+    os.makedirs(out_dir, exist_ok=True)
+    r = scene.render
+    saved = (scene.camera, scene.frame_start, scene.frame_end, r.engine, r.resolution_x, r.resolution_y, r.resolution_percentage, r.filepath)
+    total = frames + 1
+    job = args.get("job", "")
+
+    def progress(sc, *_):
+        print(f"STORYFRAME_PROGRESS {job} {sc.frame_current - sc.frame_start + 1} {total}", flush=True)
+
+    bpy.app.handlers.render_post.append(progress)
+    try:
+        scene.camera = cam
+        scene.frame_start = 1
+        scene.frame_end = 1 + frames
+        r.fps = FPS
+        r.resolution_x, r.resolution_y = q["size"]
+        r.resolution_percentage = 100
+        engine = args.get("engine") or q["engine"] or engines()[0]
+        r.engine = engine
+        if engine == "CYCLES":
+            scene.cycles.samples = 8
+            scene.cycles.device = "CPU"
+        elif engine.startswith("BLENDER_EEVEE"):
+            try:
+                scene.eevee.taa_render_samples = 16
+            except Exception:
+                pass
+        set_video_output(scene, q["crf"])
+        r.filepath = os.path.join(out_dir, "take_")
+        bpy.ops.render.render(animation=True)
+    finally:
+        bpy.app.handlers.render_post.remove(progress)
+        (scene.camera, scene.frame_start, scene.frame_end, r.engine, r.resolution_x, r.resolution_y, r.resolution_percentage, r.filepath) = saved
+        try:
+            r.image_settings.file_format = "PNG"
+            if hasattr(r.image_settings, "media_type"):
+                r.image_settings.media_type = "IMAGE"
+        except Exception:
+            pass
+    movies = [f for f in os.listdir(out_dir) if f.lower().endswith((".mp4", ".mkv", ".mov"))]
+    if not movies:
+        raise RuntimeError("Blender finished but wrote no video file")
+    return {"file": os.path.join(out_dir, movies[0]), "engine": engine, "frames": total}
+
+
 def info(_args):
     return {"version": bpy.app.version_string, "file": bpy.data.filepath, "engines": engines()}
 
@@ -284,6 +362,7 @@ COMMANDS = {
     "export_glb": export_glb,
     "sync_cameras": sync_cameras,
     "render_frame": render_frame,
+    "render_take": render_take,
 }
 
 

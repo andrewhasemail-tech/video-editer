@@ -1,15 +1,36 @@
 import type { IDockviewPanelProps } from 'dockview-react'
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { findNode, listScenes } from '../../../shared/binder'
 import { MOVES, SHOT_TYPES, STATUSES, STATUS_LABEL, formatSeconds, moveShot, runtime, shotLabel, type Shot } from '../../../shared/shots'
+import type { RenderProgress, Take, TakeQuality } from '../../../shared/types'
 import { useProject } from '../store'
+
+const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e)).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 
 export function ShotsPanel(_: IDockviewPanelProps): ReactNode {
   const { root, meta, selectedId, shots, shotsError, updateShots, addShot, selectedShotId, selectShot, revealQuote, flushShots } = useProject()
   const [dragId, setDragId] = useState<string | null>(null)
   const [exportMsg, setExportMsg] = useState<string | null>(null)
+  const [takes, setTakes] = useState<Take[]>([])
+  const [playing, setPlaying] = useState<string | null>(null)
+  const [rendering, setRendering] = useState<{ shotId: string; quality: TakeQuality } | null>(null)
+  const [progress, setProgress] = useState<RenderProgress | null>(null)
+  const [takeError, setTakeError] = useState<string | null>(null)
   const scenes = listScenes(meta.binder)
   const scene = selectedId ? findNode(meta.binder, selectedId) : undefined
+  const takeSceneId = scene?.kind === 'scene' ? scene.id : null
+
+  useEffect(() => {
+    setTakes([])
+    setPlaying(null)
+    if (!takeSceneId) return
+    let cancelled = false
+    window.storyframe.listTakes(root, takeSceneId).then((t) => !cancelled && setTakes(t), () => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [root, takeSceneId])
+  useEffect(() => window.storyframe.onRenderProgress(setProgress), [])
   const sceneNumber = scene ? scenes.findIndex((s) => s.id === scene.id) + 1 : 0
 
   if (!scene || scene.kind !== 'scene') {
@@ -57,6 +78,33 @@ export function ShotsPanel(_: IDockviewPanelProps): ReactNode {
     }
   }
   const approved = shots.filter((s) => s.status === 'approved').length
+
+  const renderTake = async (shotId: string, quality: TakeQuality): Promise<void> => {
+    setTakeError(null)
+    setRendering({ shotId, quality })
+    try {
+      await flushShots()
+      const take = await window.storyframe.renderTake(root, scene.id, shotId, quality)
+      setTakes(await window.storyframe.listTakes(root, scene.id))
+      setPlaying(take.file)
+    } catch (e) {
+      const msg = errText(e)
+      setTakeError(/exit code (none|null)/.test(msg) ? 'Render cancelled' : msg)
+    } finally {
+      setRendering(null)
+    }
+  }
+  const judge = async (file: string, verdict: 'approve' | 'reject', shotId: string): Promise<void> => {
+    setTakeError(null)
+    try {
+      const next = verdict === 'approve' ? await window.storyframe.approveTake(root, scene.id, file) : await window.storyframe.rejectTake(root, scene.id, file)
+      setTakes(next)
+      if (verdict === 'approve') edit(shotId, { status: 'approved' })
+      if (playing === file && verdict === 'reject') setPlaying(null)
+    } catch (e) {
+      setTakeError(errText(e))
+    }
+  }
 
   return (
     <div className="panel shots">
@@ -145,6 +193,64 @@ export function ShotsPanel(_: IDockviewPanelProps): ReactNode {
                     Notes
                     <textarea rows={2} value={s.notes ?? ''} onChange={(e) => edit(s.id, { notes: e.target.value || undefined })} />
                   </label>
+                  <div className="takes">
+                    <div className="takes-head">
+                      <span className="muted small">Takes</span>
+                      <span className="spacer" />
+                      {rendering?.shotId === s.id ? (
+                        <>
+                          <span className="small">
+                            Rendering {rendering.quality} take
+                            {progress && progress.shotId === s.id ? ` · frame ${progress.done} of ${progress.total}` : '…'}
+                          </span>
+                          <button className="btn small" onClick={() => void window.storyframe.cancelRender()}>
+                            Cancel
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <button className="btn small" disabled={!!rendering || !s.camera} title={s.camera ? 'Quick solid-shaded render of the move' : 'Set the camera in the 3D preview first'} onClick={() => void renderTake(s.id, 'draft')}>
+                            Render draft
+                          </button>
+                          <button className="btn small" disabled={!!rendering || !s.camera} title={s.camera ? 'Full EEVEE render of the move' : 'Set the camera in the 3D preview first'} onClick={() => void renderTake(s.id, 'final')}>
+                            Render final
+                          </button>
+                        </>
+                      )}
+                    </div>
+                    {rendering?.shotId === s.id && progress && progress.shotId === s.id && (
+                      <progress className="take-progress" max={progress.total} value={progress.done} />
+                    )}
+                    {takeError && <p className="error small">{takeError}</p>}
+                    {!s.camera && <p className="muted small">Set the camera in the 3D preview to render takes.</p>}
+                    {takes
+                      .filter((t) => t.shotId === s.id)
+                      .map((t) => (
+                        <div key={t.file} className={`take ${t.state}`}>
+                          <div className="take-row">
+                            <button className="link" onClick={() => setPlaying(playing === t.file ? null : t.file)}>
+                              {playing === t.file ? '▾' : '▸'} {t.file}
+                            </button>
+                            <span className="muted small">{t.quality}</span>
+                            <span className={`pill ${t.state === 'approved' ? 'approved' : 'review'}`}>{t.state === 'approved' ? 'Approved' : 'To review'}</span>
+                          </div>
+                          {playing === t.file && t.url && <video className="take-video" src={t.url} controls autoPlay loop muted />}
+                          <div className="row">
+                            {t.state !== 'approved' && (
+                              <button className="btn small primary" onClick={() => void judge(t.file, 'approve', s.id)}>
+                                Approve
+                              </button>
+                            )}
+                            <button className="btn small danger" onClick={() => void judge(t.file, 'reject', s.id)} title="Moves the file to the project's Trash">
+                              Reject
+                            </button>
+                            <button className="btn small" onClick={() => void window.storyframe.revealTake(root, scene.id, t.file)}>
+                              Show file
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                  </div>
                   {s.quote && (
                     <div className="quote">
                       <span className="muted small">From the script</span>

@@ -140,3 +140,13 @@ input:not([type]), input[type='text'], select { background: var(--bg); border: 1
 .render-view { position: absolute; inset: 0; z-index: 2; background: #000d; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 10px; }
 .render-view img { max-width: 100%; max-height: calc(100% - 40px); object-fit: contain; border: 1px solid var(--line-2); }
 .render-bar { display: flex; gap: 10px; align-items: center; }
+
+/* Takes */
+.takes { display: flex; flex-direction: column; gap: 6px; border-top: 1px solid var(--line); padding-top: 8px; }
+.takes-head { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.take { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; display: flex; flex-direction: column; gap: 6px; }
+.take.approved { border-color: #2f5a42; }
+.take-row { display: flex; gap: 8px; align-items: center; }
+.take-row .link { flex: 1; color: var(--text); font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; }
+.take-video { width: 100%; border-radius: 4px; background: #000; }
+.take-progress { width: 100%; accent-color: var(--accent); }

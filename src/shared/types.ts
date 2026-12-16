@@ -36,6 +36,29 @@ export interface BlenderStatus {
   message?: string
 }
 
+export type TakeQuality = 'draft' | 'final'
+
+/** A rendered take of a shot's camera move, listed in Scenes/<scene>/takes.json. */
+export interface Take {
+  /** File name, e.g. "4B_take2.mp4", in Takes/ while in review and Approved/ once approved. */
+  file: string
+  shotId: string
+  state: 'review' | 'approved'
+  quality: TakeQuality
+  engine: string
+  /** ISO time it was rendered. */
+  at: string
+  /** URL the interface can play it from. */
+  url?: string
+}
+
+export interface RenderProgress {
+  sceneId: string
+  shotId: string
+  done: number
+  total: number
+}
+
 export interface StoryframeApi {
   recentProjects(): Promise<string[]>
   chooseFolder(): Promise<string | null>
@@ -62,4 +85,14 @@ export interface StoryframeApi {
   /** Mirrors every shot's camera keys into the scene's .blend; false without Blender. */
   syncCameras(root: string, sceneId: string): Promise<boolean>
   renderFrame(root: string, sceneId: string, key: CamKey): Promise<{ image: string; engine: string }>
+  listTakes(root: string, sceneId: string): Promise<Take[]>
+  /** Renders the shot's move in Blender and files it under Takes/ for review. */
+  renderTake(root: string, sceneId: string, shotId: string, quality: TakeQuality): Promise<Take>
+  cancelRender(): Promise<void>
+  onRenderProgress(cb: (p: RenderProgress | null) => void): () => void
+  /** Moves the take to Approved/. */
+  approveTake(root: string, sceneId: string, file: string): Promise<Take[]>
+  /** Moves the take to the project's Trash. */
+  rejectTake(root: string, sceneId: string, file: string): Promise<Take[]>
+  revealTake(root: string, sceneId: string, file: string): Promise<void>
 }

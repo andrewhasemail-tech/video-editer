@@ -39,6 +39,10 @@ On Windows, `powershell -ExecutionPolicy Bypass -File scripts\desktop-shortcut.p
   random token. Each scene gets `Scenes/<scene>/set.blend`, started from a simple blockout, and
   every shot with a camera becomes a keyed camera named `SF_<shot>` in it. Without Blender the
   preview still works on the same starter set.
+- **Takes:** in an open shot, **Render draft** (fast solid shading) or **Render final** (EEVEE)
+  renders the camera move to `Scenes/<scene>/Takes/4B_take1.mp4` with live frame progress and
+  Cancel. Play it in place, then **Approve** to file it in `Approved/` (the shot is marked
+  approved) or **Reject** to move it to `Trash/Rejected takes/`. `takes.json` lists them.
 - **Binder:** folders and scenes, add, rename (double-click), reorder, delete to Trash, open a
   scene's folder. Scenes are numbered in reading order; word count per scene.
 - **Editor:** rich-text scene editor saved as Markdown, title and one-line synopsis, autosave,
