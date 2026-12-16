@@ -60,6 +60,7 @@ export function Workspace(): ReactNode {
 
   useEffect(() => () => window.clearTimeout(layoutTimer.current), [])
 
+  const panelsMenu = useRef<HTMLDetailsElement>(null)
   const choose = (name: string): void => {
     const api = apiRef.current
     if (!api) return
@@ -87,7 +88,9 @@ export function Workspace(): ReactNode {
       <header className="topbar">
         <strong>Storyframe</strong>
         <span className="muted">{meta.name}</span>
-        <label className="sr" htmlFor="layout">Layout</label>
+        <label className="sr" htmlFor="layout">
+          Layout
+        </label>
         <select id="layout" value={layoutName} onChange={(e) => choose(e.target.value)}>
           <optgroup label="Presets">
             {PRESETS.map((p) => (
@@ -104,7 +107,9 @@ export function Workspace(): ReactNode {
         </select>
         {saving ? (
           <span className="row">
-            <label className="sr" htmlFor="lname">Layout name</label>
+            <label className="sr" htmlFor="lname">
+              Layout name
+            </label>
             <input
               id="lname"
               autoFocus
@@ -116,25 +121,52 @@ export function Workspace(): ReactNode {
                 if (e.key === 'Escape') setSaving(false)
               }}
             />
-            <button className="btn primary" onClick={saveAs}>Save</button>
+            <button className="btn primary" onClick={saveAs}>
+              Save
+            </button>
           </span>
         ) : (
-          <button className="btn" onClick={() => setSaving(true)}>Save layout as…</button>
+          <button className="btn" onClick={() => setSaving(true)}>
+            Save layout as…
+          </button>
         )}
-        <details className="menu">
-          <summary className="btn">Panels</summary>
+        <details className="menu" ref={panelsMenu}>
+          <summary className="btn" title="Open a panel you closed, or put the layout back">
+            Panels
+          </summary>
           <div className="menu-list">
+            <span className="small muted">Show a panel</span>
             {(Object.keys(PANELS) as PanelId[]).map((id) => (
-              <button key={id} className="link" onClick={() => apiRef.current && reopenPanel(apiRef.current, id)}>
+              <button
+                key={id}
+                className="link"
+                onClick={() => {
+                  if (apiRef.current) reopenPanel(apiRef.current, id)
+                  panelsMenu.current?.removeAttribute('open')
+                }}
+              >
                 {PANELS[id]}
               </button>
             ))}
+            <hr className="menu-sep" />
+            <button
+              className="link"
+              title="Puts every panel back where this layout keeps it"
+              onClick={() => {
+                choose(layoutName === LAST_LAYOUT ? PRESETS[0] : layoutName)
+                panelsMenu.current?.removeAttribute('open')
+              }}
+            >
+              Reset layout ({layoutName === LAST_LAYOUT ? PRESETS[0] : layoutName})
+            </button>
           </div>
         </details>
         <span className={`save ${saveState}`} title={error ?? undefined}>
           {saveState === 'saving' ? 'Saving…' : saveState === 'error' ? `Not saved: ${error}` : 'All changes saved'}
         </span>
-        <button className="btn" onClick={close}>Close project</button>
+        <button className="btn" onClick={close}>
+          Close project
+        </button>
       </header>
       <DockviewReact className="dock" theme={themeDark} components={components} onReady={onReady} popoutUrl={POPOUT_URL} />
     </div>

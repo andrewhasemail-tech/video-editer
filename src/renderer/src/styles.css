@@ -269,3 +269,4 @@ input:not([type]), input[type='text'], select { background: var(--bg); border: 1
 .phone-body ol { padding-left: 18px; margin: 6px 0; }
 .phone-body li { margin-bottom: 4px; }
 .phone-url { word-break: break-all; user-select: text; }
+.menu-sep { border: 0; border-top: 1px solid var(--line-2); margin: 6px 0; width: 100%; }
