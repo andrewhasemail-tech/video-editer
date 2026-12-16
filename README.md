@@ -13,7 +13,7 @@ clip approval and AI agent arrive in milestones 2 to 5; their panels are in plac
 Needs Node.js 22 or newer.
 
 ```bash
-npm install
+npm install        # also downloads Electron (about 100 MB)
 npm run dev        # opens the app with hot reload
 npm test           # unit tests for the binder and project files
 npm run typecheck
