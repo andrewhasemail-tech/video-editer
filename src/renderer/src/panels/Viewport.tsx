@@ -4,7 +4,7 @@ import { findNode, listScenes } from '../../../shared/binder'
 import { MAX_PATH, PATH_RATE, roundKey, type CamKey, type ShotCamera } from '../../../shared/camera'
 import { shotLabel } from '../../../shared/shots'
 import type { BlenderStatus } from '../../../shared/types'
-import { Stage, type NudgeAction } from '../preview/stage'
+import { SPEEDS, Stage, type NudgeAction } from '../preview/stage'
 import { useProject } from '../store'
 
 type SetState = { kind: 'starter' } | { kind: 'loading' } | { kind: 'blender' } | { kind: 'error'; message: string }
@@ -37,6 +37,11 @@ export function ViewportPanel({ api, containerApi }: IDockviewPanelProps): React
   const [blender, setBlender] = useState<BlenderStatus>({ state: 'stopped' })
   const [setState, setSetState] = useState<SetState>({ kind: 'starter' })
   const [lens, setLens] = useState(35)
+  const [speed, setSpeed] = useState(() => Number(localStorage.getItem('storyframe.camSpeed')) || 1)
+  useEffect(() => {
+    localStorage.setItem('storyframe.camSpeed', String(speed))
+    if (stage.current) stage.current.speed = speed
+  })
   const [playing, setPlaying] = useState(false)
   const [progress, setProgress] = useState(0)
   const [render, setRender] = useState<{
@@ -82,6 +87,7 @@ export function ViewportPanel({ api, containerApi }: IDockviewPanelProps): React
     }
     s.onUserMove = () => setProgress(0)
     stage.current = s
+    s.onSpeedKey = setSpeed
     return () => {
       s.dispose()
       stage.current = null
@@ -418,7 +424,7 @@ export function ViewportPanel({ api, containerApi }: IDockviewPanelProps): React
             </div>
             <div
               className="cam-pad"
-              title="Move the camera. Keys: W S forward and back, A D left and right, E Q up and down; hold Shift to go faster (click the view first)"
+              title="Move the camera. Keys: W S forward and back, A D left and right, E Q up and down; Shift goes faster, [ and ] change the speed (click the view first)"
             >
               <span className="pad-name">Move WASD QE</span>
               {nb('forward', 'W', 'Forward (W)', 'up')}
@@ -484,6 +490,19 @@ export function ViewportPanel({ api, containerApi }: IDockviewPanelProps): React
           />
           <span className="small mono">{lens}mm</span>
         </label>
+        <label className="lens" title="How fast the Look and Move controls and keys drive the camera. Keys: [ slower, ] faster (click the view first)">
+          <span className="muted small">Speed</span>
+          <input
+            type="range"
+            min={0}
+            max={SPEEDS.length - 1}
+            step={1}
+            value={SPEEDS.indexOf(speed) >= 0 ? SPEEDS.indexOf(speed) : SPEEDS.indexOf(1)}
+            onChange={(e) => setSpeed(SPEEDS[Number(e.target.value)])}
+            aria-label="Camera speed"
+          />
+          <span className="small mono">{speed}×</span>
+        </label>
         <span className="spacer" />
         {auto ? (
           <button className="btn small primary" disabled={!sceneId || agent.busy} onClick={() => void askAgent()} title="Ask the agent to set the camera">
@@ -523,6 +542,26 @@ export function ViewportPanel({ api, containerApi }: IDockviewPanelProps): React
               </button>
             )}
           </>
+        )}
+        {cam?.end && shot && (
+          <label className="lens" title="How long the move takes. Shorter is faster; a recorded move is replayed faster or slower to fit">
+            <span className="muted small">Length</span>
+            <input
+              className="secs"
+              type="number"
+              min={0.1}
+              max={600}
+              step={0.1}
+              value={shot.length}
+              onChange={(e) => {
+                const v = Math.min(600, Math.max(0.1, Number(e.target.value) || shot.length))
+                updateShots((list) => list.map((x) => (x.id === shot.id ? { ...x, length: Math.round(v * 10) / 10 } : x)))
+                scheduleSync()
+              }}
+              aria-label="Move length in seconds"
+            />
+            <span className="small">s</span>
+          </label>
         )}
         <button className="btn small" disabled={!cam} onClick={play} title={cam?.end ? 'Play the move' : 'Go to the start'}>
           {playing ? '■ Stop' : cam?.end ? `▶ Play ${shot!.length}s` : 'Go to start'}

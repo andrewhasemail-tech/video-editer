@@ -35,7 +35,9 @@ On Windows, `powershell -ExecutionPolicy Bypass -File scripts\desktop-shortcut.p
   to its own window.
 - **Camera control:** two pads on the preview, hold a button to keep going. **Look** turns the
   camera where it stands (pan and tilt; keys: the arrow keys). **Move** moves it (W S forward and
-  back, A D left and right, E Q up and down; Shift is faster). Mouse: drag to orbit, right-drag to
+  back, A D left and right, E Q up and down; Shift is faster). **Speed** (slider, or the [ and ]
+  keys) sets how fast all of these go, from 0.1× to 4×, and **Length** beside Play sets how long
+  a keyed or recorded move takes (a recorded move is replayed faster or slower to fit). Mouse: drag to orbit, right-drag to
   pan, scroll to zoom. The **Manual / Auto** switch says who drives the shot cameras: in Manual
   you set them (Set start / Set end, or **● Record move**: a 3-2-1 countdown, then every move you
   make is recorded until Space or Stop; Esc discards). With no shot picked these make a new shot.

@@ -250,3 +250,6 @@ input:not([type]), input[type='text'], select { background: var(--bg); border: 1
 .rec-btn { color: #ff8a7a; }
 .shot-edit .export-row label.check { display: inline-flex; flex-direction: row; align-items: center; gap: 4px; margin: 0; }
 .cam-pad.look { grid-template-columns: repeat(3, 24px); }
+.cam-bar .lens input[aria-label='Camera speed'] { width: 70px; }
+.cam-bar .secs { width: 52px; background: var(--panel-2); color: var(--text); border: 1px solid var(--line-2); border-radius: 4px; padding: 2px 4px; font: inherit; font-size: 12px; }
+.cam-bar .lens input.secs { width: 52px; }
