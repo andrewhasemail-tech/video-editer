@@ -29,6 +29,7 @@ export interface StoredAgentSettings {
   localURL?: string
   keys?: Partial<Record<ProviderId, string>>
   autoApplyBlender?: boolean
+  cameraMode?: 'manual' | 'auto'
   mcpEnabled?: boolean
   mcpPort?: number
   mcpToken?: string
@@ -78,6 +79,7 @@ export class AgentHub {
       localURL: s.localURL ?? PROVIDERS.local.baseURL,
       hasKey: Object.fromEntries(Object.entries(s.keys ?? {}).map(([k, v]) => [k, !!v])),
       autoApplyBlender: s.autoApplyBlender ?? false,
+      cameraMode: s.cameraMode ?? 'manual',
       mcpEnabled: s.mcpEnabled ?? true,
       mcpPort: s.mcpPort ?? 47321,
       mcpToken: s.mcpToken ?? '',
@@ -86,13 +88,14 @@ export class AgentHub {
     }
   }
 
-  async updateSettings(patch: Partial<Pick<AgentSettings, 'provider' | 'models' | 'localURL' | 'autoApplyBlender' | 'mcpEnabled' | 'mcpPort'>> & { newToken?: boolean }): Promise<ReturnType<AgentHub['settings']>> {
+  async updateSettings(patch: Partial<Pick<AgentSettings, 'provider' | 'models' | 'localURL' | 'autoApplyBlender' | 'cameraMode' | 'mcpEnabled' | 'mcpPort'>> & { newToken?: boolean }): Promise<ReturnType<AgentHub['settings']>> {
     const before = this.settings()
     const s = this.stored
     if (patch.provider && patch.provider in PROVIDERS) s.provider = patch.provider
     if (patch.models) s.models = { ...s.models, ...patch.models }
     if (typeof patch.localURL === 'string') s.localURL = patch.localURL.trim()
     if (typeof patch.autoApplyBlender === 'boolean') s.autoApplyBlender = patch.autoApplyBlender
+    if (patch.cameraMode === 'manual' || patch.cameraMode === 'auto') s.cameraMode = patch.cameraMode
     if (typeof patch.mcpEnabled === 'boolean') s.mcpEnabled = patch.mcpEnabled
     if (typeof patch.mcpPort === 'number' && patch.mcpPort >= 1024 && patch.mcpPort < 65536) s.mcpPort = Math.round(patch.mcpPort)
     if (patch.newToken) s.mcpToken = randomBytes(24).toString('base64url')
@@ -276,7 +279,8 @@ export class AgentHub {
     }
     this.state.proposals = [p, ...this.state.proposals].slice(0, 100)
     this.push()
-    const auto = blenderOnly && this.settings().autoApplyBlender
+    const set = this.settings()
+    const auto = body.kind === 'environment' ? set.autoApplyBlender : body.kind === 'camera' && set.cameraMode === 'auto'
     // A set can be built at once; a camera goes through the window, which owns the open shot list.
     if (auto && body.kind === 'environment') {
       const r = await this.resolve(p.id, 'accept', false)

@@ -37,3 +37,20 @@ describe('camera keys', () => {
     expect(parseShotFile(serializeShotFile([shot])).shots[0].camera).toEqual({ start: a, end: b })
   })
 })
+
+describe('recorded camera moves', () => {
+  const k = (x: number): { pos: [number, number, number]; target: [number, number, number]; lens: number } => ({ pos: [x, -5, 1.6], target: [x, 0, 1.6], lens: 35 })
+  it('keeps a recorded path and plays it back without easing', async () => {
+    const { parseShotCamera, keyAt } = await import('../src/shared/camera')
+    const cam = parseShotCamera({ start: k(9), path: [k(0), k(1), k(3)] })!
+    expect(cam.start.pos[0]).toBe(0)
+    expect(cam.end!.pos[0]).toBe(3)
+    expect(keyAt(cam, 0.25).pos[0]).toBeCloseTo(0.5)
+    expect(keyAt(cam, 0.75).pos[0]).toBeCloseTo(2)
+    expect(keyAt(cam, 1).pos[0]).toBe(3)
+  })
+  it('drops a path with a bad sample', async () => {
+    const { parseShotCamera } = await import('../src/shared/camera')
+    expect(parseShotCamera({ start: k(0), end: k(2), path: [k(0), { pos: [0, 0, 0] }] })).toEqual({ start: k(0), end: k(2) })
+  })
+})

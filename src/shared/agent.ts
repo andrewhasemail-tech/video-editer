@@ -22,8 +22,10 @@ export interface AgentSettings {
   localURL: string
   /** Which providers have a saved key (keys themselves never leave the main process). */
   hasKey: Partial<Record<ProviderId, boolean>>
-  /** Apply Blender-only actions (camera, environment) without asking. */
+  /** Build agent sets in Blender without asking. */
   autoApplyBlender: boolean
+  /** Who drives shot cameras: the user ("manual") or the agent ("auto", its camera changes apply at once). */
+  cameraMode: 'manual' | 'auto'
   mcpEnabled: boolean
   mcpPort: number
   /** Shown in Settings so the user can connect outside agents. */

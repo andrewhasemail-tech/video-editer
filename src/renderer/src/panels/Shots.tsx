@@ -13,7 +13,9 @@ export function ShotsPanel(_: IDockviewPanelProps): ReactNode {
   const [exportMsg, setExportMsg] = useState<string | null>(null)
   const [takes, setTakes] = useState<Take[]>([])
   const [playing, setPlaying] = useState<string | null>(null)
-  const [rendering, setRendering] = useState<{ shotId: string; quality: TakeQuality } | null>(null)
+  const [rendering, setRendering] = useState<{ shotId: string; quality: TakeQuality | 'export' } | null>(null)
+  const [lastStill, setLastStill] = useState<Record<string, boolean>>({})
+  const [exported, setExported] = useState<{ shotId: string; label: string; files: string[] } | null>(null)
   const [progress, setProgress] = useState<RenderProgress | null>(null)
   const [takeError, setTakeError] = useState<string | null>(null)
   const scenes = listScenes(meta.binder)
@@ -90,6 +92,21 @@ export function ShotsPanel(_: IDockviewPanelProps): ReactNode {
     } catch (e) {
       const msg = errText(e)
       setTakeError(/exit code (none|null)/.test(msg) ? 'Render cancelled' : msg)
+    } finally {
+      setRendering(null)
+    }
+  }
+  const exportShot = async (shotId: string, label: string, last: boolean): Promise<void> => {
+    setTakeError(null)
+    setExported(null)
+    setRendering({ shotId, quality: 'export' })
+    try {
+      await flushShots()
+      const r = await window.storyframe.exportShot(root, scene.id, shotId, { lastStill: last })
+      setExported({ shotId, label, files: r.files })
+    } catch (e) {
+      const msg = errText(e)
+      setTakeError(/exit code (none|null)/.test(msg) ? 'Export cancelled' : msg)
     } finally {
       setRendering(null)
     }
@@ -200,7 +217,7 @@ export function ShotsPanel(_: IDockviewPanelProps): ReactNode {
                       {rendering?.shotId === s.id ? (
                         <>
                           <span className="small">
-                            Rendering {rendering.quality} take
+                            {rendering.quality === 'export' ? 'Exporting shot' : `Rendering ${rendering.quality} take`}
                             {progress && progress.shotId === s.id ? ` · frame ${progress.done} of ${progress.total}` : '…'}
                           </span>
                           <button className="btn small" onClick={() => void window.storyframe.cancelRender()}>
@@ -223,6 +240,28 @@ export function ShotsPanel(_: IDockviewPanelProps): ReactNode {
                     )}
                     {takeError && <p className="error small">{takeError}</p>}
                     {!s.camera && <p className="muted small">Set the camera in the 3D preview to render takes.</p>}
+                    <div className="export-row">
+                      <button
+                        className="btn small"
+                        disabled={!!rendering || !s.camera}
+                        title="Render this shot into its own folder (Scenes/…/Shots/label): animation.mp4, first_frame.png, the last frame if ticked, and shot.json with the shot's details, ready for an AI video generator"
+                        onClick={() => void exportShot(s.id, label, lastStill[s.id] ?? !!s.camera?.end)}
+                      >
+                        Export shot
+                      </button>
+                      <label className="check small">
+                        <input type="checkbox" checked={lastStill[s.id] ?? !!s.camera?.end} onChange={(e) => setLastStill((m) => ({ ...m, [s.id]: e.target.checked }))} />
+                        Last frame too
+                      </label>
+                      {exported?.shotId === s.id && (
+                        <>
+                          <span className="small ok">Saved to Shots/{exported.label}</span>
+                          <button className="link small" onClick={() => void window.storyframe.revealExport(root, scene.id, exported.label)}>
+                            Open folder
+                          </button>
+                        </>
+                      )}
+                    </div>
                     {takes
                       .filter((t) => t.shotId === s.id)
                       .map((t) => (

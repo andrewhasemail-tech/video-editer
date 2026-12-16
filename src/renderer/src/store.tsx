@@ -257,14 +257,16 @@ export function ProjectProvider(props: { info: ProjectInfo; onClose(): void; chi
 
   // Auto-apply Blender-only suggestions (cameras) when the user turned that on.
   useEffect(() => {
-    if (!agentSettings?.autoApplyBlender) return
+    if (agentSettings?.cameraMode !== 'auto') return
     for (const p of agent.proposals) {
       if (p.status === 'pending' && p.kind === 'camera' && !autoTried.current.has(p.id)) {
         autoTried.current.add(p.id)
+        // Show the shot the agent just framed, so the preview follows it.
+        if (p.root === root && p.sceneId === sceneId) setSelectedShotId(p.shotId)
         void resolveProposal(p, 'accept')
       }
     }
-  }, [agent.proposals, agentSettings?.autoApplyBlender, resolveProposal])
+  }, [agent.proposals, agentSettings?.cameraMode, resolveProposal, root, sceneId])
 
   // Keep the selection on a node that still exists.
   useEffect(() => {

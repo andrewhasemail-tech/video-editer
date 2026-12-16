@@ -28,6 +28,8 @@ export interface ToolServices {
   blenderAvailable(): Promise<boolean>
   /** Files a proposal; returns its id and whether it was applied at once. */
   propose(root: string, sceneId: string, body: ProposalBody, source: string): Promise<{ id: string; auto: boolean }>
+  /** Renders a shot's export folder; see the export_shot tool. */
+  exportShot(root: string, sceneId: string, shotId: string, opts: { lastStill: boolean }): Promise<{ folder: string; files: string[] }>
 }
 
 const vec3 = { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 }
@@ -141,6 +143,17 @@ export const TOOL_DEFS = [
     input_schema: { type: 'object', properties: { scene_id: sceneId, shot: { type: 'string', description: 'Shot label or id.' }, camera: camKey } }
   },
   {
+    name: 'export_shot',
+    description:
+      "Renders a shot that has a camera into its own folder, Scenes/<scene>/Shots/<label>/, ready to load into an AI video generator: animation.mp4 (the camera move from Blender), first_frame.png, last_frame.png when last_frame is true, and shot.json (description, lens, move, length, camera keys, the script line). Returns the folder's full path. Rendering can take minutes.",
+    input_schema: { type: 'object', properties: { scene_id: sceneId, shot: { type: 'string', description: 'Shot label like 4B, or its id.' }, last_frame: { type: 'boolean', description: 'Also render the last frame of the move (default: only if the shot has an end key).' } }, required: ['shot'] }
+  },
+  {
+    name: 'list_shot_exports',
+    description: 'Lists the exported shot folders of a scene (Scenes/<scene>/Shots/<label>/) with their full paths and shot.json details, so you can hand them to a video generator.',
+    input_schema: { type: 'object', properties: { scene_id: sceneId } }
+  },
+  {
     name: 'suggest_edit',
     description:
       'Suggests a change to the scene\'s text: replace one exact passage with new words. The user accepts or rejects it in Storyframe; the text never changes without them. The passage must appear exactly once in the scene.',
@@ -197,6 +210,8 @@ export function summarize(name: string, input: Record<string, unknown>): string 
       return String(input.summary ?? 'environment')
     case 'view_reference':
       return String(input.file)
+    case 'export_shot':
+      return `shot ${String(input.shot)}`
     case 'render_preview':
       return input.shot ? `frame of ${String(input.shot)}` : 'frame'
     case 'suggest_edit':
@@ -227,7 +242,7 @@ async function run(s: ToolServices, name: string, input: Record<string, unknown>
       const sc = resolveScene(s, input)
       const [text, shots] = await s.serial(sc.root, async () => [await project.readScene(sc.root, sc.meta, sc.id), await project.readShots(sc.root, sc.meta, sc.id)] as const)
       const node = findNode(sc.meta.binder, sc.id)!
-      const list = shots.map((x, i) => ({ label: shotLabel(sc.number, i), id: x.id, description: x.description, type: x.type, lens: x.lens, move: x.move, length: x.length, status: x.status, quote: x.quote, camera: x.camera }))
+      const list = shots.map((x, i) => ({ label: shotLabel(sc.number, i), id: x.id, description: x.description, type: x.type, lens: x.lens, move: x.move, length: x.length, status: x.status, quote: x.quote, camera: x.camera && { start: x.camera.start, end: x.camera.end, ...(x.camera.path ? { recorded_by_hand: `${x.camera.path.length} samples` } : {}) } }))
       const refs = await listReferenceFiles(sc.root, sc.file)
       return {
         text: JSON.stringify({ scene_id: sc.id, number: sc.number, title: sc.title, synopsis: node.synopsis ?? '', references: refs, shots: list }, null, 1) + `\n\n--- Scene text ---\n${text}`
@@ -280,6 +295,39 @@ async function run(s: ToolServices, name: string, input: Record<string, unknown>
       const data = await fs.readFile(path.join(referencesDir(sc.root, sc.file), file))
       if (data.length > 5 * 1024 * 1024) throw new Error('That picture is over 5 MB, too big to send to an agent')
       return { text: `Reference picture ${file}:`, images: [{ mime: IMAGE_EXT[path.extname(file).toLowerCase()], data: data.toString('base64') }] }
+    }
+    case 'export_shot': {
+      const sc = resolveScene(s, input)
+      if (!(await s.blenderAvailable())) throw new Error('Blender is not installed or Storyframe cannot find it, so the shot cannot be rendered')
+      const shots = await s.serial(sc.root, () => project.readShots(sc.root, sc.meta, sc.id))
+      const { shot, label } = findShot(shots, sc.number, input.shot)
+      if (!shot.camera) throw new Error(`Shot ${label} has no camera yet. Set one with set_shot_camera first.`)
+      const last = typeof input.last_frame === 'boolean' ? input.last_frame : !!shot.camera.end
+      const r = await s.exportShot(sc.root, sc.id, shot.id, { lastStill: last })
+      return { text: `Exported shot ${label} to ${r.folder}\nFiles: ${r.files.join(', ')}` }
+    }
+    case 'list_shot_exports': {
+      const sc = resolveScene(s, input)
+      const base = path.join(sc.root, 'Scenes', sc.file, 'Shots')
+      let names: string[] = []
+      try {
+        names = (await fs.readdir(base, { withFileTypes: true })).filter((d) => d.isDirectory()).map((d) => d.name).sort()
+      } catch {
+        // none yet
+      }
+      if (!names.length) return { text: 'No shots exported for this scene yet. Use export_shot.' }
+      const out = []
+      for (const n of names) {
+        const folder = path.join(base, n)
+        let info: unknown = null
+        try {
+          info = JSON.parse(await fs.readFile(path.join(folder, 'shot.json'), 'utf8'))
+        } catch {
+          // folder without metadata
+        }
+        out.push({ folder, files: (await fs.readdir(folder)).sort(), info })
+      }
+      return { text: JSON.stringify(out, null, 1) }
     }
     case 'render_preview': {
       const sc = resolveScene(s, input)

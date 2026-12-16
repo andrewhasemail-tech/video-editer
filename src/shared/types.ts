@@ -101,10 +101,13 @@ export interface StoryframeApi {
   onAgentState(cb: (s: AgentState) => void): () => void
   onAgentError(cb: (msg: string) => void): () => void
   agentSettings(): Promise<AgentSettings & { mcpError: string }>
-  agentUpdateSettings(patch: Partial<Pick<AgentSettings, 'provider' | 'models' | 'localURL' | 'autoApplyBlender' | 'mcpEnabled' | 'mcpPort'>> & { newToken?: boolean }): Promise<AgentSettings & { mcpError: string }>
+  agentUpdateSettings(patch: Partial<Pick<AgentSettings, 'provider' | 'models' | 'localURL' | 'autoApplyBlender' | 'cameraMode' | 'mcpEnabled' | 'mcpPort'>> & { newToken?: boolean }): Promise<AgentSettings & { mcpError: string }>
   /** Stores the key encrypted by the system keychain; null removes it. */
   agentSetKey(provider: ProviderId, key: string | null): Promise<void>
   agentModels(provider: ProviderId): Promise<string[]>
+  /** Renders the shot into Scenes/<scene>/Shots/<label>/: animation.mp4, first_frame.png, last_frame.png (optional) and shot.json. */
+  exportShot(root: string, sceneId: string, shotId: string, opts: { lastStill: boolean; quality?: TakeQuality }): Promise<{ folder: string; files: string[] }>
+  revealExport(root: string, sceneId: string, label: string): Promise<void>
   /** Whether Claude Code is installed here and signed in to the user's claude.ai account. */
   claudeStatus(): Promise<{ status: 'missing' | 'signed_out' | 'ready'; detail: string }>
   /** Opens Claude Code's sign-in in its own window (it continues in the browser). */

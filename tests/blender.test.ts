@@ -42,6 +42,10 @@ describe.skipIf(!python)('Blender bridge', () => {
     expect(await bridge.request('build_set', { blend, starter: STARTER_SET, set })).toEqual({ objects: 2 })
     expect(await bridge.request('sync_cameras', { blend, shots: shots.slice(0, 1) })).toEqual({ cameras: ['SF_1A'] })
 
+    // A hand-recorded move keys every sample.
+    const rec = [key, { ...key, pos: [6, -8, 1.7] }, { ...key, pos: [5, -7, 1.8] }, { ...key, pos: [4, -6, 1.9] }]
+    expect(await bridge.request('sync_cameras', { blend, shots: [{ id: 'a', label: '1A', length: 1, camera: { start: rec[0], end: rec[3], path: rec } }] })).toEqual({ cameras: ['SF_1A'] })
+
     const glb = path.join(dir, 'set.glb')
     await bridge.request('export_glb', { blend, out: glb })
     expect((await fs.readFile(glb)).subarray(0, 4).toString()).toBe('glTF')
@@ -59,6 +63,11 @@ describe.skipIf(!python)('Blender bridge', () => {
     expect(take.file.endsWith('.mp4')).toBe(true)
     expect((await fs.stat(take.file)).size).toBeGreaterThan(1000)
     expect(progress.at(-1)).toBe(take.frames)
+
+    // A still after a take (the shot export does this) must not inherit the video format.
+    const after = path.join(dir, 'after.png')
+    await bridge.request('render_frame', { blend, key, out: after, width: 160, height: 90, engine: 'CYCLES' }, 300_000)
+    expect((await fs.readFile(after)).subarray(1, 4).toString()).toBe('PNG')
   }, 600_000)
 
   it('rejects unknown commands', async () => {

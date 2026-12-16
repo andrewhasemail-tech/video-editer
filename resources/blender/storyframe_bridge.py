@@ -206,6 +206,14 @@ def camera_object(name):
     return obj
 
 
+def use_png(scene):
+    """Still images as PNG. On Blender 5 the media type must be switched to images first."""
+    ims = scene.render.image_settings
+    if hasattr(ims, "media_type"):
+        ims.media_type = "IMAGE"
+    ims.file_format = "PNG"
+
+
 def place(obj, key, frame=None, previous=None):
     obj.location = key["pos"]
     obj.rotation_mode = "XYZ"
@@ -236,7 +244,24 @@ def sync_cameras(args):
             obj.data.animation_data_clear()
         cam = shot["camera"]
         frames = max(1, round(shot["length"] * FPS))
-        if cam.get("end"):
+        path = cam.get("path") or []
+        if len(path) >= 2:
+            # A move recorded by hand: one key per sample, straight between them, as it was driven.
+            prefs = bpy.context.preferences.edit
+            old_interp = prefs.keyframe_new_interpolation_type
+            prefs.keyframe_new_interpolation_type = "LINEAR"
+            try:
+                rot = None
+                last = -1
+                for i, key in enumerate(path):
+                    frame = 1 + round(i / (len(path) - 1) * frames)
+                    if frame == last:
+                        continue
+                    rot = place(obj, key, frame=frame, previous=rot)
+                    last = frame
+            finally:
+                prefs.keyframe_new_interpolation_type = old_interp
+        elif cam.get("end"):
             rot = place(obj, cam["start"], frame=1)
             place(obj, cam["end"], frame=1 + frames, previous=rot)
         else:
@@ -286,7 +311,7 @@ def render_frame(args):  # noqa: C901
     scene.render.resolution_x = int(args.get("width", 1280))
     scene.render.resolution_y = int(args.get("height", 720))
     scene.render.resolution_percentage = 100
-    scene.render.image_settings.file_format = "PNG"
+    use_png(scene)
     scene.render.filepath = args["out"]
     used, errors = None, []
     try:
@@ -381,9 +406,7 @@ def render_take(args):
         bpy.app.handlers.render_post.remove(progress)
         (scene.camera, scene.frame_start, scene.frame_end, r.engine, r.resolution_x, r.resolution_y, r.resolution_percentage, r.filepath) = saved
         try:
-            r.image_settings.file_format = "PNG"
-            if hasattr(r.image_settings, "media_type"):
-                r.image_settings.media_type = "IMAGE"
+            use_png(scene)
         except Exception:
             pass
     movies = [f for f in os.listdir(out_dir) if f.lower().endswith((".mp4", ".mkv", ".mov"))]

@@ -33,6 +33,16 @@ On Windows, `powershell -ExecutionPolicy Bypass -File scripts\desktop-shortcut.p
   start** and **Set end** to key its camera move, **Play** or scrub it, and **Render in Blender**
   to see the real render from that view. Expand fills the window (Esc collapses), Pop out moves it
   to its own window.
+- **Camera control:** the arrow pad on the preview orbits or moves the camera (middle button
+  switches), + and − dolly in and out; hold a button to keep going. The **Manual / Auto** switch
+  says who drives the shot cameras: in Manual you set them (Set start / Set end, or **● Record
+  move**: a 3-2-1 countdown, then every move you make is recorded until Space or Stop; Esc
+  discards). In Auto the agent sets them, its camera changes apply at once, and **Agent: frame
+  4A** asks it to frame the selected shot (or every shot).
+- **Export shot:** renders one shot into its own folder, `Scenes/<scene>/Shots/4A/`, ready for an
+  AI video generator: `animation.mp4` (the Blender move), `first_frame.png`, `last_frame.png`
+  (optional, "Last frame too") and `shot.json` (description, lens, move, length, camera keys,
+  script line). Agents can do it too with the `export_shot` and `list_shot_exports` tools.
 - **Blender:** Storyframe finds Blender (or **Find Blender…** points to it) and runs it in the
   background with `resources/blender/storyframe_bridge.py`, talking over a local socket with a
   random token. Each scene gets `Scenes/<scene>/set.blend`, started from a simple blockout, and
@@ -81,6 +91,7 @@ Night Shift/
       set.blend           the scene's Blender set
       references/         reference pictures
       Takes/              rendered takes waiting for review
+      Shots/4A/           exported shot: animation.mp4, first_frame.png, last_frame.png, shot.json
       Approved/           approved clips
       takes.json          take list
   Research/

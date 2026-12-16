@@ -5,7 +5,7 @@ import path from 'node:path'
 import { findNode } from '../shared/binder'
 import { shotsToCsv, shotsToHtml, type Shot } from '../shared/shots'
 import type { BlenderStatus, ProjectMeta, Take, TakeQuality } from '../shared/types'
-import { STARTER_SET, roundKey, parseKey, type CamKey } from '../shared/camera'
+import { STARTER_SET, roundKey, parseKey, type CamKey, type ShotCamera } from '../shared/camera'
 import { shotLabel } from '../shared/shots'
 import { BlenderBridge, blenderLaunch, findBlender } from './blender'
 import * as project from './project'
@@ -167,6 +167,17 @@ function setPath(root: string, sceneId: string): string {
   return path.join(root, 'Scenes', node.file, 'set.blend')
 }
 
+/** Set when the IPC handlers are registered; the agent's export_shot tool uses it too. */
+let exportShotFor: (root: string, sceneId: string, shotId: string, opts: { lastStill?: boolean; quality?: TakeQuality }) => Promise<{ folder: string; files: string[] }> = async () => {
+  throw new Error('Not ready yet')
+}
+
+/** Scenes/<scene>/Shots/<label>/: one folder per exported shot. */
+function shotExportDir(root: string, sceneId: string, label: string): string {
+  if (!/^[A-Za-z0-9]+$/.test(label)) throw new Error('Bad shot label')
+  return path.join(path.dirname(setPath(root, sceneId)), 'Shots', label)
+}
+
 // ---------------------------------------------------------------- agent
 
 function sendAll(channel: string, payload: unknown): void {
@@ -177,6 +188,7 @@ const hub = new AgentHub({
   meta: (root) => metaFor(root),
   serial,
   renderFrame: renderFrameFor,
+  exportShot: (root, sceneId, shotId, opts) => exportShotFor(root, sceneId, shotId, opts),
   blenderAvailable: async () => !!(await getBridge()),
   broadcast: sendAll,
   encrypt: (t) => (safeStorage.isEncryptionAvailable() ? safeStorage.encryptString(t).toString('base64') : `plain:${Buffer.from(t).toString('base64')}`),
@@ -424,22 +436,22 @@ function registerIpc(): void {
     serial(root, async () => withUrl(root, sceneId, await project.readTakes(root, metaFor(root), sceneId)))
   )
 
-  ipcMain.handle('renderTake', async (_e, root: string, sceneId: string, shotId: string, quality: TakeQuality) => {
+  /** Mirrors the shot cameras into Blender and renders one shot's move to a temporary .mp4, which `use` then files. */
+  async function renderShotMove<T>(root: string, sceneId: string, shotId: string, q: TakeQuality, use: (r: { file: string; engine: string; label: string; camera: ShotCamera }) => Promise<T>): Promise<T> {
     const b = await getBridge()
     if (!b) throw new Error('Blender is not installed, or Storyframe cannot find it')
-    const q: TakeQuality = quality === 'final' ? 'final' : 'draft'
-    // Mirror the cameras first, so the take uses the shot's latest keys.
-    const { blend, label } = await serial(root, async () => {
+    // Mirror the cameras first, so the render uses the shot's latest keys.
+    const { blend, label, camera } = await serial(root, async () => {
       const meta = metaFor(root)
       const n = project.sceneNumber(meta, sceneId)
       const shots = await project.readShots(root, meta, sceneId)
       const i = shots.findIndex((s) => s.id === shotId)
       if (i < 0) throw new Error('That shot is no longer in the list')
-      if (!shots[i].camera) throw new Error('Set the shot\'s camera start in the 3D preview first')
+      if (!shots[i].camera) throw new Error("Set the shot's camera start in the 3D preview first")
       const list = shots.map((s, j) => ({ id: s.id, label: shotLabel(n, j), length: s.length, camera: s.camera })).filter((s) => s.camera)
       const blend = setPath(root, sceneId)
       await b.request('sync_cameras', { blend, starter: STARTER_SET, shots: list }, 60_000)
-      return { blend, label: shotLabel(n, i) }
+      return { blend, label: shotLabel(n, i), camera: shots[i].camera! }
     })
     // Render into the temp folder, then file it into the scene's current folder (it may have been renamed meanwhile).
     const job = Math.random().toString(36).slice(2, 10)
@@ -457,13 +469,62 @@ function registerIpc(): void {
         eeveeBroken = true
         result = await render('CYCLES')
       }
-      const take = await serial(root, () => project.addTake(root, metaFor(root), sceneId, { shotId, label, quality: q, engine: result.engine }, result.file))
-      return withUrl(root, sceneId, [take])[0]
+      return await use({ ...result, label, camera })
     } finally {
       jobs.delete(job)
       for (const w of BrowserWindow.getAllWindows()) w.webContents.send('renderProgress', null)
       await fs.rm(outDir, { recursive: true, force: true })
     }
+  }
+
+  ipcMain.handle('renderTake', async (_e, root: string, sceneId: string, shotId: string, quality: TakeQuality) => {
+    const q: TakeQuality = quality === 'final' ? 'final' : 'draft'
+    return renderShotMove(root, sceneId, shotId, q, async ({ file, engine, label }) => {
+      const take = await serial(root, () => project.addTake(root, metaFor(root), sceneId, { shotId, label, quality: q, engine }, file))
+      return withUrl(root, sceneId, [take])[0]
+    })
+  })
+
+  // Export a shot as one folder an AI video generator (or the agent driving one) can load:
+  // Scenes/<scene>/Shots/<label>/ with animation.mp4, first_frame.png, last_frame.png (optional) and shot.json.
+  exportShotFor = async (root: string, sceneId: string, shotId: string, opts: { lastStill?: boolean; quality?: TakeQuality }) => {
+    const q: TakeQuality = opts?.quality === 'draft' ? 'draft' : 'final'
+    return renderShotMove(root, sceneId, shotId, q, async ({ file, label, camera, engine }) => {
+      const stills: [string, CamKey][] = [['first_frame.png', camera.start]]
+      if (opts?.lastStill) stills.push(['last_frame.png', camera.end ?? camera.start])
+      const rendered: [string, Buffer][] = []
+      for (const [name, key] of stills) rendered.push([name, (await renderFrameFor(root, sceneId, key)).png])
+      return serial(root, async () => {
+        const meta = metaFor(root)
+        const node = findNode(meta.binder, sceneId)
+        const shot = (await project.readShots(root, meta, sceneId)).find((s) => s.id === shotId)
+        const dir = shotExportDir(root, sceneId, label)
+        await fs.mkdir(dir, { recursive: true })
+        await fs.copyFile(file, path.join(dir, 'animation.mp4'))
+        for (const [name, png] of rendered) await fs.writeFile(path.join(dir, name), png)
+        // A last frame from an earlier export would no longer match.
+        if (!opts?.lastStill) await fs.rm(path.join(dir, 'last_frame.png'), { force: true })
+        const files = { animation: 'animation.mp4', first_frame: 'first_frame.png', ...(opts?.lastStill ? { last_frame: 'last_frame.png' } : {}) }
+        const info = {
+          format: 1,
+          project: meta.name,
+          scene: { number: project.sceneNumber(meta, sceneId), title: node?.title ?? '', synopsis: node?.kind === 'scene' ? (node.synopsis ?? '') : '' },
+          shot: { label, description: shot?.description ?? '', type: shot?.type ?? '', lens_mm: shot?.lens ?? camera.start.lens, move: shot?.move ?? '', length_seconds: shot?.length ?? 0, notes: shot?.notes ?? '', script_line: shot?.quote ?? '' },
+          camera: { start: camera.start, end: camera.end ?? null, recorded_by_hand: !!camera.path, units: 'Blender metres, Z up' },
+          video: { width: q === 'final' ? 1280 : 960, height: q === 'final' ? 720 : 540, fps: 24, aspect: '16:9', quality: q, engine },
+          files,
+          exported_at: new Date().toISOString()
+        }
+        await fs.writeFile(path.join(dir, 'shot.json'), JSON.stringify(info, null, 2))
+        return { folder: dir, files: [...Object.values(files), 'shot.json'] }
+      })
+    })
+  }
+  ipcMain.handle('exportShot', (_e, root: string, sceneId: string, shotId: string, opts: { lastStill?: boolean; quality?: TakeQuality }) => exportShotFor(root, sceneId, shotId, opts))
+
+  ipcMain.handle('revealExport', async (_e, root: string, sceneId: string, label: string) => {
+    if (!/^[A-Za-z0-9]+$/.test(label)) return
+    await shell.openPath(shotExportDir(root, sceneId, label))
   })
 
   ipcMain.handle('cancelRender', () => {

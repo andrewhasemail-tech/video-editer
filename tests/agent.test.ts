@@ -96,6 +96,7 @@ describe('agent hub over MCP', () => {
       meta: () => meta,
       serial: (_r, job) => job(),
       renderFrame: async () => ({ png: Buffer.from(''), engine: 'none' }),
+      exportShot: async () => ({ folder: '/x', files: [] }),
       blenderAvailable: async () => true,
       broadcast: (ch) => void events.push(ch),
       encrypt: (t) => `enc:${t}`,

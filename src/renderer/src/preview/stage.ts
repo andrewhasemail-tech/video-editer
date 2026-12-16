@@ -4,6 +4,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { STARTER_SET, fromThree, keyAt, toThree, verticalFov, type CamKey, type ShotCamera, type Vec3 } from '../../../shared/camera'
 
 const ASPECT = 16 / 9
+export type NudgeAction = 'orbitLeft' | 'orbitRight' | 'tiltUp' | 'tiltDown' | 'in' | 'out' | 'left' | 'right' | 'up' | 'down'
 const FLY_KEYS = new Set(['w', 'a', 's', 'd', 'q', 'e'])
 
 /**
@@ -147,6 +148,51 @@ export class Stage {
     this.controls.target.set(...toThree(k.target))
     this.camera.lookAt(this.controls.target)
     this.setLens(k.lens)
+  }
+
+  /**
+   * One step of an on-screen camera button. Orbit and tilt turn around the point the camera
+   * looks at; in and out move toward it; left, right, up and down move camera and target together.
+   */
+  nudge(action: NudgeAction): void {
+    this.stopMove()
+    const target = this.controls.target
+    const offset = this.camera.position.clone().sub(target)
+    const dist = offset.length()
+    const step = Math.max(0.05, dist * 0.02)
+    const forward = new THREE.Vector3()
+    this.camera.getWorldDirection(forward)
+    const right = new THREE.Vector3().crossVectors(forward, this.camera.up).normalize()
+    switch (action) {
+      case 'orbitLeft':
+      case 'orbitRight': {
+        offset.applyAxisAngle(new THREE.Vector3(0, 1, 0), (action === 'orbitLeft' ? -1 : 1) * THREE.MathUtils.degToRad(2))
+        this.camera.position.copy(target).add(offset)
+        break
+      }
+      case 'tiltUp':
+      case 'tiltDown': {
+        const s = new THREE.Spherical().setFromVector3(offset)
+        s.phi = THREE.MathUtils.clamp(s.phi + (action === 'tiltUp' ? 1 : -1) * THREE.MathUtils.degToRad(2), 0.05, Math.PI - 0.05)
+        this.camera.position.copy(target).add(new THREE.Vector3().setFromSpherical(s))
+        break
+      }
+      case 'in':
+      case 'out': {
+        if (action === 'in' && dist < 0.3) break
+        offset.multiplyScalar(action === 'in' ? 0.96 : 1.04)
+        this.camera.position.copy(target).add(offset)
+        break
+      }
+      default: {
+        const move =
+          action === 'left' ? right.clone().multiplyScalar(-step) : action === 'right' ? right.clone().multiplyScalar(step) : new THREE.Vector3(0, action === 'up' ? step : -step, 0)
+        this.camera.position.add(move)
+        target.add(move)
+      }
+    }
+    this.camera.lookAt(target)
+    this.controls.update()
   }
 
   setKey(k: CamKey): void {

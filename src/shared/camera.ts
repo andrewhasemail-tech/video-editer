@@ -16,7 +16,15 @@ export interface ShotCamera {
   start: CamKey
   /** Where the move ends; absent for a locked-off shot. */
   end?: CamKey
+  /**
+   * A move recorded by hand: camera keys sampled evenly over the shot's length (PATH_RATE a
+   * second), first equal to start and last to end. Without it the move eases from start to end.
+   */
+  path?: CamKey[]
 }
+
+export const PATH_RATE = 24
+export const MAX_PATH = 60 * PATH_RATE
 
 export const DEFAULT_KEY: CamKey = { pos: [7, -9, 1.7], target: [0, 0, 1.2], lens: 35 }
 export const FPS = 24
@@ -48,6 +56,11 @@ export function parseShotCamera(v: unknown): ShotCamera | undefined {
   const start = parseKey((v as { start?: unknown }).start)
   if (!start) return undefined
   const end = parseKey((v as { end?: unknown }).end)
+  const raw = (v as { path?: unknown }).path
+  if (Array.isArray(raw) && raw.length >= 2) {
+    const path = raw.slice(0, MAX_PATH).map(parseKey)
+    if (path.every((k): k is CamKey => !!k)) return { start: path[0], end: path[path.length - 1], path }
+  }
   return end ? { start, end } : { start }
 }
 
@@ -59,6 +72,15 @@ export const ease = (t: number): number => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3
 
 /** The camera at time t (0 to 1) through the move. */
 export function keyAt(cam: ShotCamera, t: number): CamKey {
+  if (cam.path && cam.path.length >= 2) {
+    // A recorded move plays back as it was driven: straight between samples, no easing.
+    const x = Math.min(1, Math.max(0, t)) * (cam.path.length - 1)
+    const i = Math.min(cam.path.length - 2, Math.floor(x))
+    const a = cam.path[i]
+    const b = cam.path[i + 1]
+    const f = x - i
+    return { pos: lerp3(a.pos, b.pos, f), target: lerp3(a.target, b.target, f), lens: lerp(a.lens, b.lens, f) }
+  }
   if (!cam.end) return cam.start
   const e = ease(t)
   return { pos: lerp3(cam.start.pos, cam.end.pos, e), target: lerp3(cam.start.target, cam.end.target, e), lens: lerp(cam.start.lens, cam.end.lens, e) }

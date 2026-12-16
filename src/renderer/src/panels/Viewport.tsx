@@ -1,10 +1,10 @@
 import type { IDockviewPanelProps } from 'dockview-react'
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { findNode, listScenes } from '../../../shared/binder'
-import { roundKey, type CamKey, type ShotCamera } from '../../../shared/camera'
+import { MAX_PATH, PATH_RATE, roundKey, type CamKey, type ShotCamera } from '../../../shared/camera'
 import { shotLabel } from '../../../shared/shots'
 import type { BlenderStatus } from '../../../shared/types'
-import { Stage } from '../preview/stage'
+import { Stage, type NudgeAction } from '../preview/stage'
 import { useProject } from '../store'
 
 type SetState = { kind: 'starter' } | { kind: 'loading' } | { kind: 'blender' } | { kind: 'error'; message: string }
@@ -12,7 +12,10 @@ type SetState = { kind: 'starter' } | { kind: 'loading' } | { kind: 'blender' } 
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e)).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 
 export function ViewportPanel({ api, containerApi }: IDockviewPanelProps): ReactNode {
-  const { root, meta, selectedId, shots, selectedShotId, updateShots, flushShots, setVersion, overlay, setOverlay } = useProject()
+  const { root, meta, selectedId, shots, selectedShotId, updateShots, flushShots, setVersion, overlay, setOverlay, agent, agentSettings, setAgentSettings } =
+    useProject()
+  const auto = agentSettings?.cameraMode === 'auto'
+  const [askError, setAskError] = useState<string | null>(null)
   const [overlayOpacity, setOverlayOpacity] = useState(0.5)
   const [max, setMax] = useState(() => api.isMaximized())
   const host = useRef<HTMLDivElement>(null)
@@ -22,7 +25,12 @@ export function ViewportPanel({ api, containerApi }: IDockviewPanelProps): React
   const [lens, setLens] = useState(35)
   const [playing, setPlaying] = useState(false)
   const [progress, setProgress] = useState(0)
-  const [render, setRender] = useState<{ image?: string; engine?: string; busy?: boolean; error?: string } | null>(null)
+  const [render, setRender] = useState<{
+    image?: string
+    engine?: string
+    busy?: boolean
+    error?: string
+  } | null>(null)
   const syncTimer = useRef<number | undefined>(undefined)
   const [glError, setGlError] = useState<string | null>(null)
 
@@ -110,7 +118,13 @@ export function ViewportPanel({ api, containerApi }: IDockviewPanelProps): React
   // Jump to the selected shot's start key.
   useEffect(() => {
     const s = stage.current
-    if (!s || !shot?.camera) return
+    if (!s || !shot) return
+    if (!shot.camera) {
+      // No camera yet: start from the shot's own lens.
+      s.setLens(shot.lens)
+      setLens(shot.lens)
+      return
+    }
     s.setKey(shot.camera.start)
     setLens(s.getLens())
     setProgress(0)
@@ -126,7 +140,10 @@ export function ViewportPanel({ api, containerApi }: IDockviewPanelProps): React
         await flushShots()
         await window.storyframe.syncCameras(root, sceneId)
       } catch (e) {
-        setSetState({ kind: 'error', message: `Could not update the Blender cameras: ${errText(e)}` })
+        setSetState({
+          kind: 'error',
+          message: `Could not update the Blender cameras: ${errText(e)}`
+        })
       }
     }, 800)
   }, [root, sceneId, flushShots])
@@ -141,13 +158,86 @@ export function ViewportPanel({ api, containerApi }: IDockviewPanelProps): React
         if (x.id !== shot.id) return x
         const camera = fn(x.camera, key)
         const next = { ...x }
-        if (camera) next.camera = camera
-        else delete next.camera
+        if (camera) {
+          // Setting a key by hand replaces a recorded move with an eased start-to-end move.
+          const { path: _recorded, ...keys } = camera
+          next.camera = keys
+          next.lens = camera.start.lens // the shot list shows the start key's lens
+        } else delete next.camera
         return next
       })
     )
     scheduleSync()
   }
+
+  // Recording a move by hand: 3-2-1, then the view is sampled PATH_RATE times a second until Stop.
+  const [countdown, setCountdown] = useState<number | null>(null)
+  const [recording, setRecording] = useState<{ t0: number; seconds: number } | null>(null)
+  const samples = useRef<CamKey[]>([])
+  const recTimer = useRef<number | undefined>(undefined)
+  const stopRecording = (save: boolean): void => {
+    window.clearInterval(recTimer.current)
+    recTimer.current = undefined
+    setCountdown(null)
+    setRecording(null)
+    const path = samples.current
+    samples.current = []
+    if (!save || !shot || path.length < 2) return
+    const seconds = Math.max(0.1, Math.round(((path.length - 1) / PATH_RATE) * 10) / 10)
+    updateShots((list) =>
+      list.map((x) =>
+        x.id === shot.id
+          ? {
+              ...x,
+              camera: { start: path[0], end: path[path.length - 1], path },
+              length: seconds,
+              lens: path[0].lens,
+              move: x.move === 'Static' ? 'Handheld' : x.move
+            }
+          : x
+      )
+    )
+    scheduleSync()
+  }
+  const startRecording = (): void => {
+    if (!shot || countdown !== null || recording) return
+    stage.current?.stopMove()
+    host.current?.querySelector('canvas')?.focus()
+    let n = 3
+    setCountdown(n)
+    recTimer.current = window.setInterval(() => {
+      n -= 1
+      if (n > 0) return setCountdown(n)
+      window.clearInterval(recTimer.current)
+      setCountdown(null)
+      const t0 = performance.now()
+      samples.current = []
+      setRecording({ t0, seconds: 0 })
+      host.current?.querySelector('canvas')?.focus()
+      recTimer.current = window.setInterval(() => {
+        const s = stage.current
+        if (!s) return
+        samples.current.push(roundKey(s.getKey()))
+        const seconds = (performance.now() - t0) / 1000
+        setRecording({ t0, seconds })
+        if (samples.current.length >= MAX_PATH) stopRecording(true)
+      }, 1000 / PATH_RATE)
+    }, 1000)
+  }
+  useEffect(() => () => window.clearInterval(recTimer.current), [])
+  // Space or Enter stops a recording and keeps it; Esc throws it away.
+  useEffect(() => {
+    if (countdown === null && !recording) return
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') stopRecording(false)
+      else if (recording && (e.key === ' ' || e.key === 'Enter')) {
+        e.preventDefault()
+        stopRecording(true)
+      }
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  })
 
   const play = (): void => {
     const s = stage.current
@@ -192,6 +282,51 @@ export function ViewportPanel({ api, containerApi }: IDockviewPanelProps): React
 
   const cam = shot?.camera
 
+  // On-screen camera buttons: hold to keep moving.
+  const nudgeTimer = useRef<number | undefined>(undefined)
+  const stopNudge = (): void => window.clearInterval(nudgeTimer.current)
+  const startNudge = (a: NudgeAction): void => {
+    stopNudge()
+    stage.current?.nudge(a)
+    nudgeTimer.current = window.setInterval(() => stage.current?.nudge(a), 40)
+  }
+  useEffect(() => stopNudge, [])
+  const [padMode, setPadMode] = useState<'orbit' | 'move'>('orbit')
+  const nb = (a: NudgeAction, label: string, title: string, cls: string): ReactNode => (
+    <button
+      className={`pad-btn ${cls}`}
+      title={title}
+      aria-label={title}
+      onPointerDown={() => startNudge(a)}
+      onPointerUp={stopNudge}
+      onPointerLeave={stopNudge}
+      onPointerCancel={stopNudge}
+    >
+      {label}
+    </button>
+  )
+
+  const setMode = async (mode: 'manual' | 'auto'): Promise<void> => {
+    setAskError(null)
+    try {
+      setAgentSettings(await window.storyframe.agentUpdateSettings({ cameraMode: mode }))
+    } catch (e) {
+      setAskError(errText(e))
+    }
+  }
+  const askAgent = async (): Promise<void> => {
+    if (!sceneId) return
+    setAskError(null)
+    const what = label
+      ? `Frame shot ${label} ("${shot?.description ?? ''}"): read the scene and the set, then use set_shot_camera to give it a start key, and an end key if the shot type or move calls for one. Check it with render_preview.`
+      : 'Frame every shot in this scene that has no camera yet: read the scene and the set, then use set_shot_camera for each, with an end key where the move calls for one. Check them with render_preview.'
+    try {
+      await window.storyframe.agentSend(root, what)
+    } catch (e) {
+      setAskError(errText(e))
+    }
+  }
+
   return (
     <div className="panel viewport">
       <div className="toolbar">
@@ -199,8 +334,24 @@ export function ViewportPanel({ api, containerApi }: IDockviewPanelProps): React
           {statusText}
         </span>
         <span className="spacer" />
+        <span className="seg" role="group" aria-label="Who drives the camera">
+          <button className={`seg-btn ${!auto ? 'on' : ''}`} aria-pressed={!auto} title="You set the shot cameras" onClick={() => void setMode('manual')}>
+            Manual
+          </button>
+          <button
+            className={`seg-btn ${auto ? 'on' : ''}`}
+            aria-pressed={auto}
+            title="The agent sets the shot cameras; its changes apply at once"
+            onClick={() => void setMode('auto')}
+          >
+            Auto
+          </button>
+        </span>
         {blender.state === 'missing' && (
-          <button className="btn small" onClick={() => void window.storyframe.blenderChoose().then(setBlender, (e) => setSetState({ kind: 'error', message: errText(e) }))}>
+          <button
+            className="btn small"
+            onClick={() => void window.storyframe.blenderChoose().then(setBlender, (e) => setSetState({ kind: 'error', message: errText(e) }))}
+          >
             Find Blender…
           </button>
         )}
@@ -212,14 +363,69 @@ export function ViewportPanel({ api, containerApi }: IDockviewPanelProps): React
         </button>
       </div>
       <div className="stage" ref={host} aria-label="3D preview">
-        {glError && <p className="stage-note error">The 3D preview could not start, because this computer&apos;s graphics driver did not give it WebGL. Updating the graphics driver usually fixes this.</p>}
+        {glError && (
+          <p className="stage-note error">
+            The 3D preview could not start, because this computer&apos;s graphics driver did not give it WebGL. Updating the graphics driver usually fixes this.
+          </p>
+        )}
         {!glError && !sceneId && <p className="stage-note">Pick a scene to block its shots.</p>}
+        {countdown !== null && (
+          <div className="countdown" aria-live="assertive">
+            <span key={countdown}>{countdown}</span>
+            <small>Get ready to move the camera · Esc cancels</small>
+          </div>
+        )}
+        {recording && (
+          <div className="rec-bar">
+            <span className="rec-dot" /> REC {recording.seconds.toFixed(1)}s
+            <button className="btn small" onClick={() => stopRecording(true)}>
+              ■ Stop
+            </button>
+            <small>Space stops · Esc discards</small>
+          </div>
+        )}
+        {!glError && sceneId && !render && (
+          <div className="cam-pad" aria-label="Camera buttons" title="Camera: hold an arrow to orbit (or move, after clicking the middle button), + and − to dolly. In the view: drag to orbit, right-drag to pan, scroll to zoom, W A S D Q E to fly.">
+            {padMode === 'orbit' ? (
+              <>
+                {nb('tiltUp', '▲', 'Tilt up (orbit over)', 'up')}
+                {nb('orbitLeft', '◀', 'Orbit left', 'left')}
+                {nb('orbitRight', '▶', 'Orbit right', 'right')}
+                {nb('tiltDown', '▼', 'Tilt down (orbit under)', 'down')}
+              </>
+            ) : (
+              <>
+                {nb('up', '▲', 'Move up', 'up')}
+                {nb('left', '◀', 'Move left', 'left')}
+                {nb('right', '▶', 'Move right', 'right')}
+                {nb('down', '▼', 'Move down', 'down')}
+              </>
+            )}
+            <button
+              className="pad-btn mid"
+              title={padMode === 'orbit' ? 'Arrows orbit. Click to make them move the camera' : 'Arrows move. Click to make them orbit'}
+              onClick={() => setPadMode((m) => (m === 'orbit' ? 'move' : 'orbit'))}
+            >
+              {padMode === 'orbit' ? '⟳' : '✥'}
+            </button>
+            {nb('in', '+', 'Dolly in', 'zin')}
+            {nb('out', '−', 'Dolly out', 'zout')}
+          </div>
+        )}
         {overlay && (
           <>
             <img className="ref-overlay" src={overlay} alt="" style={{ opacity: overlayOpacity }} />
             <div className="overlay-bar">
               <span className="small">Reference overlay</span>
-              <input type="range" min={0.1} max={0.9} step={0.05} value={overlayOpacity} onChange={(e) => setOverlayOpacity(Number(e.target.value))} aria-label="Overlay opacity" />
+              <input
+                type="range"
+                min={0.1}
+                max={0.9}
+                step={0.05}
+                value={overlayOpacity}
+                onChange={(e) => setOverlayOpacity(Number(e.target.value))}
+                aria-label="Overlay opacity"
+              />
               <button className="btn small" onClick={() => setOverlay(null)}>
                 Hide
               </button>
@@ -261,16 +467,39 @@ export function ViewportPanel({ api, containerApi }: IDockviewPanelProps): React
           <span className="small mono">{lens}mm</span>
         </label>
         <span className="spacer" />
-        <button className="btn small" disabled={!shot} title="Save this view as the shot's start" onClick={() => setCamera((c, k) => ({ ...c, start: k }))}>
-          Set start
-        </button>
-        <button className="btn small" disabled={!cam} title="Save this view as where the move ends" onClick={() => setCamera((c, k) => (c ? { ...c, end: k } : c))}>
-          Set end
-        </button>
-        {cam?.end && (
-          <button className="btn small" title="Make it a locked-off shot" onClick={() => setCamera((c) => (c ? { start: c.start } : c))}>
-            Clear end
+        {auto ? (
+          <button className="btn small primary" disabled={!sceneId || agent.busy} onClick={() => void askAgent()} title="Ask the agent to set the camera">
+            {agent.busy ? 'Agent is working…' : label ? `Agent: frame ${label}` : 'Agent: frame all shots'}
           </button>
+        ) : (
+          <>
+            <button
+              className="btn small rec-btn"
+              disabled={!shot || countdown !== null || !!recording}
+              title={
+                shot ? 'Count down 3-2-1, then record the camera as you move it (mouse, W A S D or the buttons) until you press Stop' : 'Pick a shot first'
+              }
+              onClick={startRecording}
+            >
+              ● Record move
+            </button>
+            <button className="btn small" disabled={!shot} title="Save this view as the shot's start" onClick={() => setCamera((c, k) => ({ ...c, start: k }))}>
+              Set start
+            </button>
+            <button
+              className="btn small"
+              disabled={!cam}
+              title="Save this view as where the move ends"
+              onClick={() => setCamera((c, k) => (c ? { ...c, end: k } : c))}
+            >
+              Set end
+            </button>
+            {cam?.end && (
+              <button className="btn small" title="Make it a locked-off shot" onClick={() => setCamera((c) => (c ? { start: c.start } : c))}>
+                Clear end
+              </button>
+            )}
+          </>
         )}
         <button className="btn small" disabled={!cam} onClick={play} title={cam?.end ? 'Play the move' : 'Go to the start'}>
           {playing ? '■ Stop' : cam?.end ? `▶ Play ${shot!.length}s` : 'Go to start'}
@@ -291,10 +520,16 @@ export function ViewportPanel({ api, containerApi }: IDockviewPanelProps): React
             }}
           />
         )}
-        <button className="btn small primary" disabled={!sceneId || !blenderFound || render?.busy} onClick={() => void renderInBlender()} title="Render this view in Blender to check the look">
+        <button
+          className="btn small primary"
+          disabled={!sceneId || !blenderFound || render?.busy}
+          onClick={() => void renderInBlender()}
+          title="Render this view in Blender to check the look"
+        >
           Render in Blender
         </button>
       </div>
+      {askError && <p className="error small pad">{askError}</p>}
     </div>
   )
 }
