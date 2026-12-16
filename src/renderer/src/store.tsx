@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { findNode, listScenes } from '../../shared/binder'
+import { newShot, type Shot } from '../../shared/shots'
 import type { ProjectInfo, ProjectMeta } from '../../shared/types'
 
 export type SaveState = 'saved' | 'saving' | 'error'
@@ -16,6 +17,19 @@ interface ProjectStore {
   updateMeta(fn: (meta: ProjectMeta) => ProjectMeta): void
   setWords(sceneId: string, words: number): void
   close(): void
+  /** Shots of the selected scene; null while loading or when no scene is selected. */
+  shots: Shot[] | null
+  shotsError: string | null
+  updateShots(fn: (shots: Shot[]) => Shot[]): void
+  /** Adds a shot to the selected scene and returns its id. */
+  addShot(partial?: Partial<Shot>): string | null
+  selectedShotId: string | null
+  selectShot(id: string | null): void
+  /** Asks the editor to find and select these words in the scene. */
+  revealQuote(quote: string): void
+  quoteRequest: { quote: string; seq: number } | null
+  /** Writes any unsaved shot changes now (before an export, for instance). */
+  flushShots(): Promise<void>
 }
 
 const Ctx = createContext<ProjectStore | null>(null)
@@ -81,6 +95,77 @@ export function ProjectProvider(props: { info: ProjectInfo; onClose(): void; chi
 
   useEffect(() => () => window.clearTimeout(timer.current), [])
 
+  // Shots of the selected scene: loaded on selection, saved shortly after each change.
+  const sceneId = selectedId && findNode(meta.binder, selectedId)?.kind === 'scene' ? selectedId : null
+  const [shots, setShots] = useState<Shot[] | null>(null)
+  const [shotsError, setShotsError] = useState<string | null>(null)
+  const [selectedShotId, setSelectedShotId] = useState<string | null>(null)
+  const [quoteRequest, setQuoteRequest] = useState<{ quote: string; seq: number } | null>(null)
+  const shotsFor = useRef<string | null>(null)
+  const shotsTimer = useRef<number | undefined>(undefined)
+  const shotsPending = useRef<{ scene: string; shots: Shot[] } | null>(null)
+
+  const flushShots = useCallback(async () => {
+    window.clearTimeout(shotsTimer.current)
+    const p = shotsPending.current
+    if (!p) return
+    shotsPending.current = null
+    try {
+      await window.storyframe.writeShots(root, p.scene, p.shots)
+      setShotsError(null)
+    } catch (e) {
+      setShotsError(e instanceof Error ? e.message : String(e))
+    }
+  }, [root])
+
+  useEffect(() => {
+    let cancelled = false
+    void (async () => {
+      await flushShots()
+      shotsFor.current = null
+      setShots(null)
+      setSelectedShotId(null)
+      if (!sceneId) return
+      try {
+        const list = await window.storyframe.readShots(root, sceneId)
+        if (cancelled) return
+        shotsFor.current = sceneId
+        setShots(list)
+        setShotsError(null)
+      } catch (e) {
+        if (!cancelled) setShotsError(e instanceof Error ? e.message : String(e))
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+    // Reload when the scene changes, or when its folder was renamed (file changes).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [root, sceneId, flushShots])
+
+  useEffect(() => () => void flushShots(), [flushShots])
+
+  const updateShots = useCallback((fn: (s: Shot[]) => Shot[]) => {
+    const scene = shotsFor.current
+    if (!scene) return
+    setShots((cur) => {
+      if (!cur) return cur
+      const next = fn(cur)
+      shotsPending.current = { scene, shots: next }
+      return next
+    })
+    window.clearTimeout(shotsTimer.current)
+    shotsTimer.current = window.setTimeout(() => void flushShots(), 500)
+  }, [flushShots])
+
+  const addShot = useCallback((partial?: Partial<Shot>) => {
+    if (!shotsFor.current) return null
+    const id = Math.random().toString(36).slice(2, 10)
+    updateShots((list) => [...list, newShot(id, partial)])
+    setSelectedShotId(id)
+    return id
+  }, [updateShots])
+
   // Keep the selection on a node that still exists.
   useEffect(() => {
     if (selectedId && !findNode(meta.binder, selectedId)) setSelectedId(listScenes(meta.binder)[0]?.id ?? null)
@@ -97,9 +182,18 @@ export function ProjectProvider(props: { info: ProjectInfo; onClose(): void; chi
       select: setSelectedId,
       updateMeta,
       setWords: (id, words) => setWordCounts((c) => (c[id] === words ? c : { ...c, [id]: words })),
-      close: props.onClose
+      close: props.onClose,
+      shots,
+      shotsError,
+      updateShots,
+      addShot,
+      selectedShotId,
+      selectShot: setSelectedShotId,
+      revealQuote: (quote) => setQuoteRequest((q) => ({ quote, seq: (q?.seq ?? 0) + 1 })),
+      quoteRequest,
+      flushShots
     }),
-    [root, meta, wordCounts, selectedId, saveState, error, updateMeta, props.onClose]
+    [root, meta, wordCounts, selectedId, saveState, error, updateMeta, props.onClose, shots, shotsError, updateShots, addShot, selectedShotId, quoteRequest, flushShots]
   )
   return <Ctx.Provider value={value}>{props.children}</Ctx.Provider>
 }

@@ -1,6 +1,7 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { countWords, findNode, listScenes, newId, sceneFileName } from '../shared/binder'
+import { parseShotFile, serializeShotFile, type Shot } from '../shared/shots'
 import type { BinderNode, ProjectInfo, ProjectMeta } from '../shared/types'
 
 /**
@@ -61,6 +62,27 @@ export async function createProject(parentDir: string, name: string): Promise<Pr
   await fs.mkdir(root, { recursive: true })
   for (const dir of ['Draft', 'Scenes', 'Research']) await fs.mkdir(path.join(root, dir), { recursive: true })
   const meta = await saveProject(root, defaultMeta(clean))
+  return { root, meta, wordCounts: await readWordCounts(root, meta) }
+}
+
+/** True when the folder holds a project.json, i.e. is a Storyframe project. */
+export async function isProject(root: string): Promise<boolean> {
+  return exists(path.join(root, META_FILE))
+}
+
+/**
+ * Turns an existing folder into a project, named after the folder. Files already there are left alone;
+ * only project.json and the Draft, Scenes and Research folders are added.
+ */
+export async function initProject(root: string): Promise<ProjectInfo> {
+  if (await exists(path.join(root, META_FILE))) throw new Error('This folder is already a Storyframe project')
+  for (const dir of ['Draft', 'Scenes']) {
+    const p = path.join(root, dir)
+    if ((await exists(p)) && (await fs.readdir(p)).length > 0)
+      throw new Error(`This folder already has a ${dir} folder with files in it. Create the project in a new folder instead.`)
+  }
+  for (const dir of ['Draft', 'Scenes', 'Research']) await fs.mkdir(path.join(root, dir), { recursive: true })
+  const meta = await saveProject(root, defaultMeta(path.basename(root) || 'Untitled'))
   return { root, meta, wordCounts: await readWordCounts(root, meta) }
 }
 
@@ -171,4 +193,32 @@ export async function readWordCounts(root: string, meta: ProjectMeta): Promise<R
   const counts: Record<string, number> = {}
   for (const s of listScenes(meta.binder)) counts[s.id] = countWords(await readScene(root, meta, s.id))
   return counts
+}
+
+function sceneDir(root: string, meta: ProjectMeta, sceneId: string): string {
+  const node = findNode(meta.binder, sceneId)
+  if (!node || node.kind !== 'scene' || !node.file) throw new Error('Scene not found')
+  return path.join(root, 'Scenes', node.file)
+}
+
+/** The scene's number in reading order, 1-based, which prefixes its shot labels (4A, 4B…). */
+export function sceneNumber(meta: ProjectMeta, sceneId: string): number {
+  return listScenes(meta.binder).findIndex((s) => s.id === sceneId) + 1
+}
+
+export async function readShots(root: string, meta: ProjectMeta, sceneId: string): Promise<Shot[]> {
+  try {
+    return parseShotFile(await fs.readFile(path.join(sceneDir(root, meta, sceneId), 'shots.json'), 'utf8')).shots
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return []
+    throw e
+  }
+}
+
+export async function writeShots(root: string, meta: ProjectMeta, sceneId: string, shots: Shot[]): Promise<void> {
+  const dir = sceneDir(root, meta, sceneId)
+  await fs.mkdir(dir, { recursive: true })
+  // Round-trip through the parser so whatever the interface sends is stored in a clean shape.
+  const clean = parseShotFile(serializeShotFile(shots)).shots
+  await writeFileAtomic(path.join(dir, 'shots.json'), serializeShotFile(clean))
 }
