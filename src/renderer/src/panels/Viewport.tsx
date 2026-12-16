@@ -276,6 +276,69 @@ export function ViewportPanel({ api, containerApi }: IDockviewPanelProps): React
     return () => window.removeEventListener('keydown', onKey, true)
   })
 
+  // Phone camera: the phone's page sends its pose and buttons here; this sends it the recording state.
+  const [phone, setPhone] = useState<{ url: string; qr: string; others: string[] } | null>(null)
+  const [phoneBusy, setPhoneBusy] = useState(false)
+  const [phoneError, setPhoneError] = useState<string | null>(null)
+  const [phoneConnected, setPhoneConnected] = useState(false)
+  const [phoneOpen, setPhoneOpen] = useState(false)
+  const phoneHandlers = useRef({ startRecording, stopRecording })
+  phoneHandlers.current = { startRecording, stopRecording }
+  useEffect(() => {
+    const offMsg = window.storyframe.onPhoneMessage((m) => {
+      const s = stage.current
+      const nums = (v: unknown, n: number): number[] | undefined =>
+        Array.isArray(v) && v.length === n && v.every((x) => typeof x === 'number' && Number.isFinite(x)) ? (v as number[]) : undefined
+      if (m.type === 'orient' || m.type === 'xr') {
+        const q = nums(m.q, 4)
+        if (q && s) s.phonePose(q, m.type === 'xr' ? nums(m.pos, 3) : undefined)
+      } else if (m.type === 'stick') {
+        const v = nums([m.x, m.y, m.z], 3)
+        if (v && s) s.phoneStick(v[0], v[1], v[2])
+      } else if (m.type === 'recenter') s?.phoneRecenter()
+      else if (m.type === 'record') phoneHandlers.current.startRecording()
+      else if (m.type === 'stop') phoneHandlers.current.stopRecording(true)
+      else if (m.type === 'cancel') phoneHandlers.current.stopRecording(false)
+    })
+    const offStatus = window.storyframe.onPhoneStatus((c) => {
+      setPhoneConnected(c)
+      if (!c) stage.current?.phoneStick(0, 0, 0)
+    })
+    return () => {
+      offMsg()
+      offStatus()
+    }
+  }, [])
+  // Keep the phone's screen in step: countdown, recording time, which shot.
+  const recSecs = recording ? Math.floor(recording.seconds * 2) / 2 : null
+  useEffect(() => {
+    if (!phoneConnected) return
+    window.storyframe.phoneSend({ type: 'state', countdown, recording: recSecs, shot: label, scene: !!sceneId })
+  }, [phoneConnected, countdown, recSecs, label, sceneId])
+  const startPhone = async (): Promise<void> => {
+    setPhoneOpen(true)
+    // The QR code needs room: give the preview the whole window (Esc or Collapse brings the layout back).
+    if (!api.isMaximized()) api.maximize()
+    if (phone) return
+    setPhoneBusy(true)
+    setPhoneError(null)
+    try {
+      setPhone(await window.storyframe.phoneStart())
+    } catch (e) {
+      setPhoneError(errText(e))
+    } finally {
+      setPhoneBusy(false)
+    }
+  }
+  const stopPhone = async (): Promise<void> => {
+    setPhoneOpen(false)
+    setPhone(null)
+    setPhoneConnected(false)
+    stage.current?.phoneStick(0, 0, 0)
+    await window.storyframe.phoneStop()
+  }
+  useEffect(() => () => void window.storyframe.phoneStop(), [])
+
   const play = (): void => {
     const s = stage.current
     if (!s || !shot?.camera) return
@@ -383,6 +446,13 @@ export function ViewportPanel({ api, containerApi }: IDockviewPanelProps): React
             Auto
           </button>
         </span>
+        <button
+          className={`btn small ${phoneConnected ? 'phone-on' : ''}`}
+          title={phoneConnected ? 'Your phone is driving the camera' : 'Hold your phone up like a camera and move it to film the scene'}
+          onClick={() => (phoneOpen ? setPhoneOpen(false) : void startPhone())}
+        >
+          📱 Phone{phoneConnected ? ' ●' : ''}
+        </button>
         {blender.state === 'missing' && (
           <button
             className="btn small"
@@ -405,6 +475,42 @@ export function ViewportPanel({ api, containerApi }: IDockviewPanelProps): React
           </p>
         )}
         {!glError && !sceneId && <p className="stage-note">Pick a scene to block its shots.</p>}
+        {phoneOpen && (
+          <div className="phone-box" role="dialog" aria-label="Phone camera">
+            <div className="phone-head">
+              <strong>Phone camera</strong>
+              <span className={`phone-dot ${phoneConnected ? 'on' : ''}`} />
+              <span className="small muted">{phoneConnected ? 'Connected' : phone ? 'Waiting for your phone' : phoneBusy ? 'Starting…' : ''}</span>
+              <span className="spacer" />
+              <button className="btn small" onClick={() => setPhoneOpen(false)} title="Hide this box; the phone stays connected">
+                Hide
+              </button>
+              <button className="btn small" onClick={() => void stopPhone()} title="Disconnect the phone and close its page">
+                Turn off
+              </button>
+            </div>
+            {phoneError && <p className="error small">{phoneError}</p>}
+            {phone && (
+              <div className="phone-body">
+                <img src={phone.qr} alt="QR code for the phone page" className="phone-qr" />
+                <ol className="small">
+                  <li>Put the phone on the same Wi-Fi as this computer, and scan the code with its camera.</li>
+                  <li>
+                    The phone warns that the page is not private: this computer made its own certificate. Tap <em>Advanced</em> then <em>Proceed</em> (Android)
+                    or <em>Show Details</em> then <em>visit this website</em> (iPhone).
+                  </li>
+                  <li>Tap Start and allow motion. Hold the phone up like a camera: turning it turns the camera, and the stick moves it.</li>
+                  <li>Record and Stop on the phone record the move, with the same 3-2-1.</li>
+                </ol>
+                <p className="small muted">
+                  If the phone cannot open the page, Windows may have blocked it: allow Storyframe on private networks when Windows asks.
+                </p>
+                <p className="small mono phone-url">{phone.url}</p>
+                {phone.others.length > 0 && <p className="small muted">Other addresses of this computer: {phone.others.join(', ')}</p>}
+              </div>
+            )}
+          </div>
+        )}
         {countdown !== null && (
           <div className="countdown" aria-live="assertive">
             <span key={countdown}>{countdown}</span>

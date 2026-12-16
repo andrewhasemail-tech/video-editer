@@ -112,6 +112,13 @@ export interface StoryframeApi {
   claudeStatus(): Promise<{ status: 'missing' | 'signed_out' | 'ready'; detail: string }>
   /** Opens Claude Code's sign-in in its own window (it continues in the browser). */
   claudeLogin(): Promise<void>
+  // Phone camera
+  /** Starts the phone page on this computer's Wi-Fi address; returns its link and a QR code picture. */
+  phoneStart(): Promise<{ url: string; qr: string; others: string[] }>
+  phoneStop(): Promise<void>
+  phoneSend(msg: Record<string, unknown>): void
+  onPhoneMessage(cb: (msg: Record<string, unknown>) => void): () => void
+  onPhoneStatus(cb: (connected: boolean) => void): () => void
   agentSetActive(root: string | null, sceneId: string | null): Promise<void>
   agentSend(root: string, text: string, attach?: { sceneId: string; file: string }[]): Promise<void>
   agentStop(): Promise<void>

@@ -10,6 +10,7 @@ import { shotLabel } from '../shared/shots'
 import { BlenderBridge, blenderLaunch, findBlender } from './blender'
 import * as project from './project'
 import { AgentHub, type StoredAgentSettings } from './agent/hub'
+import { PhoneLink } from './phone'
 import { listReferenceFiles, referencesDir } from './agent/tools'
 import type { ProviderId } from '../shared/agent'
 
@@ -206,6 +207,14 @@ const hub = new AgentHub({
   claudeWorkDir: path.join(app.getPath('userData'), 'claude-run')
 })
 
+// The phone camera page and its link (see phone.ts).
+const phone = new PhoneLink({
+  dir: app.getPath('userData'),
+  page: () => fs.readFile(path.join(app.getAppPath(), 'resources', 'phone', 'index.html'), 'utf8'),
+  onMessage: (msg) => sendAll('phoneMessage', msg),
+  onStatus: (connected) => sendAll('phoneStatus', connected)
+})
+
 const IMAGE_TYPES: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif' }
 const mediaUrl = (file: string, stamp = ''): string => `media://file/${Buffer.from(file).toString('base64url')}${stamp ? `?v=${encodeURIComponent(stamp)}` : ''}`
 
@@ -232,6 +241,9 @@ function registerAgentIpc(): void {
   ipcMain.handle('agentSetKey', (_e, provider: ProviderId, key: string | null) => hub.setKey(provider, key))
   ipcMain.handle('agentModels', (_e, provider: ProviderId) => hub.models(provider))
   ipcMain.handle('claudeStatus', () => hub.claudeStatus())
+  ipcMain.handle('phoneStart', () => phone.start())
+  ipcMain.handle('phoneStop', () => phone.stop())
+  ipcMain.on('phoneSend', (_e, msg: unknown) => phone.send(msg))
   ipcMain.handle('claudeLogin', () => hub.claudeLogin())
   ipcMain.handle('agentSetActive', (_e, root: string | null, sceneId: string | null) => hub.setActive(root, sceneId))
   ipcMain.handle('agentNewChat', () => hub.newChat())
@@ -655,6 +667,7 @@ app.whenReady().then(() => {
 
 app.on('before-quit', () => {
   void hub.shutdown()
+  void phone.stop()
   void bridge?.stop()
 })
 

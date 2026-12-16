@@ -254,3 +254,18 @@ input:not([type]), input[type='text'], select { background: var(--bg); border: 1
 .cam-bar .secs { width: 52px; background: var(--panel-2); color: var(--text); border: 1px solid var(--line-2); border-radius: 4px; padding: 2px 4px; font: inherit; font-size: 12px; }
 .cam-bar .lens input.secs { width: 52px; }
 .cam-bar .lens input.speed { width: 60px; }
+
+/* Phone camera */
+.btn.phone-on { border-color: #3fb950; color: #3fb950; }
+.phone-box {
+  position: absolute; top: 8px; right: 8px; z-index: 5; width: 340px; max-height: calc(100% - 16px); overflow: auto;
+  background: var(--panel); border: 1px solid var(--line-2); border-radius: 8px; padding: 10px; box-shadow: 0 6px 24px rgba(0,0,0,.45);
+}
+.phone-head { display: flex; align-items: center; gap: 6px; }
+.phone-dot { width: 8px; height: 8px; border-radius: 50%; background: #777; }
+.phone-dot.on { background: #3fb950; }
+.phone-body { margin-top: 8px; }
+.phone-qr { display: block; width: 180px; height: 180px; margin: 0 auto 6px; image-rendering: pixelated; background: #fff; padding: 6px; border-radius: 4px; }
+.phone-body ol { padding-left: 18px; margin: 6px 0; }
+.phone-body li { margin-bottom: 4px; }
+.phone-url { word-break: break-all; user-select: text; }

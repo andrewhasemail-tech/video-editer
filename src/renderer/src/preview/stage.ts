@@ -80,6 +80,7 @@ export class Stage {
     this.controls.dampingFactor = 0.12
     this.controls.screenSpacePanning = true
     this.controls.addEventListener('start', () => {
+      this.phone = null // the phone carries on from wherever the mouse leaves the camera
       this.stopMove()
       this.onUserMove()
     })
@@ -145,6 +146,7 @@ export class Stage {
 
   private fly(dt: number): void {
     if (!this.held.size) return
+    this.phone = null
     const turn = (this.fast ? 90 : 40) * this.lookSpeed * dt
     if (this.held.has('arrowleft')) this.look(turn, 0)
     if (this.held.has('arrowright')) this.look(-turn, 0)
@@ -186,6 +188,7 @@ export class Stage {
       }
     } else {
       this.fly(dt)
+      this.phoneDrive(dt)
       this.controls.update()
     }
     this.renderer.render(this.scene, this.camera)
@@ -202,6 +205,83 @@ export class Stage {
    * One step of an on-screen camera button. Orbit and tilt turn around the point the camera
    * looks at; in and out move toward it; left, right, up and down move camera and target together.
    */
+  // ---- Phone camera: a phone's orientation (and, with AR tracking, position) drives the camera.
+  private phone: { q0: THREE.Quaternion; p0: THREE.Vector3 | null; camQ: THREE.Quaternion; camPos: THREE.Vector3; align: THREE.Quaternion; dist: number } | null = null
+  private phoneVel = new THREE.Vector3()
+
+  /** The next phone sample becomes the reference: the camera keeps its current view. */
+  phoneRecenter(): void {
+    this.phone = null
+  }
+
+  private static yawOf(q: THREE.Quaternion): THREE.Quaternion {
+    const f = new THREE.Vector3(0, 0, -1).applyQuaternion(q)
+    return new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.atan2(-f.x, -f.z))
+  }
+
+  private static scaleRotation(q: THREE.Quaternion, s: number): THREE.Quaternion {
+    const r = q.clone()
+    if (r.w < 0) r.set(-r.x, -r.y, -r.z, -r.w)
+    const angle = 2 * Math.acos(Math.min(1, r.w))
+    const sin = Math.sqrt(Math.max(0, 1 - r.w * r.w))
+    if (angle < 1e-6 || sin < 1e-6) return new THREE.Quaternion()
+    return new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(r.x / sin, r.y / sin, r.z / sin), angle * s)
+  }
+
+  /** A phone pose: orientation as a three.js camera quaternion; position in metres (Y up) when the phone tracks it. */
+  phonePose(qa: number[], pa?: number[]): void {
+    if (qa.length !== 4 || !qa.every(Number.isFinite)) return
+    this.stopMove()
+    const q = new THREE.Quaternion(qa[0], qa[1], qa[2], qa[3]).normalize()
+    const p = pa && pa.length === 3 && pa.every(Number.isFinite) ? new THREE.Vector3(pa[0], pa[1], pa[2]) : null
+    if (!this.phone || (p && !this.phone.p0) || (!p && this.phone.p0)) {
+      const camQ = this.camera.quaternion.clone()
+      this.phone = {
+        q0: q.clone(),
+        p0: p,
+        camQ,
+        camPos: this.camera.position.clone(),
+        // Turns the phone's idea of "ahead" into the camera's.
+        align: Stage.yawOf(camQ).multiply(Stage.yawOf(q).invert()),
+        dist: Math.max(1, this.camera.position.distanceTo(this.controls.target))
+      }
+      this.onUserMove()
+    }
+    const ph = this.phone
+    const delta = q.clone().multiply(ph.q0.clone().invert())
+    const aligned = ph.align.clone().multiply(delta).multiply(ph.align.clone().invert())
+    const rot = Stage.scaleRotation(aligned, this.lookSpeed).multiply(ph.camQ)
+    const pos = ph.camPos.clone()
+    if (p && ph.p0) pos.add(p.clone().sub(ph.p0).applyQuaternion(ph.align).multiplyScalar(this.moveSpeed))
+    this.camera.position.copy(pos)
+    const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(rot)
+    this.controls.target.copy(pos).addScaledVector(fwd, ph.dist)
+    this.camera.lookAt(this.controls.target)
+    this.controls.update()
+  }
+
+  /** The phone's move stick: x right, y forward, z up, each -1 to 1. */
+  phoneStick(x: number, y: number, z: number): void {
+    const c = (v: number): number => (Number.isFinite(v) ? Math.max(-1, Math.min(1, v)) : 0)
+    this.phoneVel.set(c(x), c(y), c(z))
+  }
+
+  private phoneDrive(dt: number): void {
+    if (!this.phoneVel.lengthSq()) return
+    const forward = new THREE.Vector3()
+    this.camera.getWorldDirection(forward)
+    forward.y = 0
+    if (forward.lengthSq() < 1e-6) forward.set(0, 0, -1)
+    forward.normalize()
+    const right = new THREE.Vector3().crossVectors(forward, this.camera.up).normalize()
+    const move = forward.multiplyScalar(this.phoneVel.y).add(right.multiplyScalar(this.phoneVel.x))
+    move.y += this.phoneVel.z
+    move.multiplyScalar(2 * this.moveSpeed * dt)
+    this.camera.position.add(move)
+    this.controls.target.add(move)
+    if (this.phone) this.phone.camPos.add(move)
+  }
+
   /** Turns the camera where it stands: pan by yaw degrees (left positive), tilt by pitch degrees (up positive). */
   private look(yaw: number, pitch: number): void {
     const pos = this.camera.position
@@ -217,6 +297,7 @@ export class Stage {
   }
 
   nudge(action: NudgeAction): void {
+    this.phone = null
     this.stopMove()
     const target = this.controls.target
     const offset = this.camera.position.clone().sub(target)

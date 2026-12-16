@@ -43,6 +43,14 @@ On Windows, `powershell -ExecutionPolicy Bypass -File scripts\desktop-shortcut.p
   make is recorded until Space or Stop; Esc discards). With no shot picked these make a new shot.
   In Auto the agent sets them, its camera changes apply at once, and **Agent: frame 4A** asks it
   to frame the selected shot (or every shot).
+- **Phone camera (📱 Phone):** your phone becomes a handheld virtual camera. Storyframe serves a
+  small page over your Wi-Fi (HTTPS on port 47322, with a certificate it makes itself, and a secret
+  link in a QR code). Scan it, accept the "not private" warning once, tap **Start motion**: turning
+  the phone turns the camera, the stick moves it (at the Move speed) and Up/Down change height.
+  **Record move** and **Stop** on the phone use the same 3-2-1 countdown, which the phone shows
+  and buzzes. On Android Chrome with ARCore, **Track position too (AR)** also follows the phone as
+  you walk. On iPhone, Safari asks once to allow motion. Windows may ask to let Storyframe on
+  private networks; allow it, or the phone cannot reach the page.
 - **Export shot:** renders one shot into its own folder, `Scenes/<scene>/Shots/4A/`, ready for an
   AI video generator: `animation.mp4` (the Blender move), `first_frame.png`, `last_frame.png`
   (optional, "Last frame too") and `shot.json` (description, lens, move, length, camera keys,
@@ -112,6 +120,7 @@ scene moves its files to `Trash/`; nothing is deleted.
 | `src/main/index.ts` | Electron main process: window, file dialogs, IPC |
 | `src/main/project.ts` | Project folder logic: create, load, save, renames, Trash, takes |
 | `src/main/blender.ts` | Finds and runs Blender, talks to the bridge script |
+| `src/main/phone.ts`, `resources/phone/` | Phone camera: the HTTPS page, its link and QR code |
 | `src/main/agent/` | Agent tools, model providers, MCP server, suggestions (`hub.ts`) |
 | `resources/blender/storyframe_bridge.py` | Runs inside Blender: sets, cameras, renders |
 | `src/preload/index.ts` | The `window.storyframe` API the interface calls |

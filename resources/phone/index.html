@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+<meta name="theme-color" content="#16171a" />
+<title>Storyframe phone camera</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; background: #16171a; color: #e6e7ea; font: 15px/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif; overscroll-behavior: none; touch-action: none; user-select: none; -webkit-user-select: none; }
+  body { display: flex; flex-direction: column; padding: max(12px, env(safe-area-inset-top)) 14px max(14px, env(safe-area-inset-bottom)); gap: 12px; }
+  body.xr { background: transparent; }
+  header { display: flex; align-items: center; gap: 8px; }
+  header b { font-size: 17px; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: #ff8a7a; }
+  .dot.on { background: #8fd18f; }
+  .muted { color: #a3a9b2; font-size: 13px; }
+  button { font: inherit; border-radius: 10px; border: 1px solid #3a3f47; background: #2a2d33; color: inherit; padding: 12px 14px; }
+  button.primary { background: #f0a04b; color: #1a1205; border-color: #f0a04b; font-weight: 700; }
+  button.rec { background: #c63c3c; border-color: #c63c3c; color: #fff; font-weight: 700; }
+  button:disabled { opacity: 0.45; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; }
+  .row > * { flex: 1; }
+  #status { min-height: 20px; }
+  #big { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; font-size: 140px; font-weight: 800; color: #fff; background: #0008; pointer-events: none; }
+  #recbar { display: none; align-items: center; gap: 8px; font-weight: 700; }
+  #recbar.on { display: flex; }
+  #recbar i { width: 12px; height: 12px; border-radius: 50%; background: #ff4b4b; animation: b 1s steps(2) infinite; }
+  @keyframes b { 50% { opacity: .2; } }
+  .pads { flex: 1; display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; min-height: 200px; }
+  #stick { width: 170px; height: 170px; border-radius: 50%; border: 2px solid #3a3f47; background: #1e2024; position: relative; touch-action: none; }
+  #knob { position: absolute; left: 50%; top: 50%; width: 64px; height: 64px; margin: -32px 0 0 -32px; border-radius: 50%; background: #f0a04b; opacity: .9; }
+  .ud { display: flex; flex-direction: column; gap: 10px; }
+  .ud button { width: 76px; height: 70px; }
+  .label { text-align: center; font-size: 12px; color: #a3a9b2; margin-top: 4px; }
+</style>
+</head>
+<body>
+  <header><span class="dot" id="dot"></span><b>Storyframe camera</b><span class="muted" id="shot"></span></header>
+  <div id="status" class="muted">Connecting…</div>
+  <div class="row">
+    <button class="primary" id="motion">Start motion</button>
+    <button id="recenter" disabled>Recenter</button>
+  </div>
+  <div class="row" id="xrrow" style="display:none">
+    <button id="xr">Track position too (AR)</button>
+  </div>
+  <div class="row">
+    <button class="rec" id="record">● Record move</button>
+    <button id="stop" disabled>■ Stop</button>
+  </div>
+  <div id="recbar"><i></i><span id="rectime">REC</span></div>
+  <div class="pads">
+    <div><div id="stick"><div id="knob"></div></div><div class="label">Move: forward, back, sideways</div></div>
+    <div class="ud"><button id="up">Up</button><button id="down">Down</button><div class="label">Height</div></div>
+  </div>
+  <div id="big"></div>
+<script>
+(() => {
+  const token = location.pathname.split('/').pop()
+  const $ = (id) => document.getElementById(id)
+  let ws = null
+  let motionOn = false
+  let xrSession = null
+  const send = (m) => { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)) }
+  const status = (t) => { $('status').textContent = t }
+
+  function connect() {
+    ws = new WebSocket(`wss://${location.host}/ws?t=${encodeURIComponent(token)}`)
+    ws.onopen = () => { $('dot').classList.add('on'); status(motionOn ? 'Connected. Move the phone to move the camera.' : 'Connected. Tap Start motion.'); send({ type: 'hello' }) }
+    ws.onclose = () => { $('dot').classList.remove('on'); status('Not connected. Is the phone panel still open in Storyframe? Retrying…'); setTimeout(connect, 1500) }
+    ws.onmessage = (e) => {
+      let m
+      try { m = JSON.parse(e.data) } catch { return }
+      if (m.type !== 'state') return
+      $('shot').textContent = m.shot ? `· shot ${m.shot}` : '· no shot picked'
+      const big = $('big')
+      if (m.countdown) { big.style.display = 'flex'; big.textContent = m.countdown } else big.style.display = 'none'
+      const rec = typeof m.recording === 'number'
+      $('recbar').classList.toggle('on', rec)
+      $('rectime').textContent = rec ? `REC ${m.recording.toFixed(1)}s` : ''
+      $('record').disabled = rec || !!m.countdown || m.scene === false
+      $('stop').disabled = !rec && !m.countdown
+      if (navigator.vibrate && m.countdown && m.countdown !== lastCount) navigator.vibrate(40)
+      lastCount = m.countdown
+    }
+  }
+  let lastCount = null
+  connect()
+
+  // Device orientation to a three.js camera quaternion (Y up, looking out of the back of the phone).
+  const qmul = (a, b) => [
+    a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+    a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+    a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+    a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]
+  ]
+  function orientQuat(alpha, beta, gamma, screen) {
+    const d = Math.PI / 180
+    const x = beta * d, y = alpha * d, z = -gamma * d
+    const c1 = Math.cos(x / 2), c2 = Math.cos(y / 2), c3 = Math.cos(z / 2)
+    const s1 = Math.sin(x / 2), s2 = Math.sin(y / 2), s3 = Math.sin(z / 2)
+    let q = [s1 * c2 * c3 + c1 * s2 * s3, c1 * s2 * c3 - s1 * c2 * s3, c1 * c2 * s3 - s1 * s2 * c3, c1 * c2 * c3 + s1 * s2 * s3]
+    q = qmul(q, [-Math.SQRT1_2, 0, 0, Math.SQRT1_2])
+    const o = -screen * d / 2
+    return qmul(q, [0, 0, Math.sin(o), Math.cos(o)])
+  }
+  let lastSend = 0
+  function onOrient(e) {
+    if (xrSession || e.alpha == null) return
+    const now = performance.now()
+    if (now - lastSend < 33) return
+    lastSend = now
+    const angle = (window.screen && window.screen.orientation && window.screen.orientation.angle) || window.orientation || 0
+    send({ type: 'orient', q: orientQuat(e.alpha, e.beta, e.gamma, angle) })
+  }
+  $('motion').onclick = async () => {
+    try {
+      if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+        const r = await DeviceOrientationEvent.requestPermission()
+        if (r !== 'granted') return status('Motion access was refused. In Safari settings, allow Motion & Orientation for this site, then reload.')
+      }
+      window.addEventListener('deviceorientation', onOrient)
+      motionOn = true
+      $('motion').textContent = 'Motion on'
+      $('motion').disabled = true
+      $('recenter').disabled = false
+      send({ type: 'recenter' })
+      status('Point the phone where the camera looks now, then move it. Recenter to start over.')
+      try { await navigator.wakeLock?.request('screen') } catch {}
+    } catch (err) { status('Motion sensors are not available: ' + err.message) }
+  }
+  $('recenter').onclick = () => send({ type: 'recenter' })
+  $('record').onclick = () => send({ type: 'record' })
+  $('stop').onclick = () => send({ type: 'stop' })
+
+  // Move stick
+  const stick = $('stick'), knob = $('knob')
+  let sv = { x: 0, y: 0, z: 0 }
+  let sid = null
+  const pushStick = () => send({ type: 'stick', x: sv.x, y: sv.y, z: sv.z })
+  setInterval(() => { if (sv.x || sv.y || sv.z) pushStick() }, 100)
+  const setKnob = (dx, dy) => { knob.style.transform = `translate(${dx}px, ${dy}px)` }
+  stick.addEventListener('pointerdown', (e) => { sid = e.pointerId; stick.setPointerCapture(sid); moveStick(e) })
+  stick.addEventListener('pointermove', (e) => { if (e.pointerId === sid) moveStick(e) })
+  const endStick = () => { sid = null; sv.x = 0; sv.y = 0; setKnob(0, 0); pushStick() }
+  stick.addEventListener('pointerup', endStick)
+  stick.addEventListener('pointercancel', endStick)
+  function moveStick(e) {
+    const r = stick.getBoundingClientRect()
+    let dx = e.clientX - (r.left + r.width / 2), dy = e.clientY - (r.top + r.height / 2)
+    const max = r.width / 2 - 20, len = Math.hypot(dx, dy)
+    if (len > max) { dx *= max / len; dy *= max / len }
+    setKnob(dx, dy)
+    sv.x = +(dx / max).toFixed(2); sv.y = +(-dy / max).toFixed(2)
+    pushStick()
+  }
+  for (const [id, v] of [['up', 1], ['down', -1]]) {
+    const b = $(id)
+    b.addEventListener('pointerdown', () => { sv.z = v; pushStick() })
+    const off = () => { sv.z = 0; pushStick() }
+    b.addEventListener('pointerup', off); b.addEventListener('pointercancel', off); b.addEventListener('pointerleave', off)
+  }
+
+  // Android with ARCore: WebXR tracks where the phone is, not only which way it points.
+  if (navigator.xr && navigator.xr.isSessionSupported) {
+    navigator.xr.isSessionSupported('immersive-ar').then((ok) => { if (ok) $('xrrow').style.display = 'flex' }).catch(() => {})
+  }
+  $('xr').onclick = async () => {
+    if (xrSession) return xrSession.end()
+    try {
+      const session = await navigator.xr.requestSession('immersive-ar', { requiredFeatures: ['local'], optionalFeatures: ['dom-overlay'], domOverlay: { root: document.body } })
+      xrSession = session
+      document.body.classList.add('xr')
+      $('xr').textContent = 'Stop position tracking'
+      const canvas = document.createElement('canvas')
+      const gl = canvas.getContext('webgl', { xrCompatible: true, alpha: true })
+      session.updateRenderState({ baseLayer: new XRWebGLLayer(session, gl) })
+      const ref = await session.requestReferenceSpace('local')
+      send({ type: 'recenter' })
+      status('Tracking position. Walk the phone like a camera.')
+      let last = 0
+      const frame = (t, f) => {
+        session.requestAnimationFrame(frame)
+        const layer = session.renderState.baseLayer
+        gl.bindFramebuffer(gl.FRAMEBUFFER, layer.framebuffer)
+        gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT)
+        if (t - last < 33) return
+        last = t
+        const pose = f.getViewerPose(ref)
+        if (!pose) return
+        const p = pose.transform.position, o = pose.transform.orientation
+        send({ type: 'xr', pos: [p.x, p.y, p.z], q: [o.x, o.y, o.z, o.w] })
+      }
+      session.requestAnimationFrame(frame)
+      session.addEventListener('end', () => { xrSession = null; document.body.classList.remove('xr'); $('xr').textContent = 'Track position too (AR)'; send({ type: 'recenter' }); status('Position tracking stopped.') })
+    } catch (err) { status('AR tracking could not start: ' + err.message) }
+  }
+})()
+</script>
+</body>
+</html>
