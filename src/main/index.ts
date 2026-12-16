@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, net, protocol, safeStorage, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, nativeImage, net, protocol, safeStorage, shell } from 'electron'
 import { pathToFileURL } from 'node:url'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
@@ -132,7 +132,7 @@ const cacheDir = (): string => path.join(app.getPath('temp'), 'storyframe-cache'
 const cacheFile = (ext: string): string => path.join(cacheDir(), `${Date.now()}-${Math.random().toString(36).slice(2)}.${ext}`)
 
 /** Renders one frame in Blender from a camera key; EEVEE crashes fall back to Cycles. */
-async function renderFrameFor(root: string, sceneId: string, rawKey: CamKey): Promise<{ png: Buffer; engine: string }> {
+async function renderFrameFor(root: string, sceneId: string, rawKey: CamKey, size?: { width: number; height: number }): Promise<{ png: Buffer; engine: string }> {
   const key = parseKey(rawKey)
   if (!key) throw new Error('That camera position is not valid')
   const b = await getBridge()
@@ -140,7 +140,7 @@ async function renderFrameFor(root: string, sceneId: string, rawKey: CamKey): Pr
   const blend = await serial(root, async () => setPath(root, sceneId))
   const out = cacheFile('png')
   const render = (engine?: string): Promise<{ engine: string }> =>
-    b.request('render_frame', { blend, starter: STARTER_SET, key: roundKey(key), out, width: 1280, height: 720, engine }, 600_000)
+    b.request('render_frame', { blend, starter: STARTER_SET, key: roundKey(key), out, width: size?.width ?? 1280, height: size?.height ?? 720, engine }, 600_000)
   try {
     let result: { engine: string }
     try {
@@ -234,7 +234,16 @@ const hub = new AgentHub({
   },
   syncCameras: async (root, sceneId) => void (await syncCamerasFor(root, sceneId)),
   version: app.getVersion(),
-  claudeWorkDir: path.join(app.getPath('userData'), 'claude-run')
+  claudeWorkDir: path.join(app.getPath('userData'), 'claude-run'),
+  shrinkImage: (data, max) => {
+    const img = nativeImage.createFromBuffer(data)
+    if (img.isEmpty()) return null
+    const { width, height } = img.getSize()
+    const scale = Math.min(1, max / Math.max(width, height))
+    const out = scale < 1 ? img.resize({ width: Math.round(width * scale), height: Math.round(height * scale), quality: 'good' }) : img
+    const size = out.getSize()
+    return { data: out.toJPEG(85), mime: 'image/jpeg', width: size.width, height: size.height, origWidth: width, origHeight: height }
+  }
 })
 
 // The phone camera page and its link (see phone.ts).

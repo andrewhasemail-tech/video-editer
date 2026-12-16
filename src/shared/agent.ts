@@ -36,7 +36,7 @@ export interface AgentSettings {
 /** One primitive in a blockout set, in Blender coordinates (metres, Z up). */
 export interface SetObject {
   name: string
-  shape: 'box' | 'cylinder' | 'sphere' | 'plane'
+  shape: 'box' | 'cylinder' | 'sphere' | 'plane' | 'wedge' | 'cone'
   pos: Vec3
   size: Vec3
   /** Rotation around the vertical axis in degrees. */
@@ -46,6 +46,8 @@ export interface SetObject {
 
 export interface SetSpec {
   objects: SetObject[]
+  /** Objects left out because they would enclose the camera (a sky dome, a huge box); tell the agent. */
+  dropped?: string[]
   sky?: [number, number, number]
   /** Sun elevation and direction in degrees. */
   sun?: { elevation: number; azimuth: number; strength?: number }
@@ -112,13 +114,26 @@ export function parseSetSpec(raw: unknown): SetSpec {
     .filter((x): x is Record<string, unknown> => !!x && typeof x === 'object')
     .map((x, i) => ({
       name: (typeof x.name === 'string' && x.name.trim() ? x.name.trim() : `Object ${i + 1}`).slice(0, 60),
-      shape: (['box', 'cylinder', 'sphere', 'plane'] as const).includes(x.shape as 'box') ? (x.shape as SetObject['shape']) : 'box',
+      shape: (['box', 'cylinder', 'sphere', 'plane', 'wedge', 'cone'] as const).includes(x.shape as 'box') ? (x.shape as SetObject['shape']) : 'box',
       pos: vec(x.pos, -500, 500, [0, 0, 0]),
       size: vec(x.size, 0.01, 500, [1, 1, 1]),
       rotation: clamp(x.rotation, -360, 360, 0),
       color: rgb(x.color)
     }))
   const spec: SetSpec = { objects }
+  const cam = parseCamKeyLoose(o.camera)
+  // Things that would swallow the view: sky domes, and anything the photo's camera would sit inside.
+  const dropped: string[] = []
+  spec.objects = objects.filter((x) => {
+    const inside = (p: Vec3): boolean => p.every((v, i) => Math.abs(v - x.pos[i]) < x.size[i] / 2)
+    const dome = x.shape === 'sphere' && Math.max(...x.size) > 40
+    if (dome || (cam && x.shape !== 'plane' && inside(cam.pos)) || inside([0, 0, 1.6]) && Math.min(...x.size) > 20) {
+      dropped.push(x.name)
+      return false
+    }
+    return true
+  })
+  if (dropped.length) spec.dropped = dropped
   if (o.sky) spec.sky = rgb(o.sky)
   if (o.sun && typeof o.sun === 'object') {
     const s = o.sun as Record<string, unknown>

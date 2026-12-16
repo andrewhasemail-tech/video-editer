@@ -40,6 +40,10 @@ claude mcp add --transport http storyframe http://127.0.0.1:47321/mcp --header "
    tool result says which happened. Never claim a change was made when it is still waiting for
    the user.
 4. Check framing with `render_preview` before or after placing a camera.
+5. **Sets from a photo:** `view_reference`, work out the camera the photo was taken from (height
+   about 1.6 m, horizon gives the tilt, 24–35 mm for phone photos), then `build_environment` with
+   that `camera` and the `reference`. Compare the render with the photo and build again; two or
+   three rounds is usually enough. Use `sky` for the sky: never a dome or giant sphere.
 
 ## Tools
 
@@ -49,9 +53,9 @@ claude mcp add --transport http storyframe http://127.0.0.1:47321/mcp --header "
 | `read_scene` | Returns the scene's title, synopsis, full Markdown text, and its shot list with labels, settings and cameras. A camera recorded by hand shows as `recorded_by_hand: N samples` |
 | `propose_shots` | Suggests a shot list. For each shot: `description`, `type`, `lens`, `move`, `length` (seconds), and optionally `quote` (the exact words in the scene it covers) |
 | `set_shot_camera` | Places a shot's camera: `start` and, for a move, `end` |
-| `build_environment` | Builds a blockout set in Blender from boxes (`pos` is the centre, `size` the full width, depth and height, plus `rotation` in degrees and `color` in linear RGB), a sky colour and a sun. It replaces the set and keeps the shot cameras. Use it to turn a reference picture into a rough layout |
+| `build_environment` | Builds a blockout set in Blender from shapes (`box`, `plane`, `cylinder`, `sphere`, `cone`, `wedge`; `pos` is the centre, `size` the full width, depth and height, plus `rotation` in degrees and `color` in linear RGB), a sky colour and a sun. It replaces the set and keeps the shot cameras. Give `camera` (where the photo was taken from) and `reference` (the photo's file name): when the set builds at once, you get a render from that camera beside the photo to compare. Sky domes and anything enclosing the camera are left out |
 | `list_references` / `view_reference` | Lists the scene's reference pictures, or shows one to you |
-| `render_preview` | Renders one frame in Blender from a shot's camera or from a camera key you give |
+| `render_preview` | Renders one frame in Blender from a shot's camera or from a camera key you give. With `reference`, it renders at that picture's shape and returns both pictures |
 | `export_shot` | Renders a shot into `Scenes/<scene>/Shots/<label>/` (see below). `quality`: `quick` (default, grey shading, fast) or `final` (lit, slow without a graphics card) |
 | `list_shot_exports` | Lists the exported shot folders with their full paths and shot.json details |
 | `suggest_edit` | Suggests replacing one exact passage of the scene text with new words. The passage must appear exactly once |

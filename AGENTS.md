@@ -36,7 +36,7 @@ npm test             # vitest
 powershell -ExecutionPolicy Bypass -File scripts\desktop-shortcut.ps1   # Windows desktop shortcut
 ```
 
-Expected test results are 46 passed and 2 skipped on Linux, and 45 passed and 3 skipped on
+Expected test results are 48 passed and 2 skipped on Linux, and 47 passed and 3 skipped on
 Windows, where the fake-claude script test is skipped.
 
 The Blender tests run only when `STORYFRAME_TEST_BPY_PYTHON` points at a Python that has the
@@ -55,7 +55,7 @@ work on a headless Linux box. Under `xvfb-run`, add `--use-angle=swiftshader
 | `src/main/blender.ts` | Finds Blender, starts the bridge, sends requests over TCP |
 | `resources/blender/storyframe_bridge.py` | Runs inside Blender: `ping`, `open_set`, `export_glb`, `sync_cameras`, `render_frame`, `render_take`, `build_set` |
 | `src/main/agent/tools.ts` | The agent's tools (`TOOL_DEFS`) and what they do. One list serves the built-in agent and MCP |
-| `src/main/agent/hub.ts` | Agent chat, providers, suggestions (proposals), settings, keys |
+| `src/main/agent/hub.ts` | Agent chat, providers, suggestions (proposals), settings, keys. Every tool call is logged to `userData/agent-log.jsonl` |
 | `src/main/agent/mcp.ts` | MCP server on `127.0.0.1:47321/mcp`, bearer token, plus a one-off token per built-in run |
 | `src/main/agent/claudecode.ts` | Runs the user's own `claude` CLI (their claude.ai sign-in, no API key) |
 | `src/main/agent/llm.ts` | Anthropic, OpenAI, Google and local (OpenAI-compatible) API providers |

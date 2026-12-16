@@ -24,12 +24,14 @@ export interface ToolServices {
   active(): { root: string; sceneId: string | null } | null
   meta(root: string): ProjectMeta
   serial<T>(root: string, job: () => Promise<T>): Promise<T>
-  renderFrame(root: string, sceneId: string, key: CamKey): Promise<{ png: Buffer; engine: string }>
+  renderFrame(root: string, sceneId: string, key: CamKey, size?: { width: number; height: number }): Promise<{ png: Buffer; engine: string }>
   blenderAvailable(): Promise<boolean>
   /** Files a proposal; returns its id and whether it was applied at once. */
   propose(root: string, sceneId: string, body: ProposalBody, source: string): Promise<{ id: string; auto: boolean }>
   /** Renders a shot's export folder; see the export_shot tool. */
   exportShot(root: string, sceneId: string, shotId: string, opts: { lastStill: boolean; quality?: 'quick' | 'final' }): Promise<{ folder: string; files: string[]; locked?: string[] }>
+  /** Scales a picture down for a model (long side at most `max` px) and re-encodes it as JPEG. */
+  shrinkImage?(data: Buffer, max: number): { data: Buffer; mime: string; width: number; height: number; origWidth: number; origHeight: number } | null
 }
 
 const vec3 = { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 }
@@ -97,7 +99,7 @@ export const TOOL_DEFS = [
   {
     name: 'build_environment',
     description:
-      'Builds a blockout set for a scene in Blender from simple shapes, replacing the current set (shot cameras are kept). Use it to turn a reference picture into a rough 3D layout: ground, walls, big furniture and props, people as 0.45 × 0.3 × 1.7 m boxes, sky colour and sun. Coordinates are metres, Z up, the ground at z = 0; pos is the centre of each object and size its full width (x), depth (y) and height (z).',
+      'Builds a blockout set for a scene in Blender from simple shapes, replacing the current set (shot cameras are kept). Use it to turn a reference picture into a rough 3D layout: ground, walls, big furniture and props, people as 0.45 × 0.3 × 1.7 m boxes, sky colour and sun. Coordinates are metres, Z up, the ground at z = 0; pos is the centre of each object and size its full width (x), depth (y) and height (z).\n\nFrom a photo: first decide where the photo was taken from (camera height, usually 1.5–1.7 m; the horizon line tells you the tilt; lens 24–35 mm for most phone photos) and put that camera at about [0, -10, 1.6] looking along +y. Then place the ground, the big masses (buildings, walls, hills, trees as cones or cylinders) at the distances they appear, and the props. Give that camera as `camera` and the photo as `reference`: when the set is built straight away you get a render from that camera next to the photo, so you can compare and call this again to fix it.\n\nNever wrap the scene in a sky dome, a huge sphere or a room-sized box around the camera: they hide everything. Use `sky` for the sky colour; distant scenery can be large flat boxes or planes standing far away. Objects that would enclose the camera are left out.',
     input_schema: {
       type: 'object',
       properties: {
@@ -109,7 +111,7 @@ export const TOOL_DEFS = [
             type: 'object',
             properties: {
               name: { type: 'string' },
-              shape: { type: 'string', enum: ['box', 'cylinder', 'sphere', 'plane'] },
+              shape: { type: 'string', enum: ['box', 'cylinder', 'sphere', 'plane', 'wedge', 'cone'], description: 'wedge: a ramp rising towards +y (stairs, roofs, slopes). cone: trees, hills, spires.' },
               pos: vec3,
               size: vec3,
               rotation: { type: 'number', description: 'Turn around the vertical axis, degrees.' },
@@ -119,6 +121,8 @@ export const TOOL_DEFS = [
           }
         },
         sky: { ...vec3, description: 'Sky colour, linear RGB 0 to 1.' },
+        camera: { ...camKey, description: 'Where the reference photo was taken from, as a camera key. Used to render the result for comparison.' },
+        reference: { type: 'string', description: 'File name of the reference picture this set copies (from list_references).' },
         sun: {
           type: 'object',
           properties: { elevation: { type: 'number' }, azimuth: { type: 'number' }, strength: { type: 'number' } }
@@ -140,7 +144,15 @@ export const TOOL_DEFS = [
   {
     name: 'render_preview',
     description: 'Renders one frame of the scene\'s set in Blender, from a shot\'s camera start or from a camera key you give, and returns the picture.',
-    input_schema: { type: 'object', properties: { scene_id: sceneId, shot: { type: 'string', description: 'Shot label or id.' }, camera: camKey } }
+    input_schema: {
+      type: 'object',
+      properties: {
+        scene_id: sceneId,
+        shot: { type: 'string', description: 'Shot label or id.' },
+        camera: camKey,
+        reference: { type: 'string', description: "A reference picture's file name: renders at that picture's shape and returns the render and the picture together, to compare a set with its photo." }
+      }
+    }
   },
   {
     name: 'export_shot',
@@ -221,6 +233,34 @@ export function summarize(name: string, input: Record<string, unknown>): string 
   }
 }
 
+/** Renders the set from a camera, at the reference picture's shape when one is given, and returns both pictures. */
+async function compare(s: ToolServices, sc: ReturnType<typeof resolveScene>, key: CamKey, reference?: string): Promise<ToolResult> {
+  let refImage: { mime: string; data: string } | null = null
+  let size: { width: number; height: number } | undefined
+  let note = ''
+  if (reference) {
+    const file = path.basename(reference)
+    if (!(await listReferenceFiles(sc.root, sc.file)).includes(file)) note = `\n(No reference picture named ${file}; rendering without it.)`
+    else {
+      const data = await fs.readFile(path.join(referencesDir(sc.root, sc.file), file))
+      const small = s.shrinkImage?.(data, 1024)
+      if (small) {
+        refImage = { mime: small.mime, data: small.data.toString('base64') }
+        const scale = 1024 / Math.max(small.origWidth, small.origHeight)
+        size = { width: Math.round((small.origWidth * scale) / 2) * 2, height: Math.round((small.origHeight * scale) / 2) * 2 }
+      } else if (data.length <= 5 * 1024 * 1024) refImage = { mime: IMAGE_EXT[path.extname(file).toLowerCase()], data: data.toString('base64') }
+    }
+  }
+  const r = await s.renderFrame(sc.root, sc.id, key, size)
+  const images = [{ mime: 'image/png', data: r.png.toString('base64') }, ...(refImage ? [refImage] : [])]
+  return {
+    text: refImage
+      ? `First picture: the set rendered from camera ${JSON.stringify(key)} with ${r.engine}. Second: the reference photo. Compare horizon height, where the big shapes sit, their sizes and colours, and adjust.${note}`
+      : `Rendered with ${r.engine}:${note}`,
+    images
+  }
+}
+
 export async function runTool(s: ToolServices, name: string, input: Record<string, unknown>, source: string): Promise<ToolResult> {
   try {
     return await run(s, name, input ?? {}, source)
@@ -279,9 +319,17 @@ async function run(s: ToolServices, name: string, input: Record<string, unknown>
       const sc = resolveScene(s, input)
       if (!(await s.blenderAvailable())) throw new Error('Blender is not installed or Storyframe cannot find it, so the set cannot be built')
       const set = parseSetSpec(input)
-      if (!set.objects.length) throw new Error('No objects given')
+      const warn = set.dropped?.length
+        ? `\nLeft out ${set.dropped.join(', ')}: they would enclose the camera (a sky dome or a box around the view). Use sky for the sky colour, and far scenery as flat boxes or planes.`
+        : ''
+      delete set.dropped
+      if (!set.objects.length) throw new Error('No objects to build.' + warn)
       const p = await s.propose(sc.root, sc.id, { kind: 'environment', summary: String(input.summary ?? '').slice(0, 200), set }, source)
-      return { text: p.auto ? `Built the set (${set.objects.length} objects). Use render_preview to check it.` : `Set with ${set.objects.length} objects proposed as ${p.id}; the user will accept or reject it.` }
+      if (!p.auto) return { text: `Set with ${set.objects.length} objects proposed as ${p.id}; the user will accept or reject it. Once accepted, check it with render_preview.${warn}` }
+      const cam = parseCamKeyLoose(input.camera)
+      if (!cam) return { text: `Built the set (${set.objects.length} objects). Use render_preview with a camera and the reference to compare it with the photo.${warn}` }
+      const cmp = await compare(s, sc, cam, typeof input.reference === 'string' ? input.reference : undefined)
+      return { text: `Built the set (${set.objects.length} objects).${warn}\n${cmp.text}`, images: cmp.images }
     }
     case 'list_references': {
       const sc = resolveScene(s, input)
@@ -293,6 +341,14 @@ async function run(s: ToolServices, name: string, input: Record<string, unknown>
       const file = path.basename(String(input.file ?? ''))
       if (!(await listReferenceFiles(sc.root, sc.file)).includes(file)) throw new Error(`No reference picture named ${file}`)
       const data = await fs.readFile(path.join(referencesDir(sc.root, sc.file), file))
+      // Phone photos are often 5–15 MB and 4000+ px: models take at most 5 MB and see about 1568 px anyway.
+      const small = s.shrinkImage?.(data, 1568)
+      if (small) {
+        return {
+          text: `Reference picture ${file} (${small.origWidth}×${small.origHeight}, shown at ${small.width}×${small.height}):`,
+          images: [{ mime: small.mime, data: small.data.toString('base64') }]
+        }
+      }
       if (data.length > 5 * 1024 * 1024) throw new Error('That picture is over 5 MB, too big to send to an agent')
       return { text: `Reference picture ${file}:`, images: [{ mime: IMAGE_EXT[path.extname(file).toLowerCase()], data: data.toString('base64') }] }
     }
@@ -343,6 +399,7 @@ async function run(s: ToolServices, name: string, input: Record<string, unknown>
         key = shot.camera.start
       }
       if (!key) throw new Error('Give a shot or a camera')
+      if (typeof input.reference === 'string' && input.reference) return compare(s, sc, key, input.reference)
       const r = await s.renderFrame(sc.root, sc.id, key)
       return { text: `Rendered with ${r.engine}:`, images: [{ mime: 'image/png', data: r.png.toString('base64') }] }
     }

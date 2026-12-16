@@ -1,3 +1,5 @@
+import { promises as fs } from 'node:fs'
+import path from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { PROVIDERS, applyTextEdit, type AgentSettings, type AgentState, type ChatMessage, type Proposal, type ProposalBody, type ProviderId } from '../../shared/agent'
 import { findNode } from '../../shared/binder'
@@ -183,7 +185,21 @@ export class AgentHub {
     const r = await runTool(this.services(), name, input, source)
     this.state.activity = [{ at: new Date().toISOString(), source, tool: name, summary: r.isError ? r.text : summarize(name, input), ok: !r.isError }, ...this.state.activity].slice(0, MAX_LOG)
     this.push()
+    void this.logTool(name, input, source, r)
     return r
+  }
+
+  /** Keeps every tool call on disk (agent-log.jsonl next to the app's settings), so a bad run can be looked at later. */
+  private async logTool(name: string, input: Record<string, unknown>, source: string, r: ToolResult): Promise<void> {
+    try {
+      const file = path.join(path.dirname(this.deps.claudeWorkDir), 'agent-log.jsonl')
+      const st = await fs.stat(file).catch(() => null)
+      if (st && st.size > 5 * 1024 * 1024) await fs.rename(file, file.replace(/\.jsonl$/, '.old.jsonl'))
+      const entry = { at: new Date().toISOString(), source, tool: name, input: JSON.stringify(input).slice(0, 8000), ok: !r.isError, result: r.text.slice(0, 2000), images: r.images?.length ?? 0 }
+      await fs.appendFile(file, JSON.stringify(entry) + '\n')
+    } catch {
+      // Logging must never break a tool call.
+    }
   }
 
   /** Sends a message to the built-in agent; progress arrives through agentState broadcasts. */

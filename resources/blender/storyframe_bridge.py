@@ -90,6 +90,14 @@ def add_box(scene, box):
         bmesh.ops.create_uvsphere(bm, u_segments=24, v_segments=12, radius=0.5)
     elif shape == "plane":
         bmesh.ops.create_grid(bm, x_segments=1, y_segments=1, size=0.5)
+    elif shape == "cone":
+        bmesh.ops.create_cone(bm, cap_ends=True, cap_tris=False, segments=24, radius1=0.5, radius2=0.0, depth=1.0)
+    elif shape == "wedge":
+        # A ramp: full height at +y, down to the ground at -y (stairs, roofs, slopes, embankments).
+        verts = [bm.verts.new(c) for c in ((-0.5, -0.5, -0.5), (0.5, -0.5, -0.5), (0.5, 0.5, -0.5), (-0.5, 0.5, -0.5), (-0.5, 0.5, 0.5), (0.5, 0.5, 0.5))]
+        for face in ((0, 3, 2, 1), (0, 1, 5, 4), (3, 4, 5, 2), (0, 4, 3), (1, 2, 5)):
+            bm.faces.new([verts[i] for i in face])
+        bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     else:
         bmesh.ops.create_cube(bm, size=1.0)
     sx, sy, sz = box["size"]

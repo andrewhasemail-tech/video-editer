@@ -24,6 +24,21 @@ describe('agent input cleaning', () => {
     expect(parseSetSpec({ objects: Array.from({ length: 500 }, () => ({})) }).objects).toHaveLength(200)
   })
 
+  it('leaves out sky domes and anything that would enclose the photo camera', () => {
+    const spec = parseSetSpec({
+      camera: { pos: [0, -10, 1.6], target: [0, 0, 1.6], lens: 28 },
+      objects: [
+        { name: 'Sky dome', shape: 'sphere', pos: [0, 0, 0], size: [400, 400, 400] },
+        { name: 'Room', shape: 'box', pos: [0, -8, 2], size: [10, 10, 5] },
+        { name: 'Ground', shape: 'plane', pos: [0, 0, 0], size: [200, 200, 1] },
+        { name: 'Tree', shape: 'cone', pos: [3, 5, 2], size: [2, 2, 4] },
+        { name: 'Steps', shape: 'wedge', pos: [0, 2, 0.5], size: [2, 3, 1] }
+      ]
+    })
+    expect(spec.objects.map((o) => `${o.name}:${o.shape}`)).toEqual(['Ground:plane', 'Tree:cone', 'Steps:wedge'])
+    expect(spec.dropped).toEqual(['Sky dome', 'Room'])
+  })
+
   it('rejects a camera that looks at itself', () => {
     expect(parseCamKeyLoose({ pos: [1, 1, 1], target: [1, 1, 1] })).toBeNull()
     expect(parseCamKeyLoose({ pos: [0, -5, 1.6], target: [0, 0, 1.6], lens: 2 })).toEqual({ pos: [0, -5, 1.6], target: [0, 0, 1.6], lens: 8 })
@@ -80,7 +95,8 @@ describe('agent hub over MCP', () => {
   let stored: StoredAgentSettings
   const port = 40000 + Math.floor(Math.random() * 20000)
   const events: string[] = []
-  const built: unknown[] = []
+  const built: { objects: { name: string }[] }[] = []
+  const renders: unknown[] = []
 
   beforeEach(async () => {
     dir = await fs.mkdtemp(path.join(os.tmpdir(), 'storyframe-agent-'))
@@ -92,10 +108,15 @@ describe('agent hub over MCP', () => {
     stored = { mcpPort: port }
     events.length = 0
     built.length = 0
+    renders.length = 0
     hub = new AgentHub({
       meta: () => meta,
       serial: (_r, job) => job(),
-      renderFrame: async () => ({ png: Buffer.from(''), engine: 'none' }),
+      renderFrame: async (_r, _s, _k, size) => {
+        renders.push(size)
+        return { png: Buffer.from('png'), engine: 'none' }
+      },
+      shrinkImage: (data) => ({ data, mime: 'image/jpeg', width: 400, height: 800, origWidth: 816, origHeight: 1456 }),
       exportShot: async () => ({ folder: '/x', files: [] }),
       blenderAvailable: async () => true,
       broadcast: (ch) => void events.push(ch),
@@ -103,7 +124,7 @@ describe('agent hub over MCP', () => {
       decrypt: (b) => b.slice(4),
       readSettings: async () => stored,
       writeSettings: async (s) => void (stored = s),
-      buildSet: async (_r, _s, set) => void built.push(set),
+      buildSet: async (_r, _s, set) => void built.push(set as { objects: { name: string }[] }),
       syncCameras: async () => undefined,
       version: 'test',
       claudeWorkDir: path.join(os.tmpdir(), 'sf-claude-run')
@@ -160,6 +181,34 @@ describe('agent hub over MCP', () => {
     expect(await readScene(root, meta, scene.id)).toContain('Mara waits, watching the rain.')
     expect(built).toHaveLength(0)
     expect(events).toEqual(expect.arrayContaining(['shotsChanged', 'sceneTextChanged']))
+    await client.close()
+  })
+
+  it('shows the built set next to its photo, at the photo\'s shape, and reports what it left out', async () => {
+    await hub.updateSettings({ autoApplyBlender: true })
+    const refs = path.join(root, 'Scenes', listScenes(meta.binder)[0].file!, 'references')
+    await fs.mkdir(refs, { recursive: true })
+    await fs.writeFile(path.join(refs, 'street.jpg'), Buffer.from('jpeg'))
+    const client = await connect(stored.mcpToken!)
+    const r = (await client.callTool({
+      name: 'build_environment',
+      arguments: {
+        summary: 'A street',
+        reference: 'street.jpg',
+        camera: { pos: [0, -10, 1.6], target: [0, 0, 1.6], lens: 28 },
+        objects: [
+          { name: 'Dome', shape: 'sphere', pos: [0, 0, 0], size: [300, 300, 300], color: [0.5, 0.6, 0.9] },
+          { name: 'Shop', shape: 'box', pos: [4, 6, 3], size: [6, 4, 6], color: [0.6, 0.5, 0.4] }
+        ]
+      }
+    })) as { content: { type: string; text?: string }[] }
+    expect(built[0].objects.map((o) => o.name)).toEqual(['Shop'])
+    expect(r.content.filter((c) => c.type === 'image')).toHaveLength(2)
+    const text = r.content.find((c) => c.type === 'text')!.text!
+    expect(text).toContain('Left out Dome')
+    expect(text).toContain('Second: the reference photo')
+    // Portrait photo: rendered tall, not 16:9.
+    expect(renders.at(-1)).toEqual({ width: 574, height: 1024 })
     await client.close()
   })
 
