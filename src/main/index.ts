@@ -363,6 +363,15 @@ function serveRenderer(): void {
 // Groups the taskbar button under Storyframe's own icon on Windows.
 if (process.platform === 'win32') app.setAppUserModelId('com.storyframe.app')
 
+// One copy at a time: a second launch focuses the open window, so two copies never edit the same project.
+if (!app.requestSingleInstanceLock()) app.quit()
+app.on('second-instance', () => {
+  const win = BrowserWindow.getAllWindows()[0]
+  if (!win) return
+  if (win.isMinimized()) win.restore()
+  win.focus()
+})
+
 app.whenReady().then(() => {
   serveRenderer()
   registerIpc()
