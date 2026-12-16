@@ -83,7 +83,7 @@ and Rack focus.
 
 `Scenes/<NN Title>/Shots/<label>/` holds:
 
-- `animation.mp4`: the camera move through the blockout set, H.264, 24 fps, 1280×720, fast start
+- `animation.mp4`: the camera move through the blockout set, H.264 with a silent AAC track, 24 fps, 1280×720, fast start
 - `first_frame.png`: the opening frame
 - `last_frame.png`: only if asked for (`last_frame: true`) or the shot has an end key
 - `shot.json`: everything about the shot:

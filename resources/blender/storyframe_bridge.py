@@ -368,10 +368,17 @@ def set_video_output(scene, crf):
     ff.codec = "H264"
     ff.constant_rate_factor = crf
     ff.ffmpeg_preset = "GOOD"
+    # A silent AAC track: some video generators only read a clip's length when it has sound.
     try:
-        ff.audio_codec = "NONE"
+        ff.audio_codec = "AAC"
+        ff.audio_channels = "STEREO"
+        ff.audio_mixrate = 48000
+        ff.audio_bitrate = 128
     except Exception:
-        pass
+        try:
+            ff.audio_codec = "NONE"
+        except Exception:
+            pass
 
 
 QUALITY = {
