@@ -10,6 +10,7 @@ import { BinderPanel } from './panels/Binder'
 import { EditorPanel } from './panels/Editor'
 import { ShotsPanel } from './panels/Shots'
 import { ReferencesPanel } from './panels/References'
+import { PhotosPanel } from './panels/Photos'
 import { ViewportPanel } from './panels/Viewport'
 import { AgentPanel } from './panels/Agent'
 import { PanelBoundary } from './PanelBoundary'
@@ -27,6 +28,7 @@ const components: Record<PanelId, (p: IDockviewPanelProps) => ReactNode> = {
   editor: guard('editor', EditorPanel),
   shots: guard('shots', ShotsPanel),
   references: guard('references', ReferencesPanel),
+  photos: guard('photos', PhotosPanel),
   viewport: guard('viewport', ViewportPanel),
   agent: guard('agent', AgentPanel)
 }

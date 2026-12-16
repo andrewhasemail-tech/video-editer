@@ -33,21 +33,22 @@ claude mcp add --transport http storyframe http://127.0.0.1:47321/mcp --header "
    to use the scene open in the app.
 2. Refer to shots by label: scene number plus a letter (4A, 4B…). Labels follow list order, so
    they change when shots are reordered. Read the scene again before acting on an old label.
-3. **The user decides.** `propose_shots`, `set_shot_camera`, `build_environment` and
-   `suggest_edit` create suggestions that the user accepts or rejects in the Agent panel. There
-   are two exceptions: camera suggestions apply at once when the camera switch above the 3D view
-   is on **Auto**, and sets build at once when "Build sets in Blender without asking" is on. The
-   tool result says which happened. Never claim a change was made when it is still waiting for
-   the user.
-4. Check framing with `render_preview` before or after placing a camera.
-5. **Sets from a photo:** `view_reference`, work out the camera the photo was taken from (height
+3. **Changes apply at once.** `propose_shots`, `set_shot_camera`, `build_environment` and
+   `suggest_edit` change the project straight away (there is no approval step) and show as cards
+   in the Agent panel's chat. If a change fails, the tool returns an error that says why.
+   `run_blender_python` additionally needs the user's "Let the agent write Blender scripts" setting.
+4. **Keep things consistent.** `list_photos` shows the location bible and the character folders,
+   with the user's notes; look at them with `view_photo` before building a set for a named
+   location or framing a named character.
+5. Check framing with `render_preview` before or after placing a camera.
+6. **Sets from a photo:** `view_reference`, work out the camera the photo was taken from (height
    about 1.6 m, horizon gives the tilt, 24–35 mm for phone photos), then `build_environment` with
    that `camera` and the `reference`. Compare the render with the photo and build again; two or
    three rounds is usually enough. Use `sky` for the sky: never a dome or giant sphere. Keep the
    camera level unless the photo's horizon is far from the middle, and build trees with `tree`.
-6. **Real props:** `search_models` finds free Poly Haven models; place them with shape `model`.
+7. **Real props:** `search_models` finds free Poly Haven models; place them with shape `model`.
    Keep plain shapes for the ground, walls and buildings.
-7. **Detailed sets:** when `run_blender_python` is allowed, block out the big masses first, render
+8. **Detailed sets:** when `run_blender_python` is allowed, block out the big masses first, render
    against the photo, then refine in several calls until it matches.
 
 ## Tools
@@ -62,6 +63,7 @@ claude mcp add --transport http storyframe http://127.0.0.1:47321/mcp --header "
 | `search_models` | Searches Poly Haven's free CC0 models (furniture, props, plants, rocks, vehicles) and returns ids, names and real sizes in metres; `pictures: true` adds previews of the first six |
 | `build_environment` | Builds a blockout set in Blender from shapes (`box`, `plane`, `cylinder`, `sphere`, `cone`, `wedge`, `tree` (trunk and lumpy crown, for any tree or bush), `stairs` (steps rising towards +y), `railing` (posts and rail along x, or a handrail climbing towards +y when deeper than 0.3 m), or `model` with a Poly Haven id in `model`, scaled to fit `size` and standing on the box's floor, with `recolor: true` to paint it in `color`; `pos` is the centre, `size` the full width, depth and height, plus `rotation` in degrees and `color` in linear RGB), a sky colour and a sun. It replaces the set and keeps the shot cameras. Give `camera` (where the photo was taken from) and `reference` (the photo's file name): when the set builds at once, you get a render from that camera beside the photo to compare. Sky domes and anything enclosing the camera are left out. The result warns when the camera tilts 8° or more, and names shots whose cameras sit far outside the new set |
 | `list_references` / `view_reference` | Lists the scene's reference pictures, or shows one to you |
+| `list_photos` / `view_photo` | Lists the project's location bible and character folders (names, notes, picture files), or shows one picture (`kind`, `folder`, `file`) |
 | `render_preview` | Renders one frame in Blender from a shot's camera or from a camera key you give. With `reference`, it renders at that picture's shape and returns both pictures |
 | `export_shot` | Renders a shot into `Scenes/<scene>/Shots/<label>/` (see below). `quality`: `quick` (default, grey shading, fast) or `final` (lit, slow without a graphics card) |
 | `list_shot_exports` | Lists the exported shot folders with their full paths and shot.json details |

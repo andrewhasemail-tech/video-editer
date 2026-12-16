@@ -21,6 +21,8 @@ export interface HubDeps extends Omit<ToolServices, 'propose' | 'active' | 'scri
   buildSet(root: string, sceneId: string, set: unknown): Promise<void>
   syncCameras(root: string, sceneId: string): Promise<void>
   version: string
+  /** The window applies agents' changes to the open scene itself (see store.tsx); without it they are applied here at once. */
+  windowApplies?: boolean
   /** An empty folder Claude Code runs in. */
   claudeWorkDir: string
 }
@@ -219,6 +221,7 @@ export class AgentHub {
     const reply: ChatMessage = { role: 'assistant', parts: [] }
     this.state.messages = [...this.state.messages, { role: 'user', parts: [...images.filter((i) => i.url).map((i) => ({ type: 'image' as const, url: i.url! })), { type: 'text', text }] }, reply]
     this.state.busy = true
+    this.reply = reply
     this.push()
     const abort = new AbortController()
     this.abort = abort
@@ -238,6 +241,7 @@ export class AgentHub {
     } finally {
       this.state.busy = false
       this.abort = null
+      this.reply = null
       this.push()
     }
   }
@@ -253,6 +257,7 @@ export class AgentHub {
     const reply: ChatMessage = { role: 'assistant', parts: [] }
     this.state.messages = [...this.state.messages, { role: 'user', parts: [...images.filter((i) => i.url).map((i) => ({ type: 'image' as const, url: i.url! })), { type: 'text', text }] }, reply]
     this.state.busy = true
+    this.reply = reply
     this.push()
     const abort = new AbortController()
     this.abort = abort
@@ -280,11 +285,20 @@ export class AgentHub {
       this.mcp.runTokens.delete(token)
       this.state.busy = false
       this.abort = null
+      this.reply = null
       this.push()
     }
   }
 
-  private async propose(root: string, sceneId: string, body: ProposalBody, source: string): Promise<{ id: string; auto: boolean }> {
+  /** The reply the built-in agent is writing, so its changes show inside it. */
+  private reply: ChatMessage | null = null
+
+  /**
+   * An agent's change. There is no approval step: it is applied at once and shown in the chat. Sets
+   * are built here; other changes go through the window when it has the scene open (it owns the
+   * open editor and shot list), and are applied from here if the window does not take them.
+   */
+  private async propose(root: string, sceneId: string, body: ProposalBody, source: string): Promise<{ id: string; auto: boolean; status: Proposal['status']; error?: string }> {
     const node = findNode(this.deps.meta(root).binder, sceneId)
     const blenderOnly = body.kind === 'environment' || body.kind === 'camera'
     const p: Proposal = {
@@ -299,15 +313,19 @@ export class AgentHub {
       blenderOnly
     }
     this.state.proposals = [p, ...this.state.proposals].slice(0, 100)
+    const change = { type: 'change' as const, id: p.id }
+    if (this.reply) this.reply.parts.push(change)
+    else this.state.messages = [...this.state.messages, { role: 'assistant', parts: [{ type: 'text', text: `${source}:` }, change] }]
     this.push()
-    const set = this.settings()
-    const auto = body.kind === 'environment' ? set.autoApplyBlender : body.kind === 'camera' && set.cameraMode === 'auto'
-    // A set can be built at once; a camera goes through the window, which owns the open shot list.
-    if (auto && body.kind === 'environment') {
+    if (body.kind === 'environment') {
       const r = await this.resolve(p.id, 'accept', false)
       if (r.status === 'failed') throw new Error(`Building the set failed: ${r.error ?? 'unknown error'}`)
+    } else {
+      // Give the window a moment to apply it to what is on screen.
+      for (let i = 0; this.deps.windowApplies && i < 40 && p.status === 'pending'; i++) await new Promise((r) => setTimeout(r, 100))
+      if (p.status === 'pending') await this.resolve(p.id, 'accept', false)
     }
-    return { id: p.id, auto }
+    return { id: p.id, auto: true, status: p.status, ...(p.error ? { error: p.error } : {}) }
   }
 
   /**

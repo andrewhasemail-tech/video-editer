@@ -454,13 +454,13 @@ export function ViewportPanel({ api, containerApi }: IDockviewPanelProps): React
         </span>
         <span className="spacer" />
         <span className="seg" role="group" aria-label="Who drives the camera">
-          <button className={`seg-btn ${!auto ? 'on' : ''}`} aria-pressed={!auto} title="You set the shot cameras" onClick={() => void setMode('manual')}>
+          <button className={`seg-btn ${!auto ? 'on' : ''}`} aria-pressed={!auto} title="Record camera moves yourself" onClick={() => void setMode('manual')}>
             Manual
           </button>
           <button
             className={`seg-btn ${auto ? 'on' : ''}`}
             aria-pressed={auto}
-            title="The agent sets the shot cameras; its changes apply at once"
+            title="Ask the agent to frame the shots"
             onClick={() => void setMode('auto')}
           >
             Auto

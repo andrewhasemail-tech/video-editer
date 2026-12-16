@@ -4,6 +4,14 @@ import type { Shot } from './shots'
 
 export type NodeKind = 'folder' | 'scene'
 
+export type PhotoKind = 'locations' | 'characters'
+export interface PhotoGroupView {
+  name: string
+  notes: string
+  photos: { file: string; url: string }[]
+}
+export type PhotoLibrary = Record<PhotoKind, PhotoGroupView[]>
+
 export interface BinderNode {
   id: string
   kind: NodeKind
@@ -128,6 +136,18 @@ export interface StoryframeApi {
   proposalResolve(id: string, verdict: 'accept' | 'reject', appliedLocally: boolean): Promise<Proposal>
   /** Fired when the app changed a scene's files outside the window (an accepted suggestion). */
   onProjectChanged(cb: (e: { what: 'shots' | 'set' | 'text'; root: string; sceneId: string }) => void): () => void
+  // Photos: the location bible and a folder per character (Photos/Locations, Photos/Characters)
+  photosList(root: string): Promise<PhotoLibrary>
+  photosAddGroup(root: string, kind: PhotoKind, name: string): Promise<PhotoLibrary>
+  photosRenameGroup(root: string, kind: PhotoKind, from: string, to: string): Promise<PhotoLibrary>
+  /** Moves the folder to the project's Trash. */
+  photosRemoveGroup(root: string, kind: PhotoKind, name: string): Promise<PhotoLibrary>
+  photosSetNotes(root: string, kind: PhotoKind, name: string, notes: string): Promise<PhotoLibrary>
+  /** Copies pictures in; without paths, asks with a dialog. */
+  photosImport(root: string, kind: PhotoKind, name: string, paths?: string[]): Promise<PhotoLibrary>
+  /** Moves the picture to the project's Trash. */
+  photosRemove(root: string, kind: PhotoKind, name: string, file: string): Promise<PhotoLibrary>
+
   // Reference pictures
   listReferences(root: string, sceneId: string): Promise<{ file: string; url: string }[]>
   /** Copies pictures into the scene's references folder; without paths, asks with a dialog. */

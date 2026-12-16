@@ -165,7 +165,7 @@ describe('agent hub over MCP', () => {
     expect(res.status).toBe(403)
   })
 
-  it('lets an outside agent read, propose and edit, and keeps changes waiting for the user', async () => {
+  it('lets an outside agent read and make changes, which apply at once and show in the chat', async () => {
     const client = await connect(stored.mcpToken!)
     const { tools } = await client.listTools()
     expect(tools.map((t) => t.name)).toEqual(expect.arrayContaining(['list_scenes', 'read_scene', 'propose_shots', 'build_environment', 'suggest_edit']))
@@ -175,31 +175,50 @@ describe('agent hub over MCP', () => {
     const read = await client.callTool({ name: 'read_scene', arguments: {} })
     expect(JSON.stringify(read.content)).toContain('Mara waits by the window.')
 
-    await client.callTool({ name: 'propose_shots', arguments: { shots: [{ description: 'Mara at the window', type: 'Close-up', lens: 85, move: 'Static', length: 4 }] } })
+    const added = await client.callTool({ name: 'propose_shots', arguments: { shots: [{ description: 'Mara at the window', type: 'Close-up', lens: 85, move: 'Static', length: 4 }] } })
+    expect(JSON.stringify(added.content)).toContain('Added 1 shot')
     await client.callTool({ name: 'suggest_edit', arguments: { find: 'Mara waits by the window.', replace: 'Mara waits, watching the rain.', reason: 'More visual' } })
+    const missing = (await client.callTool({ name: 'suggest_edit', arguments: { find: 'Not in the scene', replace: 'x', reason: 'Test' } })) as { isError?: boolean }
+    expect(missing.isError).toBe(true)
     await client.callTool({ name: 'build_environment', arguments: { summary: 'A diner', objects: [{ name: 'Counter', shape: 'box', pos: [0, 0, 0.5], size: [4, 1, 1], color: [0.5, 0.3, 0.2] }] } })
 
     const scene = listScenes(meta.binder)[0]
     const state = hub.getState()
-    expect(state.proposals.map((p) => p.kind).sort()).toEqual(['edit', 'environment', 'shots'])
-    expect(state.proposals.every((p) => p.status === 'pending' && p.source === 'MCP: vitest')).toBe(true)
-    expect(state.activity).toHaveLength(5)
-    // Nothing changed yet.
-    expect(await readShots(root, meta, scene.id)).toHaveLength(0)
-    expect(built).toHaveLength(0)
-
-    for (const p of state.proposals) await hub.resolve(p.id, p.kind === 'environment' ? 'reject' : 'accept', false)
+    expect(state.proposals.map((p) => [p.kind, p.status]).sort()).toEqual([
+      ['edit', 'accepted'],
+      ['environment', 'accepted'],
+      ['shots', 'accepted']
+    ])
+    expect(state.proposals.every((p) => p.source === 'MCP: vitest')).toBe(true)
+    // Each change is in the chat, after the agent's name.
+    const changes = state.messages.flatMap((m) => m.parts.filter((x) => x.type === 'change'))
+    expect(changes).toHaveLength(3)
+    expect(state.messages[0].parts[0]).toEqual({ type: 'text', text: 'MCP: vitest:' })
     const shots = await readShots(root, meta, scene.id)
     expect(shots).toHaveLength(1)
     expect(shots[0]).toMatchObject({ type: 'Close-up', lens: 85, description: 'Mara at the window' })
     expect(await readScene(root, meta, scene.id)).toContain('Mara waits, watching the rain.')
-    expect(built).toHaveLength(0)
+    expect(built).toHaveLength(1)
     expect(events).toEqual(expect.arrayContaining(['shotsChanged', 'sceneTextChanged']))
     await client.close()
   })
 
+  it('lets agents read the location bible and character photos', async () => {
+    const lib = path.join(root, 'Photos', 'Characters', 'Mara')
+    await fs.mkdir(lib, { recursive: true })
+    await fs.writeFile(path.join(lib, 'face.jpg'), Buffer.from('jpeg'))
+    await fs.writeFile(path.join(lib, 'notes.md'), 'Red coat, short hair.')
+    const client = await connect(stored.mcpToken!)
+    const list = (await client.callTool({ name: 'list_photos', arguments: {} })) as { content: { text?: string }[] }
+    expect(JSON.parse(list.content[0].text!)).toEqual({ locations: [], characters: [{ name: 'Mara', notes: 'Red coat, short hair.', photos: ['face.jpg'] }] })
+    const pic = (await client.callTool({ name: 'view_photo', arguments: { kind: 'characters', folder: 'Mara', file: 'face.jpg' } })) as { content: { type: string }[] }
+    expect(pic.content.map((c) => c.type)).toEqual(['text', 'image'])
+    const bad = (await client.callTool({ name: 'view_photo', arguments: { kind: 'characters', folder: 'Mara', file: 'nope.jpg' } })) as { isError?: boolean }
+    expect(bad.isError).toBe(true)
+    await client.close()
+  })
+
   it('shows the built set next to its photo, at the photo\'s shape, and reports what it left out', async () => {
-    await hub.updateSettings({ autoApplyBlender: true })
     const refs = path.join(root, 'Scenes', listScenes(meta.binder)[0].file!, 'references')
     await fs.mkdir(refs, { recursive: true })
     await fs.writeFile(path.join(refs, 'street.jpg'), Buffer.from('jpeg'))
@@ -227,7 +246,6 @@ describe('agent hub over MCP', () => {
   })
 
   it('finds Poly Haven models and builds them, with boxes for ones it cannot get', async () => {
-    await hub.updateSettings({ autoApplyBlender: true })
     const client = await connect(stored.mcpToken!)
     const found = (await client.callTool({ name: 'search_models', arguments: { query: 'wooden chair', pictures: true } })) as { content: { type: string; text?: string }[] }
     expect(found.content.find((c) => c.type === 'text')!.text).toContain('armchair_01')
@@ -256,7 +274,6 @@ describe('agent hub over MCP', () => {
   })
 
   it('warns about a tilted camera and about shot cameras left from an earlier set', async () => {
-    await hub.updateSettings({ autoApplyBlender: true })
     const scene = listScenes(meta.binder)[0]
     const key = { pos: [0, 0, 1000] as [number, number, number], target: [0, 100, 1000] as [number, number, number], lens: 35 }
     const near = { pos: [0, -8, 1.6] as [number, number, number], target: [0, 0, 1.6] as [number, number, number], lens: 35 }
@@ -304,17 +321,6 @@ describe('agent hub over MCP', () => {
     const bad = (await client.callTool({ name: 'run_blender_python', arguments: { code: 'boom()' } })) as { isError?: boolean; content: { text?: string }[] }
     expect(bad.isError).toBe(true)
     expect(bad.content[0].text).toContain('left as it was')
-    await client.close()
-  })
-
-  it('builds a set at once when auto-apply is on, and never auto-applies text', async () => {
-    await hub.updateSettings({ autoApplyBlender: true })
-    const client = await connect(stored.mcpToken!)
-    await client.callTool({ name: 'build_environment', arguments: { summary: 'A diner', objects: [{ name: 'Counter', shape: 'box', pos: [0, 0, 0.5], size: [4, 1, 1], color: [0.5, 0.3, 0.2] }] } })
-    await client.callTool({ name: 'suggest_edit', arguments: { find: 'Mara', replace: 'Ada', reason: 'Rename' } })
-    expect(built).toHaveLength(1)
-    const kinds = Object.fromEntries(hub.getState().proposals.map((p) => [p.kind, p.status]))
-    expect(kinds).toEqual({ environment: 'accepted', edit: 'pending' })
     await client.close()
   })
 

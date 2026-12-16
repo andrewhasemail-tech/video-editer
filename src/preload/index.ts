@@ -72,6 +72,13 @@ const api: StoryframeApi = {
     return () => offs.forEach((off) => off())
   },
   listReferences: (root, id) => ipcRenderer.invoke('listReferences', root, id),
+  photosList: (root) => ipcRenderer.invoke('photosList', root),
+  photosAddGroup: (root, kind, name) => ipcRenderer.invoke('photosAddGroup', root, kind, name),
+  photosRenameGroup: (root, kind, from, to) => ipcRenderer.invoke('photosRenameGroup', root, kind, from, to),
+  photosRemoveGroup: (root, kind, name) => ipcRenderer.invoke('photosRemoveGroup', root, kind, name),
+  photosSetNotes: (root, kind, name, notes) => ipcRenderer.invoke('photosSetNotes', root, kind, name, notes),
+  photosImport: (root, kind, name, paths) => ipcRenderer.invoke('photosImport', root, kind, name, paths),
+  photosRemove: (root, kind, name, file) => ipcRenderer.invoke('photosRemove', root, kind, name, file),
   importReferences: (root, id, paths) => ipcRenderer.invoke('importReferences', root, id, paths),
   removeReference: (root, id, file) => ipcRenderer.invoke('removeReference', root, id, file),
   pathForFile: (file) => webUtils.getPathForFile(file)

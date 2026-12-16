@@ -93,6 +93,8 @@ export type ChatPart =
   | { type: 'text'; text: string }
   | { type: 'tool'; name: string; summary: string; ok: boolean }
   | { type: 'image'; url: string }
+  /** A change an agent made (a Proposal, applied at once), shown in the chat where it happened. */
+  | { type: 'change'; id: string }
 
 export interface ChatMessage {
   role: 'user' | 'assistant' | 'error'

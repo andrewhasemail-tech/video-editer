@@ -6,6 +6,7 @@ import type { CamKey, ShotCamera } from '../../shared/camera'
 import { MOVES, SHOT_TYPES, shotLabel, type Shot } from '../../shared/shots'
 import type { ProjectMeta } from '../../shared/types'
 import * as project from '../project'
+import * as photos from '../photos'
 
 /**
  * The one set of tools every agent uses: the built-in agent panel (any provider) and outside
@@ -26,8 +27,8 @@ export interface ToolServices {
   serial<T>(root: string, job: () => Promise<T>): Promise<T>
   renderFrame(root: string, sceneId: string, key: CamKey, size?: { width: number; height: number }): Promise<{ png: Buffer; engine: string }>
   blenderAvailable(): Promise<boolean>
-  /** Files a proposal; returns its id and whether it was applied at once. */
-  propose(root: string, sceneId: string, body: ProposalBody, source: string): Promise<{ id: string; auto: boolean }>
+  /** Makes an agent's change (applied at once, shown in the chat); returns its id and whether it worked. */
+  propose(root: string, sceneId: string, body: ProposalBody, source: string): Promise<{ id: string; auto: boolean; status?: string; error?: string }>
   /** Renders a shot's export folder; see the export_shot tool. */
   exportShot(root: string, sceneId: string, shotId: string, opts: { lastStill: boolean; quality?: 'quick' | 'final' }): Promise<{ folder: string; files: string[]; locked?: string[] }>
   /** Scales a picture down for a model (long side at most `max` px) and re-encodes it as JPEG. */
@@ -181,6 +182,28 @@ export const TOOL_DEFS = [
     }
   },
   {
+    name: 'list_photos',
+    description:
+      "Lists the project's Photos: the location bible (one folder per location) and a reference folder per character, each with the user's notes and picture file names. Use them to keep sets, characters and shots consistent across scenes.",
+    input_schema: {
+      type: 'object',
+      properties: { kind: { type: 'string', enum: ['locations', 'characters'], description: 'Only locations or only characters. Leave out for both.' } }
+    }
+  },
+  {
+    name: 'view_photo',
+    description: 'Returns one picture from a location or character folder (see list_photos) so you can look at it.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        kind: { type: 'string', enum: ['locations', 'characters'] },
+        folder: { type: 'string', description: 'The location or character name.' },
+        file: { type: 'string' }
+      },
+      required: ['kind', 'folder', 'file']
+    }
+  },
+  {
     name: 'list_references',
     description: 'Lists the reference pictures imported for a scene.',
     input_schema: { type: 'object', properties: { scene_id: sceneId } }
@@ -264,7 +287,7 @@ export async function listReferenceFiles(root: string, file: string): Promise<st
 export function summarize(name: string, input: Record<string, unknown>): string {
   switch (name) {
     case 'propose_shots':
-      return `${Array.isArray(input.shots) ? input.shots.length : 0} shots proposed`
+      return `${Array.isArray(input.shots) ? input.shots.length : 0} shots added`
     case 'set_shot_camera':
       return `camera for ${String(input.shot)}`
     case 'build_environment':
@@ -275,6 +298,8 @@ export function summarize(name: string, input: Record<string, unknown>): string 
       return `Blender script (${String(input.code ?? '').split('\n').length} lines)`
     case 'view_reference':
       return String(input.file)
+    case 'view_photo':
+      return `${String(input.folder)}: ${String(input.file)}`
     case 'export_shot':
       return `shot ${String(input.shot)}`
     case 'render_preview':
@@ -408,7 +433,8 @@ async function run(s: ToolServices, name: string, input: Record<string, unknown>
         ...(x.notes ? { notes: String(x.notes).slice(0, 2000) } : {})
       }))
       const p = await s.propose(sc.root, sc.id, { kind: 'shots', shots }, source)
-      return { text: `Proposed ${shots.length} shot(s) for scene ${sc.number} as proposal ${p.id}. The user will accept or reject it in Storyframe.` }
+      if (p.status === 'failed') throw new Error(`Adding the shots failed: ${p.error ?? 'unknown error'}`)
+      return { text: `Added ${shots.length} shot(s) to scene ${sc.number}.` }
     }
     case 'set_shot_camera': {
       const sc = resolveScene(s, input)
@@ -419,7 +445,8 @@ async function run(s: ToolServices, name: string, input: Record<string, unknown>
       const end = input.end ? parseCamKeyLoose(input.end) : null
       const camera: ShotCamera = end ? { start, end } : { start }
       const p = await s.propose(sc.root, sc.id, { kind: 'camera', shotId: shot.id, label, camera }, source)
-      return { text: p.auto ? `Camera for ${label} applied.` : `Camera for ${label} proposed as ${p.id}; the user will accept or reject it.` }
+      if (p.status === 'failed') throw new Error(`Setting the camera for ${label} failed: ${p.error ?? 'unknown error'}`)
+      return { text: `Camera for ${label} set.` }
     }
     case 'build_environment': {
       const sc = resolveScene(s, input)
@@ -433,7 +460,6 @@ async function run(s: ToolServices, name: string, input: Record<string, unknown>
       warn += await fetchModels(s, set.objects)
       warn += await strayCameras(s, sc, set.objects)
       const p = await s.propose(sc.root, sc.id, { kind: 'environment', summary: String(input.summary ?? '').slice(0, 200), set }, source)
-      if (!p.auto) return { text: `Set with ${set.objects.length} objects proposed as ${p.id}; the user will accept or reject it. Once accepted, check it with render_preview.${warn}` }
       const cam = parseCamKeyLoose(input.camera)
       if (!cam) return { text: `Built the set (${set.objects.length} objects). Use render_preview with a camera and the reference to compare it with the photo.${warn}` }
       const cmp = await compare(s, sc, cam, typeof input.reference === 'string' ? input.reference : undefined)
@@ -493,6 +519,27 @@ async function run(s: ToolServices, name: string, input: Record<string, unknown>
       const sc = resolveScene(s, input)
       const files = await listReferenceFiles(sc.root, sc.file)
       return { text: files.length ? files.join('\n') : 'No reference pictures for this scene yet.' }
+    }
+    case 'list_photos': {
+      const act = s.active()
+      if (!act) throw new Error('No project is open in Storyframe')
+      const kinds: photos.PhotoKind[] = photos.isKind(input.kind) ? [input.kind] : ['locations', 'characters']
+      const out: Record<string, unknown> = {}
+      for (const k of kinds) out[k] = await photos.listGroups(act.root, k)
+      return { text: JSON.stringify(out, null, 1) }
+    }
+    case 'view_photo': {
+      const act = s.active()
+      if (!act) throw new Error('No project is open in Storyframe')
+      if (!photos.isKind(input.kind)) throw new Error('kind must be locations or characters')
+      const file = photos.photoPath(act.root, input.kind, String(input.folder ?? ''), String(input.file ?? ''))
+      const data = await fs.readFile(file).catch(() => {
+        throw new Error(`No picture ${path.basename(file)} in ${String(input.folder)}`)
+      })
+      const small = s.shrinkImage?.(data, 1568)
+      if (small) return { text: `${String(input.folder)}: ${path.basename(file)}`, images: [{ mime: small.mime, data: small.data.toString('base64') }] }
+      if (data.length > 5 * 1024 * 1024) throw new Error('That picture is over 5 MB, too big to send to an agent')
+      return { text: `${String(input.folder)}: ${path.basename(file)}`, images: [{ mime: IMAGE_EXT[path.extname(file).toLowerCase()], data: data.toString('base64') }] }
     }
     case 'view_reference': {
       const sc = resolveScene(s, input)
@@ -568,7 +615,8 @@ async function run(s: ToolServices, name: string, input: Record<string, unknown>
       const count = find ? text.split(find).length - 1 : 0
       if (count !== 1) throw new Error(count ? `That passage appears ${count} times; quote more of it so it is unique` : 'That passage is not in the scene text (quote it exactly)')
       const p = await s.propose(sc.root, sc.id, { kind: 'edit', find, replace: String(input.replace ?? ''), reason: String(input.reason ?? '').slice(0, 500) }, source)
-      return { text: `Edit proposed as ${p.id}; the user will accept or reject it.` }
+      if (p.status === 'failed') throw new Error(`The edit could not be made: ${p.error ?? 'unknown error'}`)
+      return { text: 'Edit made.' }
     }
     default:
       throw new Error(`Unknown tool ${name}`)

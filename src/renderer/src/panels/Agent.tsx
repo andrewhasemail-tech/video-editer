@@ -3,44 +3,41 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { PROVIDERS, type ChatMessage, type Proposal, type ProviderId } from '../../../shared/agent'
 import { useProject } from '../store'
 
-type Tab = 'chat' | 'suggestions' | 'activity' | 'settings'
+type Tab = 'chat' | 'activity' | 'settings'
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e)).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 const time = (iso: string): string => new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
 
-/** The agent: chat with the built-in agent, review suggestions from any agent, see what agents did, and settings. */
+/** The agent: chat with the built-in agent (its changes, and any other agent's, show in the chat), what agents did, and settings. */
 export function AgentPanel(_: IDockviewPanelProps): ReactNode {
   const { agent, agentSettings } = useProject()
-  const pending = agent.proposals.filter((p) => p.status === 'pending').length
   const [tab, setTab] = useState<Tab>('chat')
   const needsSetup = agentSettings && PROVIDERS[agentSettings.provider].needsKey && !agentSettings.hasKey[agentSettings.provider]
   return (
     <div className="panel agent">
       <div className="tabs">
-        {(['chat', 'suggestions', 'activity', 'settings'] as Tab[]).map((t) => (
+        {(['chat', 'activity', 'settings'] as Tab[]).map((t) => (
           <button key={t} className={`tab ${tab === t ? 'on' : ''}`} onClick={() => setTab(t)}>
-            {t === 'chat' ? 'Chat' : t === 'suggestions' ? 'Suggestions' : t === 'activity' ? 'Activity' : 'Settings'}
-            {t === 'suggestions' && pending > 0 && <span className="badge">{pending}</span>}
+            {t === 'chat' ? 'Chat' : t === 'activity' ? 'Activity' : 'Settings'}
             {t === 'settings' && needsSetup && <span className="badge">!</span>}
           </button>
         ))}
       </div>
-      {tab === 'chat' && <Chat openSettings={() => setTab('settings')} openSuggestions={() => setTab('suggestions')} />}
-      {tab === 'suggestions' && <Suggestions />}
+      {tab === 'chat' && <Chat openSettings={() => setTab('settings')} />}
       {tab === 'activity' && <Activity />}
       {tab === 'settings' && <Settings />}
     </div>
   )
 }
 
-function Chat({ openSettings, openSuggestions }: { openSettings(): void; openSuggestions(): void }): ReactNode {
+function Chat({ openSettings }: { openSettings(): void }): ReactNode {
   const { root, agent, agentSettings, agentError } = useProject()
   const [text, setText] = useState('')
   const [error, setError] = useState<string | null>(null)
   const end = useRef<HTMLDivElement>(null)
-  const pending = agent.proposals.filter((p) => p.status === 'pending').length
+  const parts = agent.messages.reduce((n, m) => n + m.parts.length, 0)
   useEffect(() => {
     end.current?.scrollIntoView({ block: 'end' })
-  }, [agent.messages.length, agent.busy])
+  }, [agent.messages.length, parts, agent.busy])
 
   const send = async (): Promise<void> => {
     const t = text.trim()
@@ -64,7 +61,7 @@ function Chat({ openSettings, openSuggestions }: { openSettings(): void; openSug
         {!agent.messages.length && (
           <div className="chat-hello muted">
             <p>
-              Ask the agent to break the scene into shots, frame a shot, build a set from a reference picture, or tighten the writing. It suggests; you accept.
+              Ask the agent to break the scene into shots, frame a shot, build a set from a reference picture, or tighten the writing. Its changes happen right away and show here.
             </p>
             {!ready && (
               <p>
@@ -78,17 +75,12 @@ function Chat({ openSettings, openSuggestions }: { openSettings(): void; openSug
           </div>
         )}
         {agent.messages.map((m, i) => (
-          <Message key={i} m={m} />
+          <Message key={i} m={m} proposals={agent.proposals} />
         ))}
         {agent.busy && <p className="muted small">Working…</p>}
         <div ref={end} />
       </div>
       {(error || agentError) && <p className="error small pad">{error || agentError}</p>}
-      {pending > 0 && (
-        <button className="btn small pending-note" onClick={openSuggestions}>
-          {pending} suggestion{pending > 1 ? 's' : ''} waiting for you
-        </button>
-      )}
       <div className="composer">
         <textarea
           value={text}
@@ -122,7 +114,7 @@ function Chat({ openSettings, openSuggestions }: { openSettings(): void; openSug
   )
 }
 
-function Message({ m }: { m: ChatMessage }): ReactNode {
+function Message({ m, proposals }: { m: ChatMessage; proposals: Proposal[] }): ReactNode {
   return (
     <div className={`msg ${m.role}`}>
       {m.parts.map((part, i) =>
@@ -135,6 +127,8 @@ function Message({ m }: { m: ChatMessage }): ReactNode {
             {part.ok ? '⚙' : '⚠'} {part.name}
             {part.summary ? `: ${part.summary}` : ''}
           </p>
+        ) : part.type === 'change' ? (
+          <Change key={i} p={proposals.find((x) => x.id === part.id)} />
         ) : (
           <img key={i} className="msg-img" src={part.url} alt="" />
         )
@@ -149,7 +143,7 @@ function describe(p: Proposal): ReactNode {
       return (
         <>
           <b>
-            Add {p.shots.length} shot{p.shots.length === 1 ? '' : 's'}
+            Added {p.shots.length} shot{p.shots.length === 1 ? '' : 's'}
           </b>
           <ol className="prop-list small">
             {p.shots.map((s, i) => (
@@ -169,7 +163,7 @@ function describe(p: Proposal): ReactNode {
     case 'environment':
       return (
         <>
-          <b>Build a set with {p.set.objects.length} objects</b>
+          <b>Built a set with {p.set.objects.length} objects</b>
           <p className="small">{p.summary}</p>
           {p.set.objects.some((o) => o.shape === 'model') && (
             <p className="small muted">
@@ -181,7 +175,7 @@ function describe(p: Proposal): ReactNode {
     case 'edit':
       return (
         <>
-          <b>Edit the text</b>
+          <b>Edited the text</b>
           <p className="small muted">{p.reason}</p>
           <p className="diff small">
             <del>{p.find}</del>
@@ -192,56 +186,15 @@ function describe(p: Proposal): ReactNode {
   }
 }
 
-function Suggestions(): ReactNode {
-  const { agent, resolveProposal } = useProject()
-  const [busy, setBusy] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const list = [...agent.proposals].reverse()
-  if (!list.length)
-    return (
-      <div className="empty pad">
-        <p className="muted">Suggestions from any agent show up here for you to accept or reject.</p>
-      </div>
-    )
-  const act = async (p: Proposal, v: 'accept' | 'reject'): Promise<void> => {
-    setBusy(p.id)
-    setError(null)
-    try {
-      await resolveProposal(p, v)
-    } catch (e) {
-      setError(errText(e))
-    } finally {
-      setBusy(null)
-    }
-  }
+/** One change an agent made, as a card in the chat. */
+function Change({ p }: { p: Proposal | undefined }): ReactNode {
+  if (!p) return null
   return (
-    <div className="props">
-      {error && <p className="error small">{error}</p>}
-      {list.map((p) => (
-        <div key={p.id} className={`prop ${p.status}`}>
-          <div className="prop-head small muted">
-            <span>{p.sceneTitle}</span>
-            <span>
-              {p.source} · {time(p.at)}
-            </span>
-          </div>
-          {describe(p)}
-          {p.status === 'pending' ? (
-            <div className="prop-actions">
-              <button className="btn small primary" disabled={busy === p.id} onClick={() => void act(p, 'accept')}>
-                Accept
-              </button>
-              <button className="btn small" disabled={busy === p.id} onClick={() => void act(p, 'reject')}>
-                Reject
-              </button>
-            </div>
-          ) : (
-            <p className={`small status-${p.status}`}>
-              {p.status === 'accepted' ? 'Accepted' : p.status === 'rejected' ? 'Rejected' : `Failed: ${p.error ?? ''}`}
-            </p>
-          )}
-        </div>
-      ))}
+    <div className={`prop ${p.status}`}>
+      {describe(p)}
+      <p className={`small status-${p.status}`}>
+        {p.status === 'pending' ? 'Applying…' : p.status === 'accepted' ? `Done · ${time(p.at)}` : p.status === 'rejected' ? 'Not applied' : `Failed: ${p.error ?? ''}`}
+      </p>
     </div>
   )
 }
@@ -405,10 +358,7 @@ function Settings(): ReactNode {
           </span>
         </label>
       )}
-      <label className="check">
-        <input type="checkbox" checked={s.autoApplyBlender} onChange={(e) => void update({ autoApplyBlender: e.target.checked })} />
-        Build sets in Blender without asking. Script and shot-list changes always ask; for cameras use the Manual / Auto switch in the Blender panel.
-      </label>
+
       <label className="check" title="Lets the agent write and run its own Blender Python to build detailed sets">
         <input type="checkbox" checked={s.blenderScripts} onChange={(e) => void update({ blenderScripts: e.target.checked })} />
         Let the agent write Blender scripts. It can then model anything, not just simple shapes. Scripts run on this computer with your permissions, so only

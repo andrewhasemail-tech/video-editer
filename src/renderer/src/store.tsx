@@ -255,18 +255,18 @@ export function ProjectProvider(props: { info: ProjectInfo; onClose(): void; chi
     [root, sceneId, updateShots, flushShots]
   )
 
-  // Auto-apply Blender-only suggestions (cameras) when the user turned that on.
+  // Agents' changes apply at once (no approval step). Sets are built in the main process; the rest
+  // goes through here so the open editor and shot list change in place.
   useEffect(() => {
-    if (agentSettings?.cameraMode !== 'auto') return
     for (const p of agent.proposals) {
-      if (p.status === 'pending' && p.kind === 'camera' && !autoTried.current.has(p.id)) {
+      if (p.status === 'pending' && p.kind !== 'environment' && !autoTried.current.has(p.id)) {
         autoTried.current.add(p.id)
         // Show the shot the agent just framed, so the preview follows it.
-        if (p.root === root && p.sceneId === sceneId) setSelectedShotId(p.shotId)
-        void resolveProposal(p, 'accept')
+        if (p.kind === 'camera' && p.root === root && p.sceneId === sceneId) setSelectedShotId(p.shotId)
+        void resolveProposal(p, 'accept').catch(() => undefined)
       }
     }
-  }, [agent.proposals, agentSettings?.cameraMode, resolveProposal, root, sceneId])
+  }, [agent.proposals, resolveProposal, root, sceneId])
 
   // Keep the selection on a node that still exists.
   useEffect(() => {

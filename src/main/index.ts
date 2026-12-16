@@ -4,7 +4,7 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { findNode } from '../shared/binder'
 import { shotsToCsv, shotsToHtml, type Shot } from '../shared/shots'
-import type { BlenderStatus, ExportQuality, ProjectMeta, Take, TakeQuality } from '../shared/types'
+import type { BlenderStatus, ExportQuality, PhotoLibrary, ProjectMeta, Take, TakeQuality } from '../shared/types'
 import { STARTER_SET, roundKey, parseKey, type CamKey, type ShotCamera } from '../shared/camera'
 import { shotLabel } from '../shared/shots'
 import { BlenderBridge, blenderLaunch, findBlender } from './blender'
@@ -13,6 +13,7 @@ import { AgentHub, type StoredAgentSettings } from './agent/hub'
 import { PhoneLink } from './phone'
 import { faststart } from './mp4'
 import { PolyHaven } from './polyhaven'
+import * as photos from './photos'
 import { listReferenceFiles, referencesDir } from './agent/tools'
 import type { ProviderId } from '../shared/agent'
 
@@ -221,6 +222,7 @@ const modelCache = path.join(app.getPath('userData'), 'polyhaven')
 const polyhaven = new PolyHaven(modelCache, (url, init) => net.fetch(url, init))
 
 const hub = new AgentHub({
+  windowApplies: true,
   models: polyhaven,
   meta: (root) => metaFor(root),
   serial,
@@ -285,6 +287,18 @@ function sceneFileName(root: string, sceneId: string): string {
   return node.file
 }
 
+/** The location bible and character folders, with addresses the window can show. */
+async function photoList(root: string): Promise<PhotoLibrary> {
+  const out = { locations: [], characters: [] } as PhotoLibrary
+  for (const kind of ['locations', 'characters'] as const) {
+    for (const g of await photos.listGroups(root, kind)) {
+      const dir = path.join(photos.kindDir(root, kind), g.name)
+      out[kind].push({ name: g.name, notes: g.notes, photos: g.photos.map((f) => ({ file: f, url: mediaUrl(path.join(dir, f)) })) })
+    }
+  }
+  return out
+}
+
 async function referenceList(root: string, sceneId: string): Promise<{ file: string; url: string }[]> {
   const dir = referencesDir(root, sceneFileName(root, sceneId))
   const out: { file: string; url: string }[] = []
@@ -326,6 +340,31 @@ function registerAgentIpc(): void {
   ipcMain.handle('proposalResolve', (_e, id: string, verdict: 'accept' | 'reject', appliedLocally: boolean) => hub.resolve(id, verdict, appliedLocally))
 
   ipcMain.handle('listReferences', (_e, root: string, sceneId: string) => referenceList(root, sceneId))
+  // Photos: location bible and character folders.
+  const kindOf = (k: unknown): photos.PhotoKind => {
+    if (!photos.isKind(k)) throw new Error('Unknown photo folder')
+    return k
+  }
+  ipcMain.handle('photosList', (_e, root: string) => photoList(root))
+  ipcMain.handle('photosAddGroup', async (_e, root: string, kind: unknown, name: string) => (await photos.addGroup(root, kindOf(kind), name), photoList(root)))
+  ipcMain.handle('photosRenameGroup', async (_e, root: string, kind: unknown, from: string, to: string) => (await photos.renameGroup(root, kindOf(kind), from, to), photoList(root)))
+  ipcMain.handle('photosRemoveGroup', async (_e, root: string, kind: unknown, name: string) => (await photos.removeGroup(root, kindOf(kind), name), photoList(root)))
+  ipcMain.handle('photosSetNotes', async (_e, root: string, kind: unknown, name: string, notes: string) => (await photos.setNotes(root, kindOf(kind), name, notes), photoList(root)))
+  ipcMain.handle('photosRemove', async (_e, root: string, kind: unknown, name: string, file: string) => (await photos.removePhoto(root, kindOf(kind), name, file), photoList(root)))
+  ipcMain.handle('photosImport', async (e, root: string, kind: unknown, name: string, paths?: string[]) => {
+    let files = paths ?? []
+    if (!paths) {
+      const res = await dialog.showOpenDialog(BrowserWindow.fromWebContents(e.sender)!, {
+        title: 'Add photos',
+        properties: ['openFile', 'multiSelections'],
+        filters: [{ name: 'Pictures', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif'] }]
+      })
+      if (res.canceled) return photoList(root)
+      files = res.filePaths
+    }
+    await photos.importPhotos(root, kindOf(kind), name, files)
+    return photoList(root)
+  })
   ipcMain.handle('importReferences', async (e, root: string, sceneId: string, paths?: string[]) => {
     let files = paths ?? []
     if (!paths) {
@@ -710,7 +749,7 @@ function serveRenderer(): void {
       /* bad address */
     }
     const ext = path.extname(file).toLowerCase()
-    const allowed = (url.host === 'take' || url.host === 'file') && (ext === '.mp4' || !!IMAGE_TYPES[ext]) && [...open.keys()].some((r) => file.startsWith(path.join(path.resolve(r), 'Scenes') + path.sep))
+    const allowed = (url.host === 'take' || url.host === 'file') && (ext === '.mp4' || !!IMAGE_TYPES[ext]) && [...open.keys()].some((r) => ['Scenes', 'Photos'].some((d) => file.startsWith(path.join(path.resolve(r), d) + path.sep)))
     if (!allowed) return new Response('Not found', { status: 404 })
     return net.fetch(pathToFileURL(file).toString(), { headers: req.headers })
   })

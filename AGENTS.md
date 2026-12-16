@@ -36,7 +36,7 @@ npm test             # vitest
 powershell -ExecutionPolicy Bypass -File scripts\desktop-shortcut.ps1   # Windows desktop shortcut
 ```
 
-Expected test results are 54 passed and 2 skipped on Linux, and 53 passed and 3 skipped on
+Expected test results are 55 passed and 2 skipped on Linux, and 54 passed and 3 skipped on
 Windows, where the fake-claude script test is skipped.
 
 The Blender tests run only when `STORYFRAME_TEST_BPY_PYTHON` points at a Python that has the
@@ -60,6 +60,7 @@ work on a headless Linux box. Under `xvfb-run`, add `--use-angle=swiftshader
 | `src/main/agent/claudecode.ts` | Runs the user's own `claude` CLI (their claude.ai sign-in, no API key) |
 | `src/main/agent/llm.ts` | Anthropic, OpenAI, Google and local (OpenAI-compatible) API providers |
 | `src/main/polyhaven.ts` | Poly Haven's free models for agent-built sets: search, and glTF downloads cached in `userData/polyhaven` |
+| `src/main/photos.ts`, `panels/Photos.tsx` | Photos panel: the location bible and a folder per character, each with pictures and `notes.md` |
 | `src/main/phone.ts`, `resources/phone/index.html` | Phone camera: HTTPS page on port 47322, QR code, WebSocket |
 | `src/preload/index.ts` | `window.storyframe`, the only bridge from the interface to main. Types are in `src/shared/types.ts` |
 | `src/shared/` | Pure code used on both sides: binder tree, shots, camera keys, agent types |
@@ -80,11 +81,12 @@ work on a headless Linux box. Under `xvfb-run`, add `--use-angle=swiftshader
 - **Secrets:** API keys are stored only encrypted (Electron `safeStorage`) in main and never sent
   to the renderer. The Claude Code runner strips `CLAUDE*`/`ANTHROPIC*` environment variables and
   never uses an API key. Do not log tokens.
-- **The agent suggests and the user decides.** Tools that change the project create a *proposal*
-  that the user accepts in the Agent panel. The exceptions: camera proposals apply at once when
-  the camera mode is Auto, environment builds apply at once when "Build sets in Blender
-  without asking" is on, and `run_blender_python` runs at once but only when the user has turned
-  on "Let the agent write Blender scripts" (off by default: scripts can do anything the user can).
+- **Agents' changes apply at once.** Tools that change the project create a *proposal* that is
+  applied straight away (no approval step) and shown as a card in the Agent chat (`ChatPart`
+  `change`). Sets are built in main; other changes go through the window (`store.tsx`) so the open
+  editor and shot list change in place, and main applies them itself if the window does not.
+  `run_blender_python` runs only when the user has turned on "Let the agent write Blender
+  scripts" (off by default: scripts can do anything the user can).
 - **Adding an agent tool:** add it to `TOOL_DEFS` in `tools.ts` with a clear description and JSON
   schema, implement it in the same file, and add a test in `tests/agent.test.ts`. MCP and the
   built-in agent both get it automatically.
@@ -106,6 +108,9 @@ work on a headless Linux box. Under `xvfb-run`, add `--use-angle=swiftshader
     Takes/                rendered takes waiting for review
     Approved/             approved clips
     Shots/<label>/        exported shot (see "Shot export" below)
+  Photos/
+    Locations/<name>/     the location bible: pictures and notes.md per location
+    Characters/<name>/    reference pictures and notes.md per character
   Trash/                  deleted items, never hard-deleted
 ```
 
