@@ -12,6 +12,7 @@ import * as project from './project'
 import { AgentHub, type StoredAgentSettings } from './agent/hub'
 import { PhoneLink } from './phone'
 import { faststart } from './mp4'
+import { PolyHaven } from './polyhaven'
 import { listReferenceFiles, referencesDir } from './agent/tools'
 import type { ProviderId } from '../shared/agent'
 
@@ -215,7 +216,12 @@ function sendAll(channel: string, payload: unknown): void {
   for (const w of BrowserWindow.getAllWindows()) w.webContents.send(channel, payload)
 }
 
+// Free models for agent-built sets, cached in one place for every project.
+const modelCache = path.join(app.getPath('userData'), 'polyhaven')
+const polyhaven = new PolyHaven(modelCache, (url, init) => net.fetch(url, init))
+
 const hub = new AgentHub({
+  models: polyhaven,
   meta: (root) => metaFor(root),
   serial,
   renderFrame: renderFrameFor,
@@ -230,6 +236,16 @@ const hub = new AgentHub({
     const b = await getBridge()
     if (!b) throw new Error('Blender is not installed, or Storyframe cannot find it')
     const blend = await serial(root, async () => setPath(root, sceneId))
+    // Only model files Storyframe downloaded itself are opened in Blender.
+    const spec = set as { objects?: { shape?: string; file?: string; model?: string }[] }
+    for (const o of spec.objects ?? []) {
+      if (o.shape !== 'model') continue
+      const rel = o.file ? path.relative(modelCache, o.file) : ''
+      if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || !o.file!.endsWith('.gltf')) {
+        o.shape = 'box'
+        delete o.file
+      }
+    }
     await b.request('build_set', { blend, starter: STARTER_SET, set }, 300_000)
   },
   syncCameras: async (root, sceneId) => void (await syncCamerasFor(root, sceneId)),

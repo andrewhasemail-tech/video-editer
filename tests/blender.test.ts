@@ -50,6 +50,20 @@ describe.skipIf(!python)('Blender bridge', () => {
     await bridge.request('export_glb', { blend, out: glb })
     expect((await fs.readFile(glb)).subarray(0, 4).toString()).toBe('glTF')
 
+    // A downloaded model (here the set just exported) is fitted into its box, keeping its proportions.
+    const withModel = {
+      objects: [
+        { name: 'Prop', shape: 'model', file: glb, pos: [0, 3, 1], size: [1, 1, 2], color: [0.5, 0.5, 0.5] },
+        { name: 'Missing', shape: 'model', file: path.join(dir, 'nope.gltf'), pos: [3, 3, 0.5], size: [1, 1, 1], color: [0.5, 0.5, 0.5] }
+      ]
+    }
+    const built = await bridge.request<{ objects: number; models: Record<string, number[]>; failed: string[] }>('build_set', { blend, starter: STARTER_SET, set: withModel }, 300_000)
+    expect(built.objects).toBe(2)
+    expect(Math.max(...built.models.Prop)).toBeCloseTo(1, 2)
+    expect(built.models.Prop.every((d) => d <= 1.001)).toBe(true)
+    expect(built.failed).toHaveLength(1)
+    expect(await bridge.request('sync_cameras', { blend, shots: shots.slice(0, 1) })).toEqual({ cameras: ['SF_1A'] })
+
     const png = path.join(dir, 'frame.png')
     const r = await bridge.request<{ engine: string }>('render_frame', { blend, key, out: png, width: 160, height: 90, engine: 'CYCLES' }, 300_000)
     expect(r.engine).toBe('CYCLES')

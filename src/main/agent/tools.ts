@@ -1,6 +1,6 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
-import { parseCamKeyLoose, parseSetSpec, type ProposalBody } from '../../shared/agent'
+import { parseCamKeyLoose, parseSetSpec, type ProposalBody, type SetObject } from '../../shared/agent'
 import { findNode, listScenes } from '../../shared/binder'
 import type { CamKey, ShotCamera } from '../../shared/camera'
 import { MOVES, SHOT_TYPES, shotLabel, type Shot } from '../../shared/shots'
@@ -31,6 +31,12 @@ export interface ToolServices {
   /** Renders a shot's export folder; see the export_shot tool. */
   exportShot(root: string, sceneId: string, shotId: string, opts: { lastStill: boolean; quality?: 'quick' | 'final' }): Promise<{ folder: string; files: string[]; locked?: string[] }>
   /** Scales a picture down for a model (long side at most `max` px) and re-encodes it as JPEG. */
+  /** Poly Haven's free models (see polyhaven.ts). */
+  models?: {
+    search(query: string, limit?: number): Promise<{ id: string; name: string; categories: string[]; tags: string[]; size?: [number, number, number] }[]>
+    thumbnail(id: string): Promise<Buffer | null>
+    fetchModel(id: string): Promise<string>
+  }
   shrinkImage?(data: Buffer, max: number): { data: Buffer; mime: string; width: number; height: number; origWidth: number; origHeight: number } | null
 }
 
@@ -99,7 +105,7 @@ export const TOOL_DEFS = [
   {
     name: 'build_environment',
     description:
-      'Builds a blockout set for a scene in Blender from simple shapes, replacing the current set (shot cameras are kept). Use it to turn a reference picture into a rough 3D layout: ground, walls, big furniture and props, people as 0.45 × 0.3 × 1.7 m boxes, sky colour and sun. Coordinates are metres, Z up, the ground at z = 0; pos is the centre of each object and size its full width (x), depth (y) and height (z).\n\nFrom a photo: first decide where the photo was taken from (camera height, usually 1.5–1.7 m; the horizon line tells you the tilt; lens 24–35 mm for most phone photos) and put that camera at about [0, -10, 1.6] looking along +y. Then place the ground, the big masses (buildings, walls, hills, trees as cones or cylinders) at the distances they appear, and the props. Give that camera as `camera` and the photo as `reference`: when the set is built straight away you get a render from that camera next to the photo, so you can compare and call this again to fix it.\n\nNever wrap the scene in a sky dome, a huge sphere or a room-sized box around the camera: they hide everything. Use `sky` for the sky colour; distant scenery can be large flat boxes or planes standing far away. Objects that would enclose the camera are left out.',
+      'Builds a blockout set for a scene in Blender from simple shapes, replacing the current set (shot cameras are kept). Use it to turn a reference picture into a rough 3D layout: ground, walls, big furniture and props, people as 0.45 × 0.3 × 1.7 m boxes, sky colour and sun. Coordinates are metres, Z up, the ground at z = 0; pos is the centre of each object and size its full width (x), depth (y) and height (z).\n\nFrom a photo: first decide where the photo was taken from (camera height, usually 1.5–1.7 m; the horizon line tells you the tilt; lens 24–35 mm for most phone photos) and put that camera at about [0, -10, 1.6] looking along +y. Then place the ground, the big masses (buildings, walls, hills, trees as cones or cylinders) at the distances they appear, and the props. Give that camera as `camera` and the photo as `reference`: when the set is built straight away you get a render from that camera next to the photo, so you can compare and call this again to fix it.\n\nFor real-looking props (furniture, vehicles, plants, rocks, barrels, lamps…), find a free model with search_models and use shape "model" with its id in `model`: it is scaled to fit `size` keeping its proportions (use the size search_models gives for real scale) and stands on the bottom of that box. Keep plain shapes for the ground, walls and buildings.\n\nNever wrap the scene in a sky dome, a huge sphere or a room-sized box around the camera: they hide everything. Use `sky` for the sky colour; distant scenery can be large flat boxes or planes standing far away. Objects that would enclose the camera are left out.',
     input_schema: {
       type: 'object',
       properties: {
@@ -111,7 +117,12 @@ export const TOOL_DEFS = [
             type: 'object',
             properties: {
               name: { type: 'string' },
-              shape: { type: 'string', enum: ['box', 'cylinder', 'sphere', 'plane', 'wedge', 'cone'], description: 'wedge: a ramp rising towards +y (stairs, roofs, slopes). cone: trees, hills, spires.' },
+              shape: {
+                type: 'string',
+                enum: ['box', 'cylinder', 'sphere', 'plane', 'wedge', 'cone', 'model'],
+                description: 'wedge: a ramp rising towards +y (stairs, roofs, slopes). cone: trees, hills, spires. model: a Poly Haven model, given in `model`.'
+              },
+              model: { type: 'string', description: 'For shape "model": the model id from search_models, e.g. "armchair_01".' },
               pos: vec3,
               size: vec3,
               rotation: { type: 'number', description: 'Turn around the vertical axis, degrees.' },
@@ -129,6 +140,20 @@ export const TOOL_DEFS = [
         }
       },
       required: ['summary', 'objects']
+    }
+  },
+  {
+    name: 'search_models',
+    description:
+      'Searches Poly Haven\'s free library of real 3D models (furniture, props, plants, rocks, vehicles; CC0) for build_environment. Returns ids, names and real sizes in metres. Set pictures to true to also see small previews of the first few.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'What you need, e.g. "wooden chair", "street lamp", "potted plant".' },
+        limit: { type: 'number', description: 'How many results, up to 40 (default 12).' },
+        pictures: { type: 'boolean', description: 'Also return previews of the first 6 results.' }
+      },
+      required: ['query']
     }
   },
   {
@@ -220,6 +245,8 @@ export function summarize(name: string, input: Record<string, unknown>): string 
       return `camera for ${String(input.shot)}`
     case 'build_environment':
       return String(input.summary ?? 'environment')
+    case 'search_models':
+      return `Poly Haven: ${String(input.query ?? '')}`
     case 'view_reference':
       return String(input.file)
     case 'export_shot':
@@ -231,6 +258,32 @@ export function summarize(name: string, input: Record<string, unknown>): string 
     default:
       return ''
   }
+}
+
+/** Downloads the Poly Haven models a set uses; ones that cannot be had become plain boxes. Returns a note for the agent. */
+async function fetchModels(s: ToolServices, objects: SetObject[]): Promise<string> {
+  const ids = [...new Set(objects.filter((o) => o.shape === 'model' && o.model).map((o) => o.model!))].slice(0, 20)
+  if (!ids.length) return ''
+  const files = new Map<string, string>()
+  const failed: string[] = []
+  for (const id of ids) {
+    try {
+      if (!s.models) throw new Error('not available')
+      files.set(id, await s.models.fetchModel(id))
+    } catch (e) {
+      failed.push(`${id} (${e instanceof Error ? e.message : String(e)})`)
+    }
+  }
+  for (const o of objects) {
+    if (o.shape !== 'model') continue
+    const file = o.model && files.get(o.model)
+    if (file) o.file = file
+    else {
+      o.shape = 'box'
+      delete o.model
+    }
+  }
+  return `\nModels from Poly Haven: ${[...files.keys()].join(', ') || 'none'}.${failed.length ? ` Built as plain boxes instead: ${failed.join('; ')}.` : ''}`
 }
 
 /** Renders the set from a camera, at the reference picture's shape when one is given, and returns both pictures. */
@@ -319,17 +372,39 @@ async function run(s: ToolServices, name: string, input: Record<string, unknown>
       const sc = resolveScene(s, input)
       if (!(await s.blenderAvailable())) throw new Error('Blender is not installed or Storyframe cannot find it, so the set cannot be built')
       const set = parseSetSpec(input)
-      const warn = set.dropped?.length
+      let warn = set.dropped?.length
         ? `\nLeft out ${set.dropped.join(', ')}: they would enclose the camera (a sky dome or a box around the view). Use sky for the sky colour, and far scenery as flat boxes or planes.`
         : ''
       delete set.dropped
       if (!set.objects.length) throw new Error('No objects to build.' + warn)
+      warn += await fetchModels(s, set.objects)
       const p = await s.propose(sc.root, sc.id, { kind: 'environment', summary: String(input.summary ?? '').slice(0, 200), set }, source)
       if (!p.auto) return { text: `Set with ${set.objects.length} objects proposed as ${p.id}; the user will accept or reject it. Once accepted, check it with render_preview.${warn}` }
       const cam = parseCamKeyLoose(input.camera)
       if (!cam) return { text: `Built the set (${set.objects.length} objects). Use render_preview with a camera and the reference to compare it with the photo.${warn}` }
       const cmp = await compare(s, sc, cam, typeof input.reference === 'string' ? input.reference : undefined)
       return { text: `Built the set (${set.objects.length} objects).${warn}\n${cmp.text}`, images: cmp.images }
+    }
+    case 'search_models': {
+      if (!s.models) throw new Error('Model search is not available here')
+      const found = await s.models.search(String(input.query ?? ''), Number(input.limit) || 12)
+      if (!found.length) return { text: 'No Poly Haven models match. Try simpler words, or build it from shapes.' }
+      const images: { mime: string; data: string }[] = []
+      let shown = ''
+      if (input.pictures === true) {
+        const thumbs = await Promise.all(found.slice(0, 6).map((m) => s.models!.thumbnail(m.id)))
+        const ids: string[] = []
+        thumbs.forEach((t, i) => {
+          if (!t) return
+          images.push({ mime: 'image/png', data: t.toString('base64') })
+          ids.push(found[i].id)
+        })
+        shown = ids.join(', ')
+      }
+      return {
+        text: `Poly Haven models (free, CC0):\n${JSON.stringify(found, null, 1)}${shown ? `\nPictures, in order: ${shown}` : ''}`,
+        ...(images.length ? { images } : {})
+      }
     }
     case 'list_references': {
       const sc = resolveScene(s, input)

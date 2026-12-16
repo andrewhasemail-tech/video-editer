@@ -117,6 +117,14 @@ describe('agent hub over MCP', () => {
         return { png: Buffer.from('png'), engine: 'none' }
       },
       shrinkImage: (data) => ({ data, mime: 'image/jpeg', width: 400, height: 800, origWidth: 816, origHeight: 1456 }),
+      models: {
+        search: async (q) => (q.includes('chair') ? [{ id: 'armchair_01', name: 'Armchair 01', categories: ['furniture'], tags: ['chair'], size: [0.8, 0.9, 1] }] : []),
+        thumbnail: async () => Buffer.from('thumb'),
+        fetchModel: async (id) => {
+          if (id !== 'armchair_01') throw new Error('Poly Haven answered 404')
+          return `/cache/${id}/1k/${id}_1k.gltf`
+        }
+      },
       exportShot: async () => ({ folder: '/x', files: [] }),
       blenderAvailable: async () => true,
       broadcast: (ch) => void events.push(ch),
@@ -209,6 +217,35 @@ describe('agent hub over MCP', () => {
     expect(text).toContain('Second: the reference photo')
     // Portrait photo: rendered tall, not 16:9.
     expect(renders.at(-1)).toEqual({ width: 574, height: 1024 })
+    await client.close()
+  })
+
+  it('finds Poly Haven models and builds them, with boxes for ones it cannot get', async () => {
+    await hub.updateSettings({ autoApplyBlender: true })
+    const client = await connect(stored.mcpToken!)
+    const found = (await client.callTool({ name: 'search_models', arguments: { query: 'wooden chair', pictures: true } })) as { content: { type: string; text?: string }[] }
+    expect(found.content.find((c) => c.type === 'text')!.text).toContain('armchair_01')
+    expect(found.content.filter((c) => c.type === 'image')).toHaveLength(1)
+    const r = (await client.callTool({
+      name: 'build_environment',
+      arguments: {
+        summary: 'A lounge',
+        objects: [
+          { name: 'Chair', shape: 'model', model: 'armchair_01', pos: [0, 0, 0.5], size: [0.8, 0.9, 1], color: [0.5, 0.5, 0.5] },
+          { name: 'Sofa', shape: 'model', model: 'sofa_99', pos: [2, 0, 0.5], size: [2, 0.9, 1], color: [0.5, 0.5, 0.5] },
+          { name: 'Sneaky', shape: 'model', model: 'armchair_01', file: '/etc/passwd', pos: [4, 0, 0.5], size: [1, 1, 1], color: [0.5, 0.5, 0.5] }
+        ]
+      }
+    })) as { content: { type: string; text?: string }[] }
+    const objs = (built[0] as unknown as { objects: { name: string; shape: string; file?: string }[] }).objects
+    expect(objs.map((o) => [o.name, o.shape, o.file])).toEqual([
+      ['Chair', 'model', '/cache/armchair_01/1k/armchair_01_1k.gltf'],
+      ['Sofa', 'box', undefined],
+      ['Sneaky', 'model', '/cache/armchair_01/1k/armchair_01_1k.gltf']
+    ])
+    const text = r.content.find((c) => c.type === 'text')!.text!
+    expect(text).toContain('Models from Poly Haven: armchair_01')
+    expect(text).toContain('sofa_99 (Poly Haven answered 404)')
     await client.close()
   })
 

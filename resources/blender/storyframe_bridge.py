@@ -119,6 +119,45 @@ def add_box(scene, box):
     return obj
 
 
+def add_model(scene, item):
+    """Imports a downloaded glTF model, fits it in the object's box keeping its proportions and stands it on the box's floor."""
+    before = set(bpy.data.objects)
+    bpy.ops.import_scene.gltf(filepath=item["file"])
+    new = [o for o in bpy.data.objects if o not in before]
+    if not new:
+        raise RuntimeError("the model file had nothing in it")
+    for o in new:
+        if o.name not in scene.collection.objects and not any(o.name in c.objects for c in scene.collection.children_recursive):
+            scene.collection.objects.link(o)
+    bpy.context.view_layer.update()
+    lo, hi = [math.inf] * 3, [-math.inf] * 3
+    for o in new:
+        if o.type != "MESH":
+            continue
+        for corner in o.bound_box:
+            w = o.matrix_world @ Vector(corner)
+            for i in range(3):
+                lo[i], hi[i] = min(lo[i], w[i]), max(hi[i], w[i])
+    if lo[0] == math.inf:
+        lo, hi = [0.0] * 3, [1.0] * 3
+    holder = bpy.data.objects.new(item["name"], None)
+    holder.empty_display_size = 0.25
+    scene.collection.objects.link(holder)
+    centre = Vector(((lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, lo[2]))
+    for o in new:
+        if o.parent is None:
+            o.parent = holder
+            o.matrix_parent_inverse.identity()
+            o.location -= centre
+    dims = [max(hi[i] - lo[i], 1e-6) for i in range(3)]
+    sx, sy, sz = item["size"]
+    k = min(sx / dims[0], sy / dims[1], sz / dims[2])
+    holder.scale = (k, k, k)
+    holder.location = (item["pos"][0], item["pos"][1], item["pos"][2] - sz / 2)
+    holder.rotation_euler = (0.0, 0.0, math.radians(item.get("rotation", 0.0)))
+    return [round(d * k, 3) for d in dims]
+
+
 def set_world(scene, sky=(0.05, 0.06, 0.09), sun=None):
     sun = sun or {"elevation": 40, "azimuth": 35, "strength": 3.0}
     old = bpy.data.objects.get("Sun")
@@ -162,16 +201,34 @@ def build_set(args):
         if obj.type == "CAMERA" and obj.name.startswith(CAMERA_PREFIX):
             continue
         bpy.data.objects.remove(obj)
-    for coll in (bpy.data.meshes, bpy.data.materials, bpy.data.lights):
+    for coll in (bpy.data.meshes, bpy.data.materials, bpy.data.lights, bpy.data.images):
         for block in list(coll):
             if block.users == 0:
                 coll.remove(block)
     spec = args["set"]
+    failed, models = [], {}
     for item in spec.get("objects", []):
+        if item.get("shape") == "model" and item.get("file"):
+            try:
+                models[item["name"]] = add_model(scene, item)
+                continue
+            except Exception as e:  # A broken download still leaves something the right size in its place.
+                failed.append(f"{item['name']}: {e}")
+                item = dict(item, shape="box")
         add_box(scene, item)
     set_world(scene, spec.get("sky") or (0.05, 0.06, 0.09), spec.get("sun"))
+    if any(item.get("shape") == "model" for item in spec.get("objects", [])):
+        try:
+            bpy.ops.file.pack_all()  # The .blend carries its textures, so it opens on any computer.
+        except Exception:
+            pass
     save()
-    return {"objects": len(spec.get("objects", []))}
+    out = {"objects": len(spec.get("objects", []))}
+    if models:
+        out["models"] = models
+    if failed:
+        out["failed"] = failed
+    return out
 
 
 def open_set(path, starter=None):

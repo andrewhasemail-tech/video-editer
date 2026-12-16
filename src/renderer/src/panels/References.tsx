@@ -8,7 +8,7 @@ type Ref = { file: string; url: string }
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e)).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 
 export const GENERATE_PROMPT = (file: string): string =>
-  `Build a blockout set in Blender for this scene that matches the reference picture "${file}" (attached). Work out the layout, the main surfaces and props, the sky and the light, then use build_environment. Afterwards render_preview from a camera that matches the picture's viewpoint, and tell me what you built.`
+  `Build a blockout set in Blender for this scene that matches the reference picture "${file}" (attached). Work out the layout, the main surfaces and props, the sky and the light, then use build_environment. For props such as furniture, plants or vehicles, use search_models to find free Poly Haven models. Afterwards render_preview from a camera that matches the picture's viewpoint, and tell me what you built.`
 
 /** The scene's reference pictures: a strip of thumbnails, a large view with zoom and pan, and actions. */
 export function ReferencesPanel({ api }: IDockviewPanelProps): ReactNode {

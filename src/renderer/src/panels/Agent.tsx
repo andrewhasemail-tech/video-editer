@@ -171,6 +171,11 @@ function describe(p: Proposal): ReactNode {
         <>
           <b>Build a set with {p.set.objects.length} objects</b>
           <p className="small">{p.summary}</p>
+          {p.set.objects.some((o) => o.shape === 'model') && (
+            <p className="small muted">
+              Models from Poly Haven (free): {[...new Set(p.set.objects.filter((o) => o.shape === 'model').map((o) => o.model))].join(', ')}
+            </p>
+          )}
         </>
       )
     case 'edit':
