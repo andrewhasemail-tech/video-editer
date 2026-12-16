@@ -45,9 +45,11 @@ export class Stage {
   private held = new Set<string>()
   private fast = false
   /** How fast the keys and buttons move and turn the camera: 1 is normal, 0.1 a crawl, 10 very fast. */
-  speed = 1
+  lookSpeed = 1
+  /** How fast moving goes, separately from turning. */
+  moveSpeed = 1
   /** Called when [ or ] changes the speed. */
-  onSpeedKey: (speed: number) => void = () => {}
+  onSpeedKey: (kind: 'look' | 'move', speed: number) => void = () => {}
   private last = performance.now()
   private frame = 0
   private resize: ResizeObserver
@@ -113,10 +115,17 @@ export class Stage {
 
   private keyDown = (e: KeyboardEvent): void => {
     const k = e.key.toLowerCase()
+    // [ ] change the move speed, , . the look speed.
     if ((k === '[' || k === ']') && !e.ctrlKey && !e.metaKey && !e.altKey) {
       e.preventDefault()
-      this.speed = stepSpeed(this.speed, k === ']' ? 1 : -1)
-      this.onSpeedKey(this.speed)
+      this.moveSpeed = stepSpeed(this.moveSpeed, k === ']' ? 1 : -1)
+      this.onSpeedKey('move', this.moveSpeed)
+      return
+    }
+    if ((k === ',' || k === '.') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault()
+      this.lookSpeed = stepSpeed(this.lookSpeed, k === '.' ? 1 : -1)
+      this.onSpeedKey('look', this.lookSpeed)
       return
     }
     if (!FLY_KEYS.has(k) || e.ctrlKey || e.metaKey || e.altKey) return
@@ -136,12 +145,12 @@ export class Stage {
 
   private fly(dt: number): void {
     if (!this.held.size) return
-    const turn = (this.fast ? 90 : 40) * this.speed * dt
+    const turn = (this.fast ? 90 : 40) * this.lookSpeed * dt
     if (this.held.has('arrowleft')) this.look(turn, 0)
     if (this.held.has('arrowright')) this.look(-turn, 0)
     if (this.held.has('arrowup')) this.look(0, turn)
     if (this.held.has('arrowdown')) this.look(0, -turn)
-    const speed = (this.fast ? 6 : 2) * this.speed * dt
+    const speed = (this.fast ? 6 : 2) * this.moveSpeed * dt
     const forward = new THREE.Vector3()
     this.camera.getWorldDirection(forward)
     forward.y = 0
@@ -212,8 +221,8 @@ export class Stage {
     const target = this.controls.target
     const offset = this.camera.position.clone().sub(target)
     const dist = offset.length()
-    const step = Math.max(0.05, dist * 0.02) * this.speed
-    const deg = 1.5 * this.speed
+    const step = Math.max(0.05, dist * 0.02) * this.moveSpeed
+    const deg = 1.5 * this.lookSpeed
     const forward = new THREE.Vector3()
     this.camera.getWorldDirection(forward)
     const right = new THREE.Vector3().crossVectors(forward, this.camera.up).normalize()
@@ -246,21 +255,21 @@ export class Stage {
       }
       case 'orbitLeft':
       case 'orbitRight': {
-        offset.applyAxisAngle(new THREE.Vector3(0, 1, 0), (action === 'orbitLeft' ? -1 : 1) * THREE.MathUtils.degToRad(2 * this.speed))
+        offset.applyAxisAngle(new THREE.Vector3(0, 1, 0), (action === 'orbitLeft' ? -1 : 1) * THREE.MathUtils.degToRad(2 * this.lookSpeed))
         this.camera.position.copy(target).add(offset)
         break
       }
       case 'orbitUp':
       case 'orbitDown': {
         const s = new THREE.Spherical().setFromVector3(offset)
-        s.phi = THREE.MathUtils.clamp(s.phi + (action === 'orbitUp' ? 1 : -1) * THREE.MathUtils.degToRad(2 * this.speed), 0.05, Math.PI - 0.05)
+        s.phi = THREE.MathUtils.clamp(s.phi + (action === 'orbitUp' ? 1 : -1) * THREE.MathUtils.degToRad(2 * this.lookSpeed), 0.05, Math.PI - 0.05)
         this.camera.position.copy(target).add(new THREE.Vector3().setFromSpherical(s))
         break
       }
       case 'in':
       case 'out': {
         if (action === 'in' && dist < 0.3) break
-        offset.multiplyScalar(action === 'in' ? 1 - 0.04 * this.speed : 1 + 0.04 * this.speed)
+        offset.multiplyScalar(action === 'in' ? 1 - 0.04 * this.moveSpeed : 1 + 0.04 * this.moveSpeed)
         this.camera.position.copy(target).add(offset)
         break
       }

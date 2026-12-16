@@ -37,10 +37,17 @@ export function ViewportPanel({ api, containerApi }: IDockviewPanelProps): React
   const [blender, setBlender] = useState<BlenderStatus>({ state: 'stopped' })
   const [setState, setSetState] = useState<SetState>({ kind: 'starter' })
   const [lens, setLens] = useState(35)
-  const [speed, setSpeed] = useState(() => Number(localStorage.getItem('storyframe.camSpeed')) || 1)
+  const [lookSpeed, setLookSpeed] = useState(() => Number(localStorage.getItem('storyframe.lookSpeed')) || 1)
+  const [moveSpeed, setMoveSpeed] = useState(
+    () => Number(localStorage.getItem('storyframe.moveSpeed')) || Number(localStorage.getItem('storyframe.camSpeed')) || 1
+  )
   useEffect(() => {
-    localStorage.setItem('storyframe.camSpeed', String(speed))
-    if (stage.current) stage.current.speed = speed
+    localStorage.setItem('storyframe.lookSpeed', String(lookSpeed))
+    localStorage.setItem('storyframe.moveSpeed', String(moveSpeed))
+    if (stage.current) {
+      stage.current.lookSpeed = lookSpeed
+      stage.current.moveSpeed = moveSpeed
+    }
   })
   const [playing, setPlaying] = useState(false)
   const [progress, setProgress] = useState(0)
@@ -87,7 +94,7 @@ export function ViewportPanel({ api, containerApi }: IDockviewPanelProps): React
     }
     s.onUserMove = () => setProgress(0)
     stage.current = s
-    s.onSpeedKey = setSpeed
+    s.onSpeedKey = (kind, v) => (kind === 'look' ? setLookSpeed(v) : setMoveSpeed(v))
     return () => {
       s.dispose()
       stage.current = null
@@ -415,7 +422,7 @@ export function ViewportPanel({ api, containerApi }: IDockviewPanelProps): React
         )}
         {!glError && sceneId && !render && (
           <div className="cam-pads">
-            <div className="cam-pad look" title="Turn the camera where it stands. Keys: the arrow keys (click the view first)">
+            <div className="cam-pad look" title="Turn the camera where it stands. Keys: the arrow keys; , and . change the look speed (click the view first)">
               <span className="pad-name">Look ←↑↓→</span>
               {nb('lookUp', '▲', 'Tilt up (↑)', 'up')}
               {nb('lookLeft', '◀', 'Pan left (←)', 'left')}
@@ -424,7 +431,7 @@ export function ViewportPanel({ api, containerApi }: IDockviewPanelProps): React
             </div>
             <div
               className="cam-pad"
-              title="Move the camera. Keys: W S forward and back, A D left and right, E Q up and down; Shift goes faster, [ and ] change the speed (click the view first)"
+              title="Move the camera. Keys: W S forward and back, A D left and right, E Q up and down; Shift goes faster, [ and ] change the move speed (click the view first)"
             >
               <span className="pad-name">Move WASD QE</span>
               {nb('forward', 'W', 'Forward (W)', 'up')}
@@ -490,18 +497,33 @@ export function ViewportPanel({ api, containerApi }: IDockviewPanelProps): React
           />
           <span className="small mono">{lens}mm</span>
         </label>
-        <label className="lens" title="How fast the Look and Move controls and keys drive the camera. Keys: [ slower, ] faster (click the view first)">
-          <span className="muted small">Speed</span>
+        <label className="lens" title="How fast the Look controls and keys go. Keys: , slower, . faster (click the view first)">
+          <span className="muted small">Look</span>
           <input
             type="range"
             min={0}
             max={SPEEDS.length - 1}
             step={1}
-            value={SPEEDS.indexOf(speed) >= 0 ? SPEEDS.indexOf(speed) : SPEEDS.indexOf(1)}
-            onChange={(e) => setSpeed(SPEEDS[Number(e.target.value)])}
-            aria-label="Camera speed"
+            value={SPEEDS.indexOf(lookSpeed) >= 0 ? SPEEDS.indexOf(lookSpeed) : SPEEDS.indexOf(1)}
+            onChange={(e) => setLookSpeed(SPEEDS[Number(e.target.value)])}
+            aria-label="Look speed"
+            className="speed"
           />
-          <span className="small mono">{speed}×</span>
+          <span className="small mono">{lookSpeed}×</span>
+        </label>
+        <label className="lens" title="How fast the Move controls and keys go. Keys: [ slower, ] faster (click the view first)">
+          <span className="muted small">Move</span>
+          <input
+            type="range"
+            min={0}
+            max={SPEEDS.length - 1}
+            step={1}
+            value={SPEEDS.indexOf(moveSpeed) >= 0 ? SPEEDS.indexOf(moveSpeed) : SPEEDS.indexOf(1)}
+            onChange={(e) => setMoveSpeed(SPEEDS[Number(e.target.value)])}
+            aria-label="Move speed"
+            className="speed"
+          />
+          <span className="small mono">{moveSpeed}×</span>
         </label>
         <span className="spacer" />
         {auto ? (
