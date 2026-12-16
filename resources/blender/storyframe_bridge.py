@@ -301,6 +301,26 @@ def engines():
     return names + ["CYCLES"]
 
 
+def fast_cycles(scene, samples):
+    """Cycles on the CPU, tuned for blockout sets: few samples, denoised, short light paths."""
+    c = scene.cycles
+    c.device = "CPU"
+    c.samples = samples
+    for name, value in (("use_adaptive_sampling", True), ("adaptive_threshold", 0.1), ("max_bounces", 3), ("diffuse_bounces", 2),
+                        ("glossy_bounces", 1), ("transmission_bounces", 2), ("transparent_max_bounces", 4), ("caustics_reflective", False),
+                        ("caustics_refractive", False), ("use_denoising", True)):
+        try:
+            setattr(c, name, value)
+        except Exception:
+            pass
+    try:
+        c.denoiser = "OPENIMAGEDENOISE"
+    except Exception:
+        pass
+    # Keep the scene loaded between frames of an animation instead of rebuilding it each frame.
+    scene.render.use_persistent_data = True
+
+
 def render_frame(args):  # noqa: C901
     require_open(args)
     scene = bpy.context.scene
@@ -320,8 +340,7 @@ def render_frame(args):  # noqa: C901
             try:
                 scene.render.engine = engine
                 if engine == "CYCLES":
-                    scene.cycles.samples = 16
-                    scene.cycles.device = "CPU"
+                    fast_cycles(scene, 16)
                 bpy.ops.render.render(write_still=True)
                 if os.path.exists(args["out"]):
                     used = engine
@@ -358,6 +377,8 @@ def set_video_output(scene, crf):
 QUALITY = {
     # Draft: Workbench solid shading, quick on any GPU. Final: EEVEE with modest samples.
     "draft": {"engine": "BLENDER_WORKBENCH", "size": (960, 540), "crf": "MEDIUM"},
+    # Quick: Workbench at 720p, for an AI video generator's motion reference.
+    "quick": {"engine": "BLENDER_WORKBENCH", "size": (1280, 720), "crf": "HIGH"},
     "final": {"engine": None, "size": (1280, 720), "crf": "HIGH"},
 }
 
@@ -392,11 +413,10 @@ def render_take(args):
         engine = args.get("engine") or q["engine"] or engines()[0]
         r.engine = engine
         if engine == "CYCLES":
-            scene.cycles.samples = 8
-            scene.cycles.device = "CPU"
+            fast_cycles(scene, 8)
         elif engine.startswith("BLENDER_EEVEE"):
             try:
-                scene.eevee.taa_render_samples = 16
+                scene.eevee.taa_render_samples = 8
             except Exception:
                 pass
         set_video_output(scene, q["crf"])

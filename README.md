@@ -56,7 +56,10 @@ On Windows, `powershell -ExecutionPolicy Bypass -File scripts\desktop-shortcut.p
 - **Export shot:** renders one shot into its own folder, `Scenes/<scene>/Shots/4A/`, ready for an
   AI video generator: `animation.mp4` (the Blender move), `first_frame.png`, `last_frame.png`
   (optional, "Last frame too") and `shot.json` (description, lens, move, length, camera keys,
-  script line). Agents can do it too with the `export_shot` and `list_shot_exports` tools.
+  script line). **Quick** (the default) renders the move in plain grey shading, several times
+  faster and fine on a computer without a graphics card; **Full** renders it lit. The video is
+  written with its index at the front, so video generators can read its length. Agents can do
+  it too with the `export_shot` and `list_shot_exports` tools.
 - **Blender:** Storyframe finds Blender (or **Find Blender…** points to it) and runs it in the
   background with `resources/blender/storyframe_bridge.py`, talking over a local socket with a
   random token. Each scene gets `Scenes/<scene>/set.blend`, started from a simple blockout, and

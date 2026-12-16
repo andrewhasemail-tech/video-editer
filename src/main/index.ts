@@ -4,13 +4,14 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { findNode } from '../shared/binder'
 import { shotsToCsv, shotsToHtml, type Shot } from '../shared/shots'
-import type { BlenderStatus, ProjectMeta, Take, TakeQuality } from '../shared/types'
+import type { BlenderStatus, ExportQuality, ProjectMeta, Take, TakeQuality } from '../shared/types'
 import { STARTER_SET, roundKey, parseKey, type CamKey, type ShotCamera } from '../shared/camera'
 import { shotLabel } from '../shared/shots'
 import { BlenderBridge, blenderLaunch, findBlender } from './blender'
 import * as project from './project'
 import { AgentHub, type StoredAgentSettings } from './agent/hub'
 import { PhoneLink } from './phone'
+import { faststart } from './mp4'
 import { listReferenceFiles, referencesDir } from './agent/tools'
 import type { ProviderId } from '../shared/agent'
 
@@ -50,6 +51,7 @@ function metaFor(root: string): ProjectMeta {
 
 interface Settings {
   blenderPath?: string
+  eeveeBroken?: boolean
   agent?: StoredAgentSettings
 }
 const settingsFile = (): string => path.join(app.getPath('userData'), 'settings.json')
@@ -69,7 +71,13 @@ const bridgeScript = (): string => path.join(app.getAppPath(), 'resources', 'ble
 let bridge: BlenderBridge | null = null
 let blenderPath: string | null = null
 /** Set once EEVEE has crashed Blender here (no usable GPU driver); renders then use Cycles. */
+/** EEVEE (and Workbench) crashed Blender on this computer, so renders go straight to Cycles. Kept in settings. */
 let eeveeBroken = false
+let workbenchBroken = false
+const markEeveeBroken = (): void => {
+  eeveeBroken = true
+  void readSettings().then((s) => writeSettings({ ...s, eeveeBroken: true }))
+}
 
 function broadcast(s: BlenderStatus): void {
   for (const w of BrowserWindow.getAllWindows()) w.webContents.send('blenderStatus', { ...s, path: blenderPath ?? undefined })
@@ -140,7 +148,7 @@ async function renderFrameFor(root: string, sceneId: string, rawKey: CamKey): Pr
     } catch (err) {
       // EEVEE can take Blender down on machines without a working GPU driver; Cycles on the CPU still works.
       if (eeveeBroken || !/Blender stopped/.test(String(err))) throw err
-      eeveeBroken = true
+      markEeveeBroken()
       result = await render('CYCLES')
     }
     return { png: await fs.readFile(out), engine: result.engine }
@@ -169,7 +177,7 @@ function setPath(root: string, sceneId: string): string {
 }
 
 /** Set when the IPC handlers are registered; the agent's export_shot tool uses it too. */
-let exportShotFor: (root: string, sceneId: string, shotId: string, opts: { lastStill?: boolean; quality?: TakeQuality }) => Promise<{ folder: string; files: string[] }> = async () => {
+let exportShotFor: (root: string, sceneId: string, shotId: string, opts: { lastStill?: boolean; quality?: ExportQuality }) => Promise<{ folder: string; files: string[] }> = async () => {
   throw new Error('Not ready yet')
 }
 
@@ -449,7 +457,7 @@ function registerIpc(): void {
   )
 
   /** Mirrors the shot cameras into Blender and renders one shot's move to a temporary .mp4, which `use` then files. */
-  async function renderShotMove<T>(root: string, sceneId: string, shotId: string, q: TakeQuality, use: (r: { file: string; engine: string; label: string; camera: ShotCamera }) => Promise<T>): Promise<T> {
+  async function renderShotMove<T>(root: string, sceneId: string, shotId: string, q: TakeQuality | 'quick', use: (r: { file: string; engine: string; label: string; camera: ShotCamera }) => Promise<T>): Promise<T> {
     const b = await getBridge()
     if (!b) throw new Error('Blender is not installed, or Storyframe cannot find it')
     // Mirror the cameras first, so the render uses the shot's latest keys.
@@ -473,14 +481,20 @@ function registerIpc(): void {
       b.request('render_take', { blend, starter: STARTER_SET, camera: `SF_${label}`, out_dir: outDir, quality: q, engine, job }, 4 * 3600_000)
     try {
       let result: { file: string; engine: string }
+      // Draft and quick use Workbench, which runs on integrated graphics even where EEVEE crashes.
+      const workbench = q === 'draft' || q === 'quick'
+      const broken = workbench ? workbenchBroken : eeveeBroken
       try {
-        result = await render(process.env.STORYFRAME_TEST_RENDER_ENGINE || (eeveeBroken ? 'CYCLES' : undefined))
+        result = await render(process.env.STORYFRAME_TEST_RENDER_ENGINE || (broken ? 'CYCLES' : undefined))
       } catch (err) {
         // A GPU engine (EEVEE or Workbench) crashed Blender: fall back to Cycles on the CPU.
-        if (eeveeBroken || !/Blender stopped \(exit code (?!0|null|none)/.test(String(err))) throw err
-        eeveeBroken = true
+        if (broken || !/Blender stopped \(exit code (?!0|null|none)/.test(String(err))) throw err
+        if (workbench) workbenchBroken = true
+        else markEeveeBroken()
         result = await render('CYCLES')
       }
+      // Blender writes the MP4's index last; put it first so video tools can read the length.
+      if (/\.(mp4|mov)$/i.test(result.file)) await fs.writeFile(result.file, faststart(await fs.readFile(result.file)))
       return await use({ ...result, label, camera })
     } finally {
       jobs.delete(job)
@@ -499,8 +513,8 @@ function registerIpc(): void {
 
   // Export a shot as one folder an AI video generator (or the agent driving one) can load:
   // Scenes/<scene>/Shots/<label>/ with animation.mp4, first_frame.png, last_frame.png (optional) and shot.json.
-  exportShotFor = async (root: string, sceneId: string, shotId: string, opts: { lastStill?: boolean; quality?: TakeQuality }) => {
-    const q: TakeQuality = opts?.quality === 'draft' ? 'draft' : 'final'
+  exportShotFor = async (root: string, sceneId: string, shotId: string, opts: { lastStill?: boolean; quality?: ExportQuality }) => {
+    const q: ExportQuality = opts?.quality === 'final' ? 'final' : 'quick'
     return renderShotMove(root, sceneId, shotId, q, async ({ file, label, camera, engine }) => {
       const stills: [string, CamKey][] = [['first_frame.png', camera.start]]
       if (opts?.lastStill) stills.push(['last_frame.png', camera.end ?? camera.start])
@@ -523,7 +537,7 @@ function registerIpc(): void {
           scene: { number: project.sceneNumber(meta, sceneId), title: node?.title ?? '', synopsis: node?.kind === 'scene' ? (node.synopsis ?? '') : '' },
           shot: { label, description: shot?.description ?? '', type: shot?.type ?? '', lens_mm: shot?.lens ?? camera.start.lens, move: shot?.move ?? '', length_seconds: shot?.length ?? 0, notes: shot?.notes ?? '', script_line: shot?.quote ?? '' },
           camera: { start: camera.start, end: camera.end ?? null, recorded_by_hand: !!camera.path, units: 'Blender metres, Z up' },
-          video: { width: q === 'final' ? 1280 : 960, height: q === 'final' ? 720 : 540, fps: 24, aspect: '16:9', quality: q, engine },
+          video: { width: 1280, height: 720, fps: 24, aspect: '16:9', quality: q, engine },
           files,
           exported_at: new Date().toISOString()
         }
@@ -532,7 +546,7 @@ function registerIpc(): void {
       })
     })
   }
-  ipcMain.handle('exportShot', (_e, root: string, sceneId: string, shotId: string, opts: { lastStill?: boolean; quality?: TakeQuality }) => exportShotFor(root, sceneId, shotId, opts))
+  ipcMain.handle('exportShot', (_e, root: string, sceneId: string, shotId: string, opts: { lastStill?: boolean; quality?: ExportQuality }) => exportShotFor(root, sceneId, shotId, opts))
 
   ipcMain.handle('revealExport', async (_e, root: string, sceneId: string, label: string) => {
     if (!/^[A-Za-z0-9]+$/.test(label)) return
@@ -659,6 +673,7 @@ app.whenReady().then(() => {
   serveRenderer()
   registerIpc()
   void hub.init()
+  void readSettings().then((s) => void (eeveeBroken ||= !!s.eeveeBroken))
   createWindow()
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()

@@ -36,7 +36,7 @@ npm test             # vitest
 powershell -ExecutionPolicy Bypass -File scripts\desktop-shortcut.ps1   # Windows desktop shortcut
 ```
 
-Expected test results are 43 passed and 2 skipped on Linux, and 42 passed and 3 skipped on
+Expected test results are 46 passed and 2 skipped on Linux, and 45 passed and 3 skipped on
 Windows, where the fake-claude script test is skipped.
 
 The Blender tests run only when `STORYFRAME_TEST_BPY_PYTHON` points at a Python that has the
@@ -118,7 +118,9 @@ shot's position in the list, not from storage.
 
 The Export shot button, or the `export_shot` tool, writes `Scenes/<scene>/Shots/<label>/`:
 
-- `animation.mp4`: the camera move rendered in Blender (1280×720 final, or 960×540 draft, at 24 fps)
+- `animation.mp4`: the camera move rendered in Blender at 1280×720, 24 fps. **Quick** (the default) uses Workbench grey
+  shading and is fast on any computer; **Full** uses EEVEE, or Cycles on the CPU where EEVEE crashes. The MP4 is
+  rewritten "fast start" (`src/main/mp4.ts`, index before the data) so video tools can read its length
 - `first_frame.png`
 - `last_frame.png`: optional
 - `shot.json`:

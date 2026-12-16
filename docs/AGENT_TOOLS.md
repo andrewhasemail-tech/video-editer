@@ -52,7 +52,7 @@ claude mcp add --transport http storyframe http://127.0.0.1:47321/mcp --header "
 | `build_environment` | Builds a blockout set in Blender from boxes (`pos` is the centre, `size` the full width, depth and height, plus `rotation` in degrees and `color` in linear RGB), a sky colour and a sun. It replaces the set and keeps the shot cameras. Use it to turn a reference picture into a rough layout |
 | `list_references` / `view_reference` | Lists the scene's reference pictures, or shows one to you |
 | `render_preview` | Renders one frame in Blender from a shot's camera or from a camera key you give |
-| `export_shot` | Renders a shot into `Scenes/<scene>/Shots/<label>/` (see below). This can take minutes |
+| `export_shot` | Renders a shot into `Scenes/<scene>/Shots/<label>/` (see below). `quality`: `quick` (default, grey shading, fast) or `final` (lit, slow without a graphics card) |
 | `list_shot_exports` | Lists the exported shot folders with their full paths and shot.json details |
 | `suggest_edit` | Suggests replacing one exact passage of the scene text with new words. The passage must appear exactly once |
 
@@ -83,7 +83,7 @@ and Rack focus.
 
 `Scenes/<NN Title>/Shots/<label>/` holds:
 
-- `animation.mp4`: the camera move through the blockout set, 24 fps, 16:9 (1280×720 final)
+- `animation.mp4`: the camera move through the blockout set, H.264, 24 fps, 1280×720, fast start
 - `first_frame.png`: the opening frame
 - `last_frame.png`: only if asked for (`last_frame: true`) or the shot has an end key
 - `shot.json`: everything about the shot:

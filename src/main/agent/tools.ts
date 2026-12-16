@@ -29,7 +29,7 @@ export interface ToolServices {
   /** Files a proposal; returns its id and whether it was applied at once. */
   propose(root: string, sceneId: string, body: ProposalBody, source: string): Promise<{ id: string; auto: boolean }>
   /** Renders a shot's export folder; see the export_shot tool. */
-  exportShot(root: string, sceneId: string, shotId: string, opts: { lastStill: boolean }): Promise<{ folder: string; files: string[] }>
+  exportShot(root: string, sceneId: string, shotId: string, opts: { lastStill: boolean; quality?: 'quick' | 'final' }): Promise<{ folder: string; files: string[] }>
 }
 
 const vec3 = { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 }
@@ -146,7 +146,7 @@ export const TOOL_DEFS = [
     name: 'export_shot',
     description:
       "Renders a shot that has a camera into its own folder, Scenes/<scene>/Shots/<label>/, ready to load into an AI video generator: animation.mp4 (the camera move from Blender), first_frame.png, last_frame.png when last_frame is true, and shot.json (description, lens, move, length, camera keys, the script line). Returns the folder's full path. Rendering can take minutes.",
-    input_schema: { type: 'object', properties: { scene_id: sceneId, shot: { type: 'string', description: 'Shot label like 4B, or its id.' }, last_frame: { type: 'boolean', description: 'Also render the last frame of the move (default: only if the shot has an end key).' } }, required: ['shot'] }
+    input_schema: { type: 'object', properties: { scene_id: sceneId, shot: { type: 'string', description: 'Shot label like 4B, or its id.' }, last_frame: { type: 'boolean', description: 'Also render the last frame of the move (default: only if the shot has an end key).' }, quality: { type: 'string', enum: ['quick', 'final'], description: 'quick (default): plain grey shading, fast on any computer and enough as a motion reference. final: lit, much slower without a graphics card.' } }, required: ['shot'] }
   },
   {
     name: 'list_shot_exports',
@@ -303,7 +303,7 @@ async function run(s: ToolServices, name: string, input: Record<string, unknown>
       const { shot, label } = findShot(shots, sc.number, input.shot)
       if (!shot.camera) throw new Error(`Shot ${label} has no camera yet. Set one with set_shot_camera first.`)
       const last = typeof input.last_frame === 'boolean' ? input.last_frame : !!shot.camera.end
-      const r = await s.exportShot(sc.root, sc.id, shot.id, { lastStill: last })
+      const r = await s.exportShot(sc.root, sc.id, shot.id, { lastStill: last, quality: input.quality === 'final' ? 'final' : 'quick' })
       return { text: `Exported shot ${label} to ${r.folder}\nFiles: ${r.files.join(', ')}` }
     }
     case 'list_shot_exports': {

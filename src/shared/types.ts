@@ -38,6 +38,8 @@ export interface BlenderStatus {
 }
 
 export type TakeQuality = 'draft' | 'final'
+/** Quick: Workbench at 720p, fast on any computer. Full: lit like a final take. */
+export type ExportQuality = 'quick' | 'final'
 
 /** A rendered take of a shot's camera move, listed in Scenes/<scene>/takes.json. */
 export interface Take {
@@ -106,7 +108,7 @@ export interface StoryframeApi {
   agentSetKey(provider: ProviderId, key: string | null): Promise<void>
   agentModels(provider: ProviderId): Promise<string[]>
   /** Renders the shot into Scenes/<scene>/Shots/<label>/: animation.mp4, first_frame.png, last_frame.png (optional) and shot.json. */
-  exportShot(root: string, sceneId: string, shotId: string, opts: { lastStill: boolean; quality?: TakeQuality }): Promise<{ folder: string; files: string[] }>
+  exportShot(root: string, sceneId: string, shotId: string, opts: { lastStill: boolean; quality?: ExportQuality }): Promise<{ folder: string; files: string[] }>
   revealExport(root: string, sceneId: string, label: string): Promise<void>
   /** Whether Claude Code is installed here and signed in to the user's claude.ai account. */
   claudeStatus(): Promise<{ status: 'missing' | 'signed_out' | 'ready'; detail: string }>

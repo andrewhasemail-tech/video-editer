@@ -96,13 +96,14 @@ export function ShotsPanel(_: IDockviewPanelProps): ReactNode {
       setRendering(null)
     }
   }
+  const [exportQuality, setExportQuality] = useState<'quick' | 'final'>(() => (localStorage.getItem('storyframe.exportQuality') === 'final' ? 'final' : 'quick'))
   const exportShot = async (shotId: string, label: string, last: boolean): Promise<void> => {
     setTakeError(null)
     setExported(null)
     setRendering({ shotId, quality: 'export' })
     try {
       await flushShots()
-      const r = await window.storyframe.exportShot(root, scene.id, shotId, { lastStill: last })
+      const r = await window.storyframe.exportShot(root, scene.id, shotId, { lastStill: last, quality: exportQuality })
       setExported({ shotId, label, files: r.files })
     } catch (e) {
       const msg = errText(e)
@@ -253,6 +254,20 @@ export function ShotsPanel(_: IDockviewPanelProps): ReactNode {
                         <input type="checkbox" checked={lastStill[s.id] ?? !!s.camera?.end} onChange={(e) => setLastStill((m) => ({ ...m, [s.id]: e.target.checked }))} />
                         Last frame too
                       </label>
+                      <select
+                        className="small"
+                        aria-label="Export quality"
+                        value={exportQuality}
+                        title="Quick: plain grey shading, fast on any computer and enough for a video generator's motion reference. Full: lit like a final take, much slower without a graphics card."
+                        onChange={(e) => {
+                          const v = e.target.value === 'final' ? 'final' : 'quick'
+                          setExportQuality(v)
+                          localStorage.setItem('storyframe.exportQuality', v)
+                        }}
+                      >
+                        <option value="quick">Quick</option>
+                        <option value="final">Full</option>
+                      </select>
                       {exported?.shotId === s.id && (
                         <>
                           <span className="small ok">Saved to Shots/{exported.label}</span>
