@@ -1,3 +1,4 @@
+import type { CamKey } from './camera'
 import type { Shot } from './shots'
 
 export type NodeKind = 'folder' | 'scene'
@@ -28,6 +29,13 @@ export interface ProjectInfo {
   wordCounts: Record<string, number>
 }
 
+export interface BlenderStatus {
+  state: 'missing' | 'stopped' | 'starting' | 'ready' | 'error'
+  version?: string
+  path?: string
+  message?: string
+}
+
 export interface StoryframeApi {
   recentProjects(): Promise<string[]>
   chooseFolder(): Promise<string | null>
@@ -44,4 +52,14 @@ export interface StoryframeApi {
   writeShots(root: string, sceneId: string, shots: Shot[]): Promise<void>
   /** Asks where to save, writes the file, and returns its path (null when cancelled). */
   exportShots(root: string, sceneId: string, format: 'csv' | 'pdf'): Promise<string | null>
+  blenderStatus(): Promise<BlenderStatus>
+  blenderStart(): Promise<BlenderStatus>
+  /** Asks for blender.exe (or Blender.app) and remembers it. */
+  blenderChoose(): Promise<BlenderStatus>
+  onBlenderStatus(cb: (s: BlenderStatus) => void): () => void
+  /** The scene's Blender set as a .glb, created with the starter set the first time; null without Blender. */
+  loadSet(root: string, sceneId: string): Promise<Uint8Array | null>
+  /** Mirrors every shot's camera keys into the scene's .blend; false without Blender. */
+  syncCameras(root: string, sceneId: string): Promise<boolean>
+  renderFrame(root: string, sceneId: string, key: CamKey): Promise<{ image: string; engine: string }>
 }

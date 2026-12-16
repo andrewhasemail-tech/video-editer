@@ -1,9 +1,13 @@
-import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, net, protocol, shell } from 'electron'
+import { pathToFileURL } from 'node:url'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { findNode } from '../shared/binder'
 import { shotsToCsv, shotsToHtml, type Shot } from '../shared/shots'
-import type { ProjectMeta } from '../shared/types'
+import type { BlenderStatus, ProjectMeta } from '../shared/types'
+import { STARTER_SET, roundKey, parseKey, type CamKey } from '../shared/camera'
+import { shotLabel } from '../shared/shots'
+import { BlenderBridge, blenderLaunch, findBlender } from './blender'
 import * as project from './project'
 
 /** The last saved meta per open project root; scene reads and writes resolve file names through it. */
@@ -36,6 +40,74 @@ function metaFor(root: string): ProjectMeta {
   const meta = open.get(root)
   if (!meta) throw new Error('That project is not open')
   return meta
+}
+
+// ---------------------------------------------------------------- settings and Blender
+
+interface Settings {
+  blenderPath?: string
+}
+const settingsFile = (): string => path.join(app.getPath('userData'), 'settings.json')
+async function readSettings(): Promise<Settings> {
+  try {
+    return JSON.parse(await fs.readFile(settingsFile(), 'utf8')) as Settings
+  } catch {
+    return {}
+  }
+}
+async function writeSettings(s: Settings): Promise<void> {
+  await fs.mkdir(path.dirname(settingsFile()), { recursive: true })
+  await project.writeFileAtomic(settingsFile(), JSON.stringify(s, null, 2))
+}
+
+const bridgeScript = (): string => path.join(app.getAppPath(), 'resources', 'blender', 'storyframe_bridge.py')
+let bridge: BlenderBridge | null = null
+let blenderPath: string | null = null
+/** Set once EEVEE has crashed Blender here (no usable GPU driver); renders then use Cycles. */
+let eeveeBroken = false
+
+function broadcast(s: BlenderStatus): void {
+  for (const w of BrowserWindow.getAllWindows()) w.webContents.send('blenderStatus', { ...s, path: blenderPath ?? undefined })
+}
+
+async function getBridge(): Promise<BlenderBridge | null> {
+  if (bridge) return bridge
+  // For automated tests: a Python with Blender's bpy module stands in for Blender.
+  const testPython = process.env.STORYFRAME_TEST_BPY_PYTHON
+  if (testPython) {
+    blenderPath = testPython
+    bridge = new BlenderBridge({ command: testPython, prefix: [], script: bridgeScript() }, broadcast)
+    return bridge
+  }
+  const saved = (await readSettings()).blenderPath
+  blenderPath = saved && (await exists(saved)) ? saved : await findBlender()
+  if (!blenderPath) return null
+  bridge = new BlenderBridge(blenderLaunch(blenderPath, bridgeScript()), broadcast)
+  return bridge
+}
+
+async function blenderStatus(): Promise<BlenderStatus> {
+  const b = await getBridge()
+  if (!b) return { state: 'missing' }
+  return { ...b.status, path: blenderPath ?? undefined }
+}
+
+async function exists(p: string): Promise<boolean> {
+  try {
+    await fs.access(p)
+    return true
+  } catch {
+    return false
+  }
+}
+
+const cacheDir = (): string => path.join(app.getPath('temp'), 'storyframe-cache')
+const cacheFile = (ext: string): string => path.join(cacheDir(), `${Date.now()}-${Math.random().toString(36).slice(2)}.${ext}`)
+
+function setPath(root: string, sceneId: string): string {
+  const node = findNode(metaFor(root).binder, sceneId)
+  if (!node || node.kind !== 'scene' || !node.file) throw new Error('Scene not found')
+  return path.join(root, 'Scenes', node.file, 'set.blend')
 }
 
 function registerIpc(): void {
@@ -131,11 +203,106 @@ function registerIpc(): void {
     return res.filePath
   })
 
+  ipcMain.handle('blenderStatus', () => blenderStatus())
+
+  ipcMain.handle('blenderStart', async () => {
+    const b = await getBridge()
+    if (!b) return { state: 'missing' } satisfies BlenderStatus
+    await b.start().catch(() => undefined)
+    return blenderStatus()
+  })
+
+  ipcMain.handle('blenderChoose', async (e) => {
+    const win = BrowserWindow.fromWebContents(e.sender)!
+    const res = await dialog.showOpenDialog(win, {
+      title: 'Find Blender',
+      properties: ['openFile'],
+      filters: process.platform === 'win32' ? [{ name: 'Blender', extensions: ['exe'] }] : undefined
+    })
+    if (res.canceled || !res.filePaths[0]) return blenderStatus()
+    let chosen = res.filePaths[0]
+    if (process.platform === 'darwin' && chosen.endsWith('.app')) chosen = path.join(chosen, 'Contents', 'MacOS', 'Blender')
+    if (!/blender/i.test(path.basename(chosen))) throw new Error('That file is not Blender. Choose blender.exe in the Blender folder.')
+    await bridge?.stop()
+    bridge = null
+    await writeSettings({ ...(await readSettings()), blenderPath: chosen })
+    return blenderStatus()
+  })
+
+  /** Opens (or creates) the scene's Blender set and returns it as glTF for the preview; null without Blender. */
+  ipcMain.handle('loadSet', async (_e, root: string, sceneId: string) => {
+    const b = await getBridge()
+    if (!b) return null
+    const out = cacheFile('glb')
+    try {
+      await serial(root, async () => {
+        const blend = setPath(root, sceneId)
+        await b.request('export_glb', { blend, starter: STARTER_SET, out }, 120_000)
+      })
+      return new Uint8Array(await fs.readFile(out))
+    } finally {
+      await fs.rm(out, { force: true })
+    }
+  })
+
+  /** Writes every shot's camera keys into the scene's .blend as SF_<label> cameras. */
+  ipcMain.handle('syncCameras', async (_e, root: string, sceneId: string) => {
+    const b = await getBridge()
+    if (!b) return false
+    await serial(root, async () => {
+      const meta = metaFor(root)
+      const n = project.sceneNumber(meta, sceneId)
+      const shots = await project.readShots(root, meta, sceneId)
+      const list = shots
+        .map((s, i) => ({ id: s.id, label: shotLabel(n, i), length: s.length, camera: s.camera }))
+        .filter((s) => s.camera)
+      await b.request('sync_cameras', { blend: setPath(root, sceneId), starter: STARTER_SET, shots: list }, 60_000)
+    })
+    return true
+  })
+
+  /** Renders one frame from a camera key in Blender and returns it as a PNG data URL. */
+  ipcMain.handle('renderFrame', async (_e, root: string, sceneId: string, rawKey: CamKey) => {
+    const key = parseKey(rawKey)
+    if (!key) throw new Error('That camera position is not valid')
+    const b = await getBridge()
+    if (!b) throw new Error('Blender is not installed, or Storyframe cannot find it')
+    const blend = await serial(root, async () => setPath(root, sceneId))
+    const out = cacheFile('png')
+    const render = (engine?: string): Promise<{ engine: string }> =>
+      b.request('render_frame', { blend, starter: STARTER_SET, key: roundKey(key), out, width: 1280, height: 720, engine }, 600_000)
+    try {
+      let result: { engine: string }
+      try {
+        result = await render(eeveeBroken ? 'CYCLES' : undefined)
+      } catch (err) {
+        // EEVEE can take Blender down on machines without a working GPU driver; Cycles on the CPU still works.
+        if (eeveeBroken || !/Blender stopped/.test(String(err))) throw err
+        eeveeBroken = true
+        result = await render('CYCLES')
+      }
+      const png = await fs.readFile(out)
+      return { image: `data:image/png;base64,${png.toString('base64')}`, engine: result.engine }
+    } finally {
+      await fs.rm(out, { force: true })
+    }
+  })
+
   ipcMain.handle('revealInFolder', async (_e, root: string, id?: string) => {
     const node = id ? findNode(metaFor(root).binder, id) : undefined
     const target = node?.file ? path.join(root, 'Scenes', node.file) : root
     await shell.openPath(target)
   })
+}
+
+function isPopout(url: string, page: string): boolean {
+  try {
+    const u = new URL(url)
+    const p = new URL(page)
+    return u.protocol === p.protocol && u.host === p.host && u.pathname === new URL('popout.html', p).pathname
+  } catch {
+    return false
+  }
 }
 
 function createWindow(): void {
@@ -156,22 +323,57 @@ function createWindow(): void {
   })
   // Links open in the system browser, never inside the app window.
   win.webContents.setWindowOpenHandler(({ url }) => {
+    // A popped-out panel: the app's own empty popout page, drawn into by the main window.
+    if (isPopout(url, win.webContents.getURL())) {
+      return {
+        action: 'allow',
+        overrideBrowserWindowOptions: {
+          backgroundColor: '#16171A',
+          title: 'Storyframe',
+          icon: path.join(__dirname, '../../resources/icon.png'),
+          autoHideMenuBar: true,
+          webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false }
+        }
+      }
+    }
     if (/^https?:\/\//.test(url)) void shell.openExternal(url)
     return { action: 'deny' }
   })
   if (process.env.ELECTRON_RENDERER_URL) void win.loadURL(process.env.ELECTRON_RENDERER_URL)
-  else void win.loadFile(path.join(__dirname, '../renderer/index.html'))
+  else void win.loadURL(`${APP_ORIGIN}/index.html`)
+}
+
+/**
+ * The built interface is served from app://storyframe rather than file://, so it has a real origin:
+ * popped-out panels need one, and the page cannot read other files on disk.
+ */
+const APP_ORIGIN = 'app://storyframe'
+protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true } }])
+
+function serveRenderer(): void {
+  const base = path.resolve(__dirname, '../renderer')
+  protocol.handle('app', (req) => {
+    const url = new URL(req.url)
+    const file = path.resolve(base, '.' + decodeURIComponent(url.pathname))
+    if (url.host !== 'storyframe' || (file !== base && !file.startsWith(base + path.sep))) return new Response('Not found', { status: 404 })
+    return net.fetch(pathToFileURL(file).toString())
+  })
 }
 
 // Groups the taskbar button under Storyframe's own icon on Windows.
 if (process.platform === 'win32') app.setAppUserModelId('com.storyframe.app')
 
 app.whenReady().then(() => {
+  serveRenderer()
   registerIpc()
   createWindow()
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
   })
+})
+
+app.on('before-quit', () => {
+  void bridge?.stop()
 })
 
 app.on('window-all-closed', () => {

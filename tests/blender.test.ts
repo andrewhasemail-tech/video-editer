@@ -1,0 +1,53 @@
+import { existsSync, promises as fs } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { afterAll, describe, expect, it } from 'vitest'
+import { BlenderBridge } from '../src/main/blender'
+import { STARTER_SET } from '../src/shared/camera'
+
+/**
+ * Runs the real bridge script against Blender's bpy Python module, when STORYFRAME_TEST_BPY_PYTHON
+ * points at a Python that has it (pip install bpy). Without it these tests are reported as skipped.
+ */
+const python = process.env.STORYFRAME_TEST_BPY_PYTHON
+const script = path.resolve(__dirname, '../resources/blender/storyframe_bridge.py')
+
+describe.skipIf(!python)('Blender bridge', () => {
+  const bridge = new BlenderBridge({ command: python ?? '', prefix: [], script })
+  let dir = ''
+  afterAll(async () => {
+    await bridge.stop()
+    if (dir) await fs.rm(dir, { recursive: true, force: true })
+  })
+
+  it('creates the set, mirrors shot cameras, exports and renders', async () => {
+    dir = await fs.mkdtemp(path.join(os.tmpdir(), 'sf-blender-'))
+    const blend = path.join(dir, 'Scenes', '01 Roof', 'set.blend')
+    const info = await bridge.request<{ version: string }>('ping')
+    expect(info.version).toMatch(/^\d/)
+    expect(await bridge.request('open_set', { blend, starter: STARTER_SET })).toEqual({ created: true })
+    expect(existsSync(blend)).toBe(true)
+    expect(existsSync(blend + '1')).toBe(false)
+
+    const key = { pos: [7, -9, 1.7], target: [0, 0, 1.2], lens: 35 }
+    const shots = [
+      { id: 'a', label: '1A', length: 2, camera: { start: key, end: { ...key, pos: [5, -6, 1.7] } } },
+      { id: 'b', label: '1B', length: 3, camera: { start: key } }
+    ]
+    expect(await bridge.request('sync_cameras', { blend, shots })).toEqual({ cameras: ['SF_1A', 'SF_1B'] })
+    expect(await bridge.request('sync_cameras', { blend, shots: shots.slice(0, 1) })).toEqual({ cameras: ['SF_1A'] })
+
+    const glb = path.join(dir, 'set.glb')
+    await bridge.request('export_glb', { blend, out: glb })
+    expect((await fs.readFile(glb)).subarray(0, 4).toString()).toBe('glTF')
+
+    const png = path.join(dir, 'frame.png')
+    const r = await bridge.request<{ engine: string }>('render_frame', { blend, key, out: png, width: 160, height: 90, engine: 'CYCLES' }, 300_000)
+    expect(r.engine).toBe('CYCLES')
+    expect((await fs.readFile(png)).subarray(1, 4).toString()).toBe('PNG')
+  }, 600_000)
+
+  it('rejects unknown commands', async () => {
+    await expect(bridge.request('nope')).rejects.toThrow(/unknown command/)
+  })
+})
