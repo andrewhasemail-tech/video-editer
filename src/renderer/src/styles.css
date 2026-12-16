@@ -282,3 +282,4 @@ input:not([type]), input[type='text'], select { background: var(--bg); border: 1
 .rail-btn:hover { border-color: var(--accent, #f0a04b); }
 .collapse-btn { height: 100%; padding: 0 9px; border: 0; background: transparent; color: var(--muted); cursor: pointer; font-size: 14px; }
 .collapse-btn:hover { color: var(--text); }
+.small.warn, .warn { color: #e3b341; }

@@ -15,7 +15,7 @@ export function ShotsPanel(_: IDockviewPanelProps): ReactNode {
   const [playing, setPlaying] = useState<string | null>(null)
   const [rendering, setRendering] = useState<{ shotId: string; quality: TakeQuality | 'export' } | null>(null)
   const [lastStill, setLastStill] = useState<Record<string, boolean>>({})
-  const [exported, setExported] = useState<{ shotId: string; label: string; files: string[] } | null>(null)
+  const [exported, setExported] = useState<{ shotId: string; label: string; files: string[]; locked?: string[] } | null>(null)
   const [exportQuality, setExportQuality] = useState<'quick' | 'final'>(() => (localStorage.getItem('storyframe.exportQuality') === 'final' ? 'final' : 'quick'))
   const [progress, setProgress] = useState<RenderProgress | null>(null)
   const [takeError, setTakeError] = useState<string | null>(null)
@@ -104,7 +104,7 @@ export function ShotsPanel(_: IDockviewPanelProps): ReactNode {
     try {
       await flushShots()
       const r = await window.storyframe.exportShot(root, scene.id, shotId, { lastStill: last, quality: exportQuality })
-      setExported({ shotId, label, files: r.files })
+      setExported({ shotId, label, files: r.files, locked: r.locked })
     } catch (e) {
       const msg = errText(e)
       setTakeError(/exit code (none|null)/.test(msg) ? 'Export cancelled' : msg)
@@ -271,6 +271,11 @@ export function ShotsPanel(_: IDockviewPanelProps): ReactNode {
                       {exported?.shotId === s.id && (
                         <>
                           <span className="small ok">Saved to Shots/{exported.label}</span>
+                          {!!exported.locked?.length && (
+                            <span className="small warn" title={exported.files.join(', ')}>
+                              {exported.locked.join(', ')} was open in another program, so the new one is saved beside it with the time in its name
+                            </span>
+                          )}
                           <button className="link small" onClick={() => void window.storyframe.revealExport(root, scene.id, exported.label)}>
                             Open folder
                           </button>

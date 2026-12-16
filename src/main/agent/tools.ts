@@ -29,7 +29,7 @@ export interface ToolServices {
   /** Files a proposal; returns its id and whether it was applied at once. */
   propose(root: string, sceneId: string, body: ProposalBody, source: string): Promise<{ id: string; auto: boolean }>
   /** Renders a shot's export folder; see the export_shot tool. */
-  exportShot(root: string, sceneId: string, shotId: string, opts: { lastStill: boolean; quality?: 'quick' | 'final' }): Promise<{ folder: string; files: string[] }>
+  exportShot(root: string, sceneId: string, shotId: string, opts: { lastStill: boolean; quality?: 'quick' | 'final' }): Promise<{ folder: string; files: string[]; locked?: string[] }>
 }
 
 const vec3 = { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 }
@@ -304,7 +304,11 @@ async function run(s: ToolServices, name: string, input: Record<string, unknown>
       if (!shot.camera) throw new Error(`Shot ${label} has no camera yet. Set one with set_shot_camera first.`)
       const last = typeof input.last_frame === 'boolean' ? input.last_frame : !!shot.camera.end
       const r = await s.exportShot(sc.root, sc.id, shot.id, { lastStill: last, quality: input.quality === 'final' ? 'final' : 'quick' })
-      return { text: `Exported shot ${label} to ${r.folder}\nFiles: ${r.files.join(', ')}` }
+      return {
+        text:
+          `Exported shot ${label} to ${r.folder}\nFiles: ${r.files.join(', ')}` +
+          (r.locked?.length ? `\n${r.locked.join(', ')} was open in another program, so the new file was saved under the name listed above; tell the user.` : '')
+      }
     }
     case 'list_shot_exports': {
       const sc = resolveScene(s, input)

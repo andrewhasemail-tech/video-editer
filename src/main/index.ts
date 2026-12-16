@@ -177,8 +177,30 @@ function setPath(root: string, sceneId: string): string {
 }
 
 /** Set when the IPC handlers are registered; the agent's export_shot tool uses it too. */
-let exportShotFor: (root: string, sceneId: string, shotId: string, opts: { lastStill?: boolean; quality?: ExportQuality }) => Promise<{ folder: string; files: string[] }> = async () => {
+let exportShotFor: (root: string, sceneId: string, shotId: string, opts: { lastStill?: boolean; quality?: ExportQuality }) => Promise<{ folder: string; files: string[]; locked?: string[] }> = async () => {
   throw new Error('Not ready yet')
+}
+
+/**
+ * Writes one file of an exported shot. On Windows a file that another program has open (a video
+ * player, Explorer's preview, a browser upload) cannot be replaced: after a few tries the new
+ * file is saved beside it with the time in its name, so a long render is never lost.
+ */
+async function writeShotFile(dir: string, name: string, data: Buffer): Promise<string> {
+  const busy = (e: unknown): boolean => ['EBUSY', 'EPERM', 'EACCES'].includes((e as NodeJS.ErrnoException)?.code ?? '')
+  for (let i = 0; i < 5; i++) {
+    try {
+      await fs.writeFile(path.join(dir, name), data)
+      return name
+    } catch (e) {
+      if (!busy(e)) throw e
+      await new Promise((r) => setTimeout(r, 400))
+    }
+  }
+  const stamp = new Date().toISOString().slice(11, 19).replace(/:/g, '')
+  const alt = name.replace(/(\.[^.]+)$/, ` ${stamp}$1`)
+  await fs.writeFile(path.join(dir, alt), data)
+  return alt
 }
 
 /** Scenes/<scene>/Shots/<label>/: one folder per exported shot. */
@@ -526,11 +548,16 @@ function registerIpc(): void {
         const shot = (await project.readShots(root, meta, sceneId)).find((s) => s.id === shotId)
         const dir = shotExportDir(root, sceneId, label)
         await fs.mkdir(dir, { recursive: true })
-        await fs.copyFile(file, path.join(dir, 'animation.mp4'))
-        for (const [name, png] of rendered) await fs.writeFile(path.join(dir, name), png)
+        const locked: string[] = []
+        const put = async (name: string, data: Buffer): Promise<string> => {
+          const r = await writeShotFile(dir, name, data)
+          if (r !== name) locked.push(name)
+          return r
+        }
+        const files: Record<string, string> = { animation: await put('animation.mp4', await fs.readFile(file)) }
+        for (const [name, png] of rendered) files[name.replace('.png', '')] = await put(name, png)
         // A last frame from an earlier export would no longer match.
-        if (!opts?.lastStill) await fs.rm(path.join(dir, 'last_frame.png'), { force: true })
-        const files = { animation: 'animation.mp4', first_frame: 'first_frame.png', ...(opts?.lastStill ? { last_frame: 'last_frame.png' } : {}) }
+        if (!opts?.lastStill) await fs.rm(path.join(dir, 'last_frame.png'), { force: true }).catch(() => undefined)
         const info = {
           format: 1,
           project: meta.name,
@@ -541,8 +568,9 @@ function registerIpc(): void {
           files,
           exported_at: new Date().toISOString()
         }
-        await fs.writeFile(path.join(dir, 'shot.json'), JSON.stringify(info, null, 2))
-        return { folder: dir, files: [...Object.values(files), 'shot.json'] }
+        const json = await writeShotFile(dir, 'shot.json', Buffer.from(JSON.stringify(info, null, 2)))
+        if (json !== 'shot.json') locked.push('shot.json')
+        return { folder: dir, files: [...Object.values(files), json], locked }
       })
     })
   }
