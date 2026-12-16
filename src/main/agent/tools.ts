@@ -1,0 +1,309 @@
+import { promises as fs } from 'node:fs'
+import path from 'node:path'
+import { parseCamKeyLoose, parseSetSpec, type ProposalBody } from '../../shared/agent'
+import { findNode, listScenes } from '../../shared/binder'
+import type { CamKey, ShotCamera } from '../../shared/camera'
+import { MOVES, SHOT_TYPES, shotLabel, type Shot } from '../../shared/shots'
+import type { ProjectMeta } from '../../shared/types'
+import * as project from '../project'
+
+/**
+ * The one set of tools every agent uses: the built-in agent panel (any provider) and outside
+ * agents over MCP. Tools that change the script or shot list only make proposals for the user to
+ * accept; Blender-only ones can be applied straight away when the user turns that on.
+ */
+
+export interface ToolResult {
+  text: string
+  images?: { mime: string; data: string }[]
+  isError?: boolean
+}
+
+export interface ToolServices {
+  /** The project and scene open in the app, if any. */
+  active(): { root: string; sceneId: string | null } | null
+  meta(root: string): ProjectMeta
+  serial<T>(root: string, job: () => Promise<T>): Promise<T>
+  renderFrame(root: string, sceneId: string, key: CamKey): Promise<{ png: Buffer; engine: string }>
+  blenderAvailable(): Promise<boolean>
+  /** Files a proposal; returns its id and whether it was applied at once. */
+  propose(root: string, sceneId: string, body: ProposalBody, source: string): Promise<{ id: string; auto: boolean }>
+}
+
+const vec3 = { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 }
+const camKey = {
+  type: 'object',
+  description: 'Camera key in Blender coordinates: metres, Z up, ground at z = 0.',
+  properties: {
+    pos: { ...vec3, description: 'Camera position [x, y, z].' },
+    target: { ...vec3, description: 'Point the camera looks at [x, y, z].' },
+    lens: { type: 'number', description: 'Focal length in mm on a 36 mm sensor (e.g. 24 wide, 50 normal, 85 close).' }
+  },
+  required: ['pos', 'target', 'lens']
+}
+const sceneId = { type: 'string', description: 'Scene id from list_scenes. Leave out for the scene open in the app.' }
+
+export const TOOL_DEFS = [
+  {
+    name: 'list_scenes',
+    description: 'Lists the project\'s scenes in reading order with their ids, numbers, titles and synopses, and which one is open in the app.',
+    input_schema: { type: 'object', properties: {} }
+  },
+  {
+    name: 'read_scene',
+    description: 'Reads a scene: title, synopsis, the full text (Markdown), and its shot list with labels (4A, 4B…), settings and cameras.',
+    input_schema: { type: 'object', properties: { scene_id: sceneId } }
+  },
+  {
+    name: 'propose_shots',
+    description:
+      'Proposes new shots to add to the end of a scene\'s shot list. The user reviews and accepts them in Storyframe; nothing changes until then. Quote the exact words of the scene each shot covers, so the user can jump to that line.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        scene_id: sceneId,
+        shots: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              description: { type: 'string' },
+              type: { type: 'string', description: `Shot type, one of: ${SHOT_TYPES.join(', ')}.` },
+              lens: { type: 'number', description: 'Focal length in mm.' },
+              move: { type: 'string', description: `Camera move, one of: ${MOVES.join(', ')}.` },
+              length: { type: 'number', description: 'Length in seconds.' },
+              quote: { type: 'string', description: 'Exact words from the scene this shot covers.' },
+              notes: { type: 'string' }
+            },
+            required: ['description', 'type', 'lens', 'move', 'length']
+          }
+        }
+      },
+      required: ['shots']
+    }
+  },
+  {
+    name: 'set_shot_camera',
+    description:
+      'Places a shot\'s camera in the 3D set: a start key and, for a move, an end key. Read the scene first to see the set and existing shots. Use render_preview to check the framing.',
+    input_schema: {
+      type: 'object',
+      properties: { scene_id: sceneId, shot: { type: 'string', description: 'Shot label such as "4B", or its id.' }, start: camKey, end: camKey },
+      required: ['shot', 'start']
+    }
+  },
+  {
+    name: 'build_environment',
+    description:
+      'Builds a blockout set for a scene in Blender from simple shapes, replacing the current set (shot cameras are kept). Use it to turn a reference picture into a rough 3D layout: ground, walls, big furniture and props, people as 0.45 × 0.3 × 1.7 m boxes, sky colour and sun. Coordinates are metres, Z up, the ground at z = 0; pos is the centre of each object and size its full width (x), depth (y) and height (z).',
+    input_schema: {
+      type: 'object',
+      properties: {
+        scene_id: sceneId,
+        summary: { type: 'string', description: 'One line on what the set is.' },
+        objects: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              name: { type: 'string' },
+              shape: { type: 'string', enum: ['box', 'cylinder', 'sphere', 'plane'] },
+              pos: vec3,
+              size: vec3,
+              rotation: { type: 'number', description: 'Turn around the vertical axis, degrees.' },
+              color: { ...vec3, description: 'Linear RGB, 0 to 1.' }
+            },
+            required: ['name', 'shape', 'pos', 'size', 'color']
+          }
+        },
+        sky: { ...vec3, description: 'Sky colour, linear RGB 0 to 1.' },
+        sun: {
+          type: 'object',
+          properties: { elevation: { type: 'number' }, azimuth: { type: 'number' }, strength: { type: 'number' } }
+        }
+      },
+      required: ['summary', 'objects']
+    }
+  },
+  {
+    name: 'list_references',
+    description: 'Lists the reference pictures imported for a scene.',
+    input_schema: { type: 'object', properties: { scene_id: sceneId } }
+  },
+  {
+    name: 'view_reference',
+    description: 'Returns one of the scene\'s reference pictures so you can look at it.',
+    input_schema: { type: 'object', properties: { scene_id: sceneId, file: { type: 'string' } }, required: ['file'] }
+  },
+  {
+    name: 'render_preview',
+    description: 'Renders one frame of the scene\'s set in Blender, from a shot\'s camera start or from a camera key you give, and returns the picture.',
+    input_schema: { type: 'object', properties: { scene_id: sceneId, shot: { type: 'string', description: 'Shot label or id.' }, camera: camKey } }
+  },
+  {
+    name: 'suggest_edit',
+    description:
+      'Suggests a change to the scene\'s text: replace one exact passage with new words. The user accepts or rejects it in Storyframe; the text never changes without them. The passage must appear exactly once in the scene.',
+    input_schema: {
+      type: 'object',
+      properties: { scene_id: sceneId, find: { type: 'string' }, replace: { type: 'string' }, reason: { type: 'string' } },
+      required: ['find', 'replace', 'reason']
+    }
+  }
+] as const
+
+export type ToolName = (typeof TOOL_DEFS)[number]['name']
+
+const IMAGE_EXT: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif' }
+
+function resolveScene(s: ToolServices, input: Record<string, unknown>): { root: string; meta: ProjectMeta; id: string; number: number; title: string; file: string } {
+  const act = s.active()
+  if (!act) throw new Error('No project is open in Storyframe')
+  const meta = s.meta(act.root)
+  const id = typeof input.scene_id === 'string' && input.scene_id ? input.scene_id : act.sceneId
+  if (!id) throw new Error('No scene is open. Pass scene_id (see list_scenes).')
+  const node = findNode(meta.binder, id)
+  if (!node || node.kind !== 'scene' || !node.file) throw new Error(`No scene with id ${id}`)
+  return { root: act.root, meta, id, number: project.sceneNumber(meta, id), title: node.title, file: node.file }
+}
+
+function findShot(shots: Shot[], n: number, ref: unknown): { shot: Shot; label: string } {
+  const r = String(ref ?? '').trim().toUpperCase()
+  const i = shots.findIndex((x, j) => x.id.toUpperCase() === r || shotLabel(n, j) === r)
+  if (i < 0) throw new Error(`No shot "${String(ref)}". Shots: ${shots.map((_, j) => shotLabel(n, j)).join(', ') || 'none yet'}`)
+  return { shot: shots[i], label: shotLabel(n, i) }
+}
+
+export function referencesDir(root: string, file: string): string {
+  return path.join(root, 'Scenes', file, 'references')
+}
+
+export async function listReferenceFiles(root: string, file: string): Promise<string[]> {
+  try {
+    return (await fs.readdir(referencesDir(root, file))).filter((f) => IMAGE_EXT[path.extname(f).toLowerCase()]).sort()
+  } catch {
+    return []
+  }
+}
+
+/** A short line for the activity log. */
+export function summarize(name: string, input: Record<string, unknown>): string {
+  switch (name) {
+    case 'propose_shots':
+      return `${Array.isArray(input.shots) ? input.shots.length : 0} shots proposed`
+    case 'set_shot_camera':
+      return `camera for ${String(input.shot)}`
+    case 'build_environment':
+      return String(input.summary ?? 'environment')
+    case 'view_reference':
+      return String(input.file)
+    case 'render_preview':
+      return input.shot ? `frame of ${String(input.shot)}` : 'frame'
+    case 'suggest_edit':
+      return String(input.reason ?? 'text edit')
+    default:
+      return ''
+  }
+}
+
+export async function runTool(s: ToolServices, name: string, input: Record<string, unknown>, source: string): Promise<ToolResult> {
+  try {
+    return await run(s, name, input ?? {}, source)
+  } catch (e) {
+    return { text: e instanceof Error ? e.message : String(e), isError: true }
+  }
+}
+
+async function run(s: ToolServices, name: string, input: Record<string, unknown>, source: string): Promise<ToolResult> {
+  switch (name) {
+    case 'list_scenes': {
+      const act = s.active()
+      if (!act) throw new Error('No project is open in Storyframe')
+      const meta = s.meta(act.root)
+      const scenes = listScenes(meta.binder).map((n, i) => ({ id: n.id, number: i + 1, title: n.title, synopsis: n.synopsis ?? '', open: n.id === act.sceneId }))
+      return { text: JSON.stringify({ project: meta.name, scenes }, null, 1) }
+    }
+    case 'read_scene': {
+      const sc = resolveScene(s, input)
+      const [text, shots] = await s.serial(sc.root, async () => [await project.readScene(sc.root, sc.meta, sc.id), await project.readShots(sc.root, sc.meta, sc.id)] as const)
+      const node = findNode(sc.meta.binder, sc.id)!
+      const list = shots.map((x, i) => ({ label: shotLabel(sc.number, i), id: x.id, description: x.description, type: x.type, lens: x.lens, move: x.move, length: x.length, status: x.status, quote: x.quote, camera: x.camera }))
+      const refs = await listReferenceFiles(sc.root, sc.file)
+      return {
+        text: JSON.stringify({ scene_id: sc.id, number: sc.number, title: sc.title, synopsis: node.synopsis ?? '', references: refs, shots: list }, null, 1) + `\n\n--- Scene text ---\n${text}`
+      }
+    }
+    case 'propose_shots': {
+      const sc = resolveScene(s, input)
+      const raw = Array.isArray(input.shots) ? input.shots.slice(0, 40) : []
+      if (!raw.length) throw new Error('No shots given')
+      const shots: Partial<Shot>[] = raw.map((x: Record<string, unknown>) => ({
+        description: String(x.description ?? '').slice(0, 2000),
+        type: String(x.type ?? 'Medium').slice(0, 60),
+        lens: Number(x.lens) > 0 ? Number(x.lens) : 35,
+        move: String(x.move ?? 'Static').slice(0, 60),
+        length: Number(x.length) > 0 ? Math.min(600, Number(x.length)) : 3,
+        ...(x.quote ? { quote: String(x.quote).slice(0, 600) } : {}),
+        ...(x.notes ? { notes: String(x.notes).slice(0, 2000) } : {})
+      }))
+      const p = await s.propose(sc.root, sc.id, { kind: 'shots', shots }, source)
+      return { text: `Proposed ${shots.length} shot(s) for scene ${sc.number} as proposal ${p.id}. The user will accept or reject it in Storyframe.` }
+    }
+    case 'set_shot_camera': {
+      const sc = resolveScene(s, input)
+      const shots = await s.serial(sc.root, () => project.readShots(sc.root, sc.meta, sc.id))
+      const { shot, label } = findShot(shots, sc.number, input.shot)
+      const start = parseCamKeyLoose(input.start)
+      if (!start) throw new Error('start needs pos, target and lens, with pos different from target')
+      const end = input.end ? parseCamKeyLoose(input.end) : null
+      const camera: ShotCamera = end ? { start, end } : { start }
+      const p = await s.propose(sc.root, sc.id, { kind: 'camera', shotId: shot.id, label, camera }, source)
+      return { text: p.auto ? `Camera for ${label} applied.` : `Camera for ${label} proposed as ${p.id}; the user will accept or reject it.` }
+    }
+    case 'build_environment': {
+      const sc = resolveScene(s, input)
+      if (!(await s.blenderAvailable())) throw new Error('Blender is not installed or Storyframe cannot find it, so the set cannot be built')
+      const set = parseSetSpec(input)
+      if (!set.objects.length) throw new Error('No objects given')
+      const p = await s.propose(sc.root, sc.id, { kind: 'environment', summary: String(input.summary ?? '').slice(0, 200), set }, source)
+      return { text: p.auto ? `Built the set (${set.objects.length} objects). Use render_preview to check it.` : `Set with ${set.objects.length} objects proposed as ${p.id}; the user will accept or reject it.` }
+    }
+    case 'list_references': {
+      const sc = resolveScene(s, input)
+      const files = await listReferenceFiles(sc.root, sc.file)
+      return { text: files.length ? files.join('\n') : 'No reference pictures for this scene yet.' }
+    }
+    case 'view_reference': {
+      const sc = resolveScene(s, input)
+      const file = path.basename(String(input.file ?? ''))
+      if (!(await listReferenceFiles(sc.root, sc.file)).includes(file)) throw new Error(`No reference picture named ${file}`)
+      const data = await fs.readFile(path.join(referencesDir(sc.root, sc.file), file))
+      if (data.length > 5 * 1024 * 1024) throw new Error('That picture is over 5 MB, too big to send to an agent')
+      return { text: `Reference picture ${file}:`, images: [{ mime: IMAGE_EXT[path.extname(file).toLowerCase()], data: data.toString('base64') }] }
+    }
+    case 'render_preview': {
+      const sc = resolveScene(s, input)
+      let key = input.camera ? parseCamKeyLoose(input.camera) : null
+      if (!key && input.shot) {
+        const shots = await s.serial(sc.root, () => project.readShots(sc.root, sc.meta, sc.id))
+        const { shot, label } = findShot(shots, sc.number, input.shot)
+        if (!shot.camera) throw new Error(`Shot ${label} has no camera yet`)
+        key = shot.camera.start
+      }
+      if (!key) throw new Error('Give a shot or a camera')
+      const r = await s.renderFrame(sc.root, sc.id, key)
+      return { text: `Rendered with ${r.engine}:`, images: [{ mime: 'image/png', data: r.png.toString('base64') }] }
+    }
+    case 'suggest_edit': {
+      const sc = resolveScene(s, input)
+      const find = String(input.find ?? '')
+      const text = await s.serial(sc.root, () => project.readScene(sc.root, sc.meta, sc.id))
+      const count = find ? text.split(find).length - 1 : 0
+      if (count !== 1) throw new Error(count ? `That passage appears ${count} times; quote more of it so it is unique` : 'That passage is not in the scene text (quote it exactly)')
+      const p = await s.propose(sc.root, sc.id, { kind: 'edit', find, replace: String(input.replace ?? ''), reason: String(input.reason ?? '').slice(0, 500) }, source)
+      return { text: `Edit proposed as ${p.id}; the user will accept or reject it.` }
+    }
+    default:
+      throw new Error(`Unknown tool ${name}`)
+  }
+}

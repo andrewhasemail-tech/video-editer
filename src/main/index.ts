@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, net, protocol, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, net, protocol, safeStorage, shell } from 'electron'
 import { pathToFileURL } from 'node:url'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
@@ -9,6 +9,9 @@ import { STARTER_SET, roundKey, parseKey, type CamKey } from '../shared/camera'
 import { shotLabel } from '../shared/shots'
 import { BlenderBridge, blenderLaunch, findBlender } from './blender'
 import * as project from './project'
+import { AgentHub, type StoredAgentSettings } from './agent/hub'
+import { listReferenceFiles, referencesDir } from './agent/tools'
+import type { ProviderId } from '../shared/agent'
 
 /** The last saved meta per open project root; scene reads and writes resolve file names through it. */
 const open = new Map<string, ProjectMeta>()
@@ -46,6 +49,7 @@ function metaFor(root: string): ProjectMeta {
 
 interface Settings {
   blenderPath?: string
+  agent?: StoredAgentSettings
 }
 const settingsFile = (): string => path.join(app.getPath('userData'), 'settings.json')
 async function readSettings(): Promise<Settings> {
@@ -118,13 +122,158 @@ async function exists(p: string): Promise<boolean> {
 const cacheDir = (): string => path.join(app.getPath('temp'), 'storyframe-cache')
 const cacheFile = (ext: string): string => path.join(cacheDir(), `${Date.now()}-${Math.random().toString(36).slice(2)}.${ext}`)
 
+/** Renders one frame in Blender from a camera key; EEVEE crashes fall back to Cycles. */
+async function renderFrameFor(root: string, sceneId: string, rawKey: CamKey): Promise<{ png: Buffer; engine: string }> {
+  const key = parseKey(rawKey)
+  if (!key) throw new Error('That camera position is not valid')
+  const b = await getBridge()
+  if (!b) throw new Error('Blender is not installed, or Storyframe cannot find it')
+  const blend = await serial(root, async () => setPath(root, sceneId))
+  const out = cacheFile('png')
+  const render = (engine?: string): Promise<{ engine: string }> =>
+    b.request('render_frame', { blend, starter: STARTER_SET, key: roundKey(key), out, width: 1280, height: 720, engine }, 600_000)
+  try {
+    let result: { engine: string }
+    try {
+      result = await render(process.env.STORYFRAME_TEST_RENDER_ENGINE || (eeveeBroken ? 'CYCLES' : undefined))
+    } catch (err) {
+      // EEVEE can take Blender down on machines without a working GPU driver; Cycles on the CPU still works.
+      if (eeveeBroken || !/Blender stopped/.test(String(err))) throw err
+      eeveeBroken = true
+      result = await render('CYCLES')
+    }
+    return { png: await fs.readFile(out), engine: result.engine }
+  } finally {
+    await fs.rm(out, { force: true })
+  }
+}
+
+async function syncCamerasFor(root: string, sceneId: string): Promise<boolean> {
+  const b = await getBridge()
+  if (!b) return false
+  await serial(root, async () => {
+    const meta = metaFor(root)
+    const n = project.sceneNumber(meta, sceneId)
+    const shots = await project.readShots(root, meta, sceneId)
+    const list = shots.map((s, i) => ({ id: s.id, label: shotLabel(n, i), length: s.length, camera: s.camera })).filter((s) => s.camera)
+    await b.request('sync_cameras', { blend: setPath(root, sceneId), starter: STARTER_SET, shots: list }, 60_000)
+  })
+  return true
+}
+
 function setPath(root: string, sceneId: string): string {
   const node = findNode(metaFor(root).binder, sceneId)
   if (!node || node.kind !== 'scene' || !node.file) throw new Error('Scene not found')
   return path.join(root, 'Scenes', node.file, 'set.blend')
 }
 
+// ---------------------------------------------------------------- agent
+
+function sendAll(channel: string, payload: unknown): void {
+  for (const w of BrowserWindow.getAllWindows()) w.webContents.send(channel, payload)
+}
+
+const hub = new AgentHub({
+  meta: (root) => metaFor(root),
+  serial,
+  renderFrame: renderFrameFor,
+  blenderAvailable: async () => !!(await getBridge()),
+  broadcast: sendAll,
+  encrypt: (t) => (safeStorage.isEncryptionAvailable() ? safeStorage.encryptString(t).toString('base64') : `plain:${Buffer.from(t).toString('base64')}`),
+  decrypt: (b) => (b.startsWith('plain:') ? Buffer.from(b.slice(6), 'base64').toString('utf8') : safeStorage.decryptString(Buffer.from(b, 'base64'))),
+  readSettings: async () => (await readSettings()).agent ?? {},
+  writeSettings: async (a) => writeSettings({ ...(await readSettings()), agent: a }),
+  buildSet: async (root, sceneId, set) => {
+    const b = await getBridge()
+    if (!b) throw new Error('Blender is not installed, or Storyframe cannot find it')
+    const blend = await serial(root, async () => setPath(root, sceneId))
+    await b.request('build_set', { blend, starter: STARTER_SET, set }, 300_000)
+  },
+  syncCameras: async (root, sceneId) => void (await syncCamerasFor(root, sceneId)),
+  version: app.getVersion()
+})
+
+const IMAGE_TYPES: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif' }
+const mediaUrl = (file: string, stamp = ''): string => `media://file/${Buffer.from(file).toString('base64url')}${stamp ? `?v=${encodeURIComponent(stamp)}` : ''}`
+
+function sceneFileName(root: string, sceneId: string): string {
+  const node = findNode(metaFor(root).binder, sceneId)
+  if (!node || node.kind !== 'scene' || !node.file) throw new Error('Scene not found')
+  return node.file
+}
+
+async function referenceList(root: string, sceneId: string): Promise<{ file: string; url: string }[]> {
+  const dir = referencesDir(root, sceneFileName(root, sceneId))
+  const out: { file: string; url: string }[] = []
+  for (const f of await listReferenceFiles(root, sceneFileName(root, sceneId))) {
+    const st = await fs.stat(path.join(dir, f)).catch(() => null)
+    out.push({ file: f, url: mediaUrl(path.join(dir, f), String(st?.mtimeMs ?? '')) })
+  }
+  return out
+}
+
+function registerAgentIpc(): void {
+  ipcMain.handle('agentState', () => hub.getState())
+  ipcMain.handle('agentSettings', () => hub.settings())
+  ipcMain.handle('agentUpdateSettings', (_e, patch) => hub.updateSettings(patch))
+  ipcMain.handle('agentSetKey', (_e, provider: ProviderId, key: string | null) => hub.setKey(provider, key))
+  ipcMain.handle('agentModels', (_e, provider: ProviderId) => hub.models(provider))
+  ipcMain.handle('agentSetActive', (_e, root: string | null, sceneId: string | null) => hub.setActive(root, sceneId))
+  ipcMain.handle('agentNewChat', () => hub.newChat())
+  ipcMain.handle('agentStop', () => hub.stop())
+  ipcMain.handle('agentSend', async (_e, root: string, text: string, attach: { sceneId: string; file: string }[] = []) => {
+    const images: { mime: string; data: string; url: string }[] = []
+    for (const a of attach.slice(0, 4)) {
+      const name = path.basename(a.file)
+      const full = path.join(referencesDir(root, sceneFileName(root, a.sceneId)), name)
+      const mime = IMAGE_TYPES[path.extname(name).toLowerCase()]
+      if (!mime) continue
+      const data = await fs.readFile(full)
+      if (data.length > 5 * 1024 * 1024) throw new Error(`${name} is over 5 MB, too big to send to an agent`)
+      images.push({ mime, data: data.toString('base64'), url: mediaUrl(full) })
+    }
+    // Runs in the background; the panel follows along through agentState.
+    void hub.send(text, images).catch((e) => sendAll('agentError', e instanceof Error ? e.message : String(e)))
+  })
+  ipcMain.handle('proposalResolve', (_e, id: string, verdict: 'accept' | 'reject', appliedLocally: boolean) => hub.resolve(id, verdict, appliedLocally))
+
+  ipcMain.handle('listReferences', (_e, root: string, sceneId: string) => referenceList(root, sceneId))
+  ipcMain.handle('importReferences', async (e, root: string, sceneId: string, paths?: string[]) => {
+    let files = paths ?? []
+    if (!paths) {
+      const win = BrowserWindow.fromWebContents(e.sender)!
+      const res = await dialog.showOpenDialog(win, {
+        title: 'Import reference pictures',
+        properties: ['openFile', 'multiSelections'],
+        filters: [{ name: 'Pictures', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif'] }]
+      })
+      if (res.canceled) return referenceList(root, sceneId)
+      files = res.filePaths
+    }
+    const dir = referencesDir(root, sceneFileName(root, sceneId))
+    await fs.mkdir(dir, { recursive: true })
+    for (const src of files.slice(0, 50)) {
+      const ext = path.extname(src).toLowerCase()
+      if (!IMAGE_TYPES[ext]) continue
+      const base = path.basename(src, path.extname(src)).replace(/[\\/:*?"<>|]/g, '_').slice(0, 80) || 'reference'
+      let name = `${base}${ext}`
+      for (let i = 2; await fs.stat(path.join(dir, name)).then(() => true, () => false); i++) name = `${base} ${i}${ext}`
+      await fs.copyFile(src, path.join(dir, name))
+    }
+    return referenceList(root, sceneId)
+  })
+  ipcMain.handle('removeReference', async (_e, root: string, sceneId: string, file: string) => {
+    const name = path.basename(file)
+    const src = path.join(referencesDir(root, sceneFileName(root, sceneId)), name)
+    const dest = path.join(root, 'Trash', 'References', sceneFileName(root, sceneId))
+    await fs.mkdir(dest, { recursive: true })
+    await fs.rename(src, path.join(dest, `${new Date().toISOString().replace(/[:.]/g, '-')} ${name}`))
+    return referenceList(root, sceneId)
+  })
+}
+
 function registerIpc(): void {
+  registerAgentIpc()
   ipcMain.handle('recentProjects', () => recent())
 
   ipcMain.handle('chooseFolder', async (e) => {
@@ -260,46 +409,12 @@ function registerIpc(): void {
   })
 
   /** Writes every shot's camera keys into the scene's .blend as SF_<label> cameras. */
-  ipcMain.handle('syncCameras', async (_e, root: string, sceneId: string) => {
-    const b = await getBridge()
-    if (!b) return false
-    await serial(root, async () => {
-      const meta = metaFor(root)
-      const n = project.sceneNumber(meta, sceneId)
-      const shots = await project.readShots(root, meta, sceneId)
-      const list = shots
-        .map((s, i) => ({ id: s.id, label: shotLabel(n, i), length: s.length, camera: s.camera }))
-        .filter((s) => s.camera)
-      await b.request('sync_cameras', { blend: setPath(root, sceneId), starter: STARTER_SET, shots: list }, 60_000)
-    })
-    return true
-  })
+  ipcMain.handle('syncCameras', (_e, root: string, sceneId: string) => syncCamerasFor(root, sceneId))
 
   /** Renders one frame from a camera key in Blender and returns it as a PNG data URL. */
   ipcMain.handle('renderFrame', async (_e, root: string, sceneId: string, rawKey: CamKey) => {
-    const key = parseKey(rawKey)
-    if (!key) throw new Error('That camera position is not valid')
-    const b = await getBridge()
-    if (!b) throw new Error('Blender is not installed, or Storyframe cannot find it')
-    const blend = await serial(root, async () => setPath(root, sceneId))
-    const out = cacheFile('png')
-    const render = (engine?: string): Promise<{ engine: string }> =>
-      b.request('render_frame', { blend, starter: STARTER_SET, key: roundKey(key), out, width: 1280, height: 720, engine }, 600_000)
-    try {
-      let result: { engine: string }
-      try {
-        result = await render(eeveeBroken ? 'CYCLES' : undefined)
-      } catch (err) {
-        // EEVEE can take Blender down on machines without a working GPU driver; Cycles on the CPU still works.
-        if (eeveeBroken || !/Blender stopped/.test(String(err))) throw err
-        eeveeBroken = true
-        result = await render('CYCLES')
-      }
-      const png = await fs.readFile(out)
-      return { image: `data:image/png;base64,${png.toString('base64')}`, engine: result.engine }
-    } finally {
-      await fs.rm(out, { force: true })
-    }
+    const r = await renderFrameFor(root, sceneId, rawKey)
+    return { image: `data:image/png;base64,${r.png.toString('base64')}`, engine: r.engine }
   })
 
   ipcMain.handle('listTakes', (_e, root: string, sceneId: string) =>
@@ -445,7 +560,8 @@ function serveRenderer(): void {
     } catch {
       /* bad address */
     }
-    const allowed = url.host === 'take' && file.toLowerCase().endsWith('.mp4') && [...open.keys()].some((r) => file.startsWith(path.join(path.resolve(r), 'Scenes') + path.sep))
+    const ext = path.extname(file).toLowerCase()
+    const allowed = (url.host === 'take' || url.host === 'file') && (ext === '.mp4' || !!IMAGE_TYPES[ext]) && [...open.keys()].some((r) => file.startsWith(path.join(path.resolve(r), 'Scenes') + path.sep))
     if (!allowed) return new Response('Not found', { status: 404 })
     return net.fetch(pathToFileURL(file).toString(), { headers: req.headers })
   })
@@ -466,6 +582,7 @@ app.on('second-instance', () => {
 app.whenReady().then(() => {
   serveRenderer()
   registerIpc()
+  void hub.init()
   createWindow()
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
@@ -473,6 +590,7 @@ app.whenReady().then(() => {
 })
 
 app.on('before-quit', () => {
+  void hub.shutdown()
   void bridge?.stop()
 })
 

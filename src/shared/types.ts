@@ -1,3 +1,4 @@
+import type { AgentSettings, AgentState, Proposal, ProviderId } from './agent'
 import type { CamKey } from './camera'
 import type { Shot } from './shots'
 
@@ -95,4 +96,27 @@ export interface StoryframeApi {
   /** Moves the take to the project's Trash. */
   rejectTake(root: string, sceneId: string, file: string): Promise<Take[]>
   revealTake(root: string, sceneId: string, file: string): Promise<void>
+  // Agent
+  agentState(): Promise<AgentState>
+  onAgentState(cb: (s: AgentState) => void): () => void
+  onAgentError(cb: (msg: string) => void): () => void
+  agentSettings(): Promise<AgentSettings & { mcpError: string }>
+  agentUpdateSettings(patch: Partial<Pick<AgentSettings, 'provider' | 'models' | 'localURL' | 'autoApplyBlender' | 'mcpEnabled' | 'mcpPort'>> & { newToken?: boolean }): Promise<AgentSettings & { mcpError: string }>
+  /** Stores the key encrypted by the system keychain; null removes it. */
+  agentSetKey(provider: ProviderId, key: string | null): Promise<void>
+  agentModels(provider: ProviderId): Promise<string[]>
+  agentSetActive(root: string | null, sceneId: string | null): Promise<void>
+  agentSend(root: string, text: string, attach?: { sceneId: string; file: string }[]): Promise<void>
+  agentStop(): Promise<void>
+  agentNewChat(): Promise<void>
+  proposalResolve(id: string, verdict: 'accept' | 'reject', appliedLocally: boolean): Promise<Proposal>
+  /** Fired when the app changed a scene's files outside the window (an accepted suggestion). */
+  onProjectChanged(cb: (e: { what: 'shots' | 'set' | 'text'; root: string; sceneId: string }) => void): () => void
+  // Reference pictures
+  listReferences(root: string, sceneId: string): Promise<{ file: string; url: string }[]>
+  /** Copies pictures into the scene's references folder; without paths, asks with a dialog. */
+  importReferences(root: string, sceneId: string, paths?: string[]): Promise<{ file: string; url: string }[]>
+  removeReference(root: string, sceneId: string, file: string): Promise<{ file: string; url: string }[]>
+  /** The path of a file dropped on the window. */
+  pathForFile(file: File): string
 }

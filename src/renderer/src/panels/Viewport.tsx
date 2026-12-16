@@ -12,7 +12,8 @@ type SetState = { kind: 'starter' } | { kind: 'loading' } | { kind: 'blender' } 
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e)).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 
 export function ViewportPanel({ api, containerApi }: IDockviewPanelProps): ReactNode {
-  const { root, meta, selectedId, shots, selectedShotId, updateShots, flushShots } = useProject()
+  const { root, meta, selectedId, shots, selectedShotId, updateShots, flushShots, setVersion, overlay, setOverlay } = useProject()
+  const [overlayOpacity, setOverlayOpacity] = useState(0.5)
   const [max, setMax] = useState(() => api.isMaximized())
   const host = useRef<HTMLDivElement>(null)
   const stage = useRef<Stage | null>(null)
@@ -104,7 +105,7 @@ export function ViewportPanel({ api, containerApi }: IDockviewPanelProps): React
     return () => {
       cancelled = true
     }
-  }, [root, sceneId, blenderFound])
+  }, [root, sceneId, blenderFound, setVersion])
 
   // Jump to the selected shot's start key.
   useEffect(() => {
@@ -213,6 +214,18 @@ export function ViewportPanel({ api, containerApi }: IDockviewPanelProps): React
       <div className="stage" ref={host} aria-label="3D preview">
         {glError && <p className="stage-note error">The 3D preview could not start, because this computer&apos;s graphics driver did not give it WebGL. Updating the graphics driver usually fixes this.</p>}
         {!glError && !sceneId && <p className="stage-note">Pick a scene to block its shots.</p>}
+        {overlay && (
+          <>
+            <img className="ref-overlay" src={overlay} alt="" style={{ opacity: overlayOpacity }} />
+            <div className="overlay-bar">
+              <span className="small">Reference overlay</span>
+              <input type="range" min={0.1} max={0.9} step={0.05} value={overlayOpacity} onChange={(e) => setOverlayOpacity(Number(e.target.value))} aria-label="Overlay opacity" />
+              <button className="btn small" onClick={() => setOverlay(null)}>
+                Hide
+              </button>
+            </div>
+          </>
+        )}
         {render && (
           <div className="render-view">
             {render.busy && <p>Rendering in Blender…</p>}

@@ -83,8 +83,18 @@ def set_color(mat, rgb):
 def add_box(scene, box):
     mesh = bpy.data.meshes.new(box["name"])
     bm = bmesh.new()
-    bmesh.ops.create_cube(bm, size=1.0)
+    shape = box.get("shape", "box")
+    if shape == "cylinder":
+        bmesh.ops.create_cone(bm, cap_ends=True, cap_tris=False, segments=24, radius1=0.5, radius2=0.5, depth=1.0)
+    elif shape == "sphere":
+        bmesh.ops.create_uvsphere(bm, u_segments=24, v_segments=12, radius=0.5)
+    elif shape == "plane":
+        bmesh.ops.create_grid(bm, x_segments=1, y_segments=1, size=0.5)
+    else:
+        bmesh.ops.create_cube(bm, size=1.0)
     sx, sy, sz = box["size"]
+    if shape == "plane":
+        sz = 1.0
     for v in bm.verts:
         v.co.x *= sx
         v.co.y *= sy
@@ -93,11 +103,37 @@ def add_box(scene, box):
     bm.free()
     obj = bpy.data.objects.new(box["name"], mesh)
     obj.location = box["pos"]
+    obj.rotation_euler = (0.0, 0.0, math.radians(box.get("rotation", 0.0)))
     mat = bpy.data.materials.new(box["name"])
     set_color(mat, box["color"])
     mesh.materials.append(mat)
     scene.collection.objects.link(obj)
     return obj
+
+
+def set_world(scene, sky=(0.05, 0.06, 0.09), sun=None):
+    sun = sun or {"elevation": 40, "azimuth": 35, "strength": 3.0}
+    old = bpy.data.objects.get("Sun")
+    if old:
+        bpy.data.objects.remove(old)
+    sun_data = bpy.data.lights.new("Sun", type="SUN")
+    sun_data.energy = float(sun.get("strength", 3.0))
+    obj = bpy.data.objects.new("Sun", sun_data)
+    # Elevation above the horizon and compass direction the light comes from.
+    obj.rotation_euler = (math.radians(90 - sun["elevation"]), 0.0, math.radians(sun["azimuth"]))
+    scene.collection.objects.link(obj)
+    world = scene.world or bpy.data.worlds.new("World")
+    world.color = tuple(sky)
+    try:
+        if not world.node_tree:
+            world.use_nodes = True
+        bg = world.node_tree.nodes.get("Background")
+        if bg:
+            bg.inputs["Color"].default_value = (sky[0], sky[1], sky[2], 1.0)
+            bg.inputs["Strength"].default_value = 1.0
+    except Exception:
+        pass
+    scene.world = world
 
 
 def build_starter(boxes):
@@ -107,23 +143,27 @@ def build_starter(boxes):
     scene.render.resolution_y = 1080
     for box in boxes:
         add_box(scene, box)
-    sun_data = bpy.data.lights.new("Sun", type="SUN")
-    sun_data.energy = 3.0
-    sun = bpy.data.objects.new("Sun", sun_data)
-    sun.rotation_euler = (math.radians(50), math.radians(10), math.radians(35))
-    scene.collection.objects.link(sun)
-    world = bpy.data.worlds.new("World")
-    world.color = (0.05, 0.06, 0.09)
-    try:
-        if not world.node_tree:
-            world.use_nodes = True
-        bg = world.node_tree.nodes.get("Background")
-        if bg:
-            bg.inputs["Color"].default_value = (0.05, 0.06, 0.09, 1.0)
-            bg.inputs["Strength"].default_value = 1.0
-    except Exception:
-        pass
-    scene.world = world
+    set_world(scene)
+
+
+def build_set(args):
+    """Replaces the set with an agent's blockout. Shot cameras (SF_*) are kept."""
+    require_open(args)
+    scene = bpy.context.scene
+    for obj in list(scene.objects):
+        if obj.type == "CAMERA" and obj.name.startswith(CAMERA_PREFIX):
+            continue
+        bpy.data.objects.remove(obj)
+    for coll in (bpy.data.meshes, bpy.data.materials, bpy.data.lights):
+        for block in list(coll):
+            if block.users == 0:
+                coll.remove(block)
+    spec = args["set"]
+    for item in spec.get("objects", []):
+        add_box(scene, item)
+    set_world(scene, spec.get("sky") or (0.05, 0.06, 0.09), spec.get("sun"))
+    save()
+    return {"objects": len(spec.get("objects", []))}
 
 
 def open_set(path, starter=None):
@@ -363,6 +403,7 @@ COMMANDS = {
     "sync_cameras": sync_cameras,
     "render_frame": render_frame,
     "render_take": render_take,
+    "build_set": build_set,
 }
 
 

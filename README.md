@@ -4,9 +4,8 @@ A desktop app for taking a scene from prose to approved camera clips: write it, 
 shots, block the shots in a Blender environment, and file the approved takes by scene. Any AI
 agent can help, through a built-in agent panel or the app's local MCP server.
 
-This is **milestone 1**: the app shell, the layout-A workspace in dockable panels, the project
-folder on disk, and the Scrivener-style binder and scene editor. The shot list, Blender bridge,
-clip approval and AI agent arrive in milestones 2 to 5; their panels are in place and say so.
+All five milestones are in: the workspace and scene editor, the shot list, the Blender bridge,
+rendered takes with approval, and the AI agent.
 
 ## Run it
 
@@ -43,6 +42,22 @@ On Windows, `powershell -ExecutionPolicy Bypass -File scripts\desktop-shortcut.p
   renders the camera move to `Scenes/<scene>/Takes/4B_take1.mp4` with live frame progress and
   Cancel. Play it in place, then **Approve** to file it in `Approved/` (the shot is marked
   approved) or **Reject** to move it to `Trash/Rejected takes/`. `takes.json` lists them.
+- **Agent panel:** chat with a built-in agent on Anthropic (Claude), OpenAI, Google (Gemini) or
+  any OpenAI-compatible local server (Ollama, LM Studio). Pick the provider and model and paste a
+  key in **Settings**; keys are encrypted with the system keychain and never reach the window.
+  The agent reads the scene, proposes shots, frames shot cameras, builds Blender sets, looks at
+  reference pictures and renders previews to check its work. Changes it wants to make land in
+  **Suggestions** with Accept / Reject; script and shot-list changes always ask, camera and set
+  changes can be applied at once if you tick the setting. **Activity** lists every tool call.
+- **Outside agents (MCP):** the app runs a Model Context Protocol server at
+  `http://127.0.0.1:47321/mcp` with a bearer token (Agent → Settings shows it, with ready-made
+  snippets). Claude Code, Claude Desktop, Cursor, Gemini CLI, Codex or any MCP client gets the
+  same tools and the same Suggestions flow, for example:
+  `claude mcp add --transport http storyframe http://127.0.0.1:47321/mcp --header "Authorization: Bearer <token>"`.
+  It listens on this computer only, and refuses browser pages and wrong tokens.
+- **References panel:** import pictures (button or drag and drop) into the scene's
+  `references/` folder, view them with zoom and pan, lay one over the 3D preview to match the
+  framing, and **Generate environment** to have the agent build a Blender blockout from it.
 - **Binder:** folders and scenes, add, rename (double-click), reorder, delete to Trash, open a
   scene's folder. Scenes are numbered in reading order; word count per scene.
 - **Editor:** rich-text scene editor saved as Markdown, title and one-line synopsis, autosave,
@@ -57,9 +72,12 @@ Night Shift/
     04 Rooftop.md         scene text (Markdown)
   Scenes/
     04 Rooftop/
-      shots.json          shot list (milestone 2)
-      references/         reference images
-      Approved/           approved clips (milestone 4)
+      shots.json          shot list
+      set.blend           the scene's Blender set
+      references/         reference pictures
+      Takes/              rendered takes waiting for review
+      Approved/           approved clips
+      takes.json          take list
   Research/
   Trash/                  scenes removed from the binder
 ```
@@ -72,7 +90,10 @@ scene moves its files to `Trash/`; nothing is deleted.
 | Path | What it is |
 | --- | --- |
 | `src/main/index.ts` | Electron main process: window, file dialogs, IPC |
-| `src/main/project.ts` | Project folder logic: create, load, save, renames, Trash |
+| `src/main/project.ts` | Project folder logic: create, load, save, renames, Trash, takes |
+| `src/main/blender.ts` | Finds and runs Blender, talks to the bridge script |
+| `src/main/agent/` | Agent tools, model providers, MCP server, suggestions (`hub.ts`) |
+| `resources/blender/storyframe_bridge.py` | Runs inside Blender: sets, cameras, renders |
 | `src/preload/index.ts` | The `window.storyframe` API the interface calls |
 | `src/shared/` | Types and binder tree helpers used on both sides |
 | `src/renderer/src/` | React interface: workspace, layouts, panels |

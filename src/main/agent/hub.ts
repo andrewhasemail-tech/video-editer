@@ -1,0 +1,289 @@
+import { randomBytes } from 'node:crypto'
+import { PROVIDERS, applyTextEdit, type AgentSettings, type AgentState, type ChatMessage, type Proposal, type ProposalBody, type ProviderId } from '../../shared/agent'
+import { findNode } from '../../shared/binder'
+import { newShot } from '../../shared/shots'
+import * as project from '../project'
+import { Conversation, listModels } from './llm'
+import { McpHttpServer } from './mcp'
+import { runTool, summarize, type ToolResult, type ToolServices } from './tools'
+
+/** What the agent layer needs from the rest of the app. */
+export interface HubDeps extends Omit<ToolServices, 'propose' | 'active'> {
+  broadcast(channel: string, payload: unknown): void
+  /** Encrypted with the system keychain (Electron safeStorage). */
+  encrypt(text: string): string
+  decrypt(blob: string): string
+  readSettings(): Promise<StoredAgentSettings>
+  writeSettings(s: StoredAgentSettings): Promise<void>
+  buildSet(root: string, sceneId: string, set: unknown): Promise<void>
+  syncCameras(root: string, sceneId: string): Promise<void>
+  version: string
+}
+
+export interface StoredAgentSettings {
+  provider?: ProviderId
+  models?: Partial<Record<ProviderId, string>>
+  localURL?: string
+  keys?: Partial<Record<ProviderId, string>>
+  autoApplyBlender?: boolean
+  mcpEnabled?: boolean
+  mcpPort?: number
+  mcpToken?: string
+}
+
+const MAX_LOG = 200
+
+export class AgentHub {
+  private activeProject: { root: string; sceneId: string | null } | null = null
+  private state: AgentState = { busy: false, messages: [], proposals: [], activity: [] }
+  private convo: Conversation | null = null
+  private abort: AbortController | null = null
+  private stored: StoredAgentSettings = {}
+  private mcp: McpHttpServer
+  private mcpError = ''
+
+  constructor(private deps: HubDeps) {
+    this.mcp = new McpHttpServer((name, input, source) => this.tool(name, input, source), deps.version)
+  }
+
+  async init(): Promise<void> {
+    this.stored = await this.deps.readSettings()
+    if (!this.stored.mcpToken) {
+      this.stored.mcpToken = randomBytes(24).toString('base64url')
+      await this.deps.writeSettings(this.stored)
+    }
+    if (this.stored.mcpEnabled ?? true) await this.startMcp()
+  }
+
+  private async startMcp(): Promise<void> {
+    try {
+      await this.mcp.start(this.stored.mcpPort ?? 47321, this.stored.mcpToken!)
+      this.mcpError = ''
+    } catch (e) {
+      this.mcpError = e instanceof Error ? e.message : String(e)
+    }
+  }
+
+  settings(): AgentSettings & { mcpError: string } {
+    const s = this.stored
+    return {
+      provider: s.provider ?? 'anthropic',
+      models: { anthropic: PROVIDERS.anthropic.defaultModel, ...s.models },
+      localURL: s.localURL ?? PROVIDERS.local.baseURL,
+      hasKey: Object.fromEntries(Object.entries(s.keys ?? {}).map(([k, v]) => [k, !!v])),
+      autoApplyBlender: s.autoApplyBlender ?? false,
+      mcpEnabled: s.mcpEnabled ?? true,
+      mcpPort: s.mcpPort ?? 47321,
+      mcpToken: s.mcpToken ?? '',
+      mcpRunning: this.mcp.running,
+      mcpError: this.mcpError
+    }
+  }
+
+  async updateSettings(patch: Partial<Pick<AgentSettings, 'provider' | 'models' | 'localURL' | 'autoApplyBlender' | 'mcpEnabled' | 'mcpPort'>> & { newToken?: boolean }): Promise<ReturnType<AgentHub['settings']>> {
+    const before = this.settings()
+    const s = this.stored
+    if (patch.provider && patch.provider in PROVIDERS) s.provider = patch.provider
+    if (patch.models) s.models = { ...s.models, ...patch.models }
+    if (typeof patch.localURL === 'string') s.localURL = patch.localURL.trim()
+    if (typeof patch.autoApplyBlender === 'boolean') s.autoApplyBlender = patch.autoApplyBlender
+    if (typeof patch.mcpEnabled === 'boolean') s.mcpEnabled = patch.mcpEnabled
+    if (typeof patch.mcpPort === 'number' && patch.mcpPort >= 1024 && patch.mcpPort < 65536) s.mcpPort = Math.round(patch.mcpPort)
+    if (patch.newToken) s.mcpToken = randomBytes(24).toString('base64url')
+    await this.deps.writeSettings(s)
+    const after = this.settings()
+    if (before.provider !== after.provider || before.models[before.provider] !== after.models[after.provider] || before.localURL !== after.localURL) this.convo = null
+    if (!after.mcpEnabled) await this.mcp.stop()
+    else if (!this.mcp.running || before.mcpPort !== after.mcpPort || patch.newToken) await this.startMcp()
+    return this.settings()
+  }
+
+  async setKey(provider: ProviderId, key: string | null): Promise<void> {
+    this.stored.keys = { ...this.stored.keys }
+    if (key && key.trim()) this.stored.keys[provider] = this.deps.encrypt(key.trim())
+    else delete this.stored.keys[provider]
+    await this.deps.writeSettings(this.stored)
+    this.convo = null
+  }
+
+  private config(provider = this.settings().provider): { provider: ProviderId; model: string; apiKey: string; baseURL?: string } {
+    const s = this.settings()
+    const blob = this.stored.keys?.[provider]
+    const apiKey = blob ? this.deps.decrypt(blob) : ''
+    if (PROVIDERS[provider].needsKey && !apiKey) throw new Error(`Add your ${PROVIDERS[provider].label} API key in the agent settings first`)
+    return { provider, model: s.models[provider] ?? '', apiKey, baseURL: provider === 'local' ? s.localURL : undefined }
+  }
+
+  async models(provider: ProviderId): Promise<string[]> {
+    return listModels(this.config(provider))
+  }
+
+  setActive(root: string | null, sceneId: string | null): void {
+    if (this.activeProject?.root !== root) {
+      this.convo = null
+      this.state = { ...this.state, messages: [] }
+      this.push()
+    }
+    this.activeProject = root ? { root, sceneId } : null
+  }
+
+  getState(): AgentState {
+    return this.state
+  }
+
+  private push(): void {
+    this.deps.broadcast('agentState', this.state)
+  }
+
+  newChat(): void {
+    this.abort?.abort()
+    this.convo = null
+    this.state = { ...this.state, messages: [], busy: false }
+    this.push()
+  }
+
+  stop(): void {
+    this.abort?.abort()
+  }
+
+  private services(): ToolServices {
+    return {
+      ...this.deps,
+      active: () => this.activeProject,
+      propose: (root, sceneId, body, source) => this.propose(root, sceneId, body, source)
+    }
+  }
+
+  /** Runs a tool for any agent and logs it with its source. */
+  async tool(name: string, input: Record<string, unknown>, source: string): Promise<ToolResult> {
+    const r = await runTool(this.services(), name, input, source)
+    this.state.activity = [{ at: new Date().toISOString(), source, tool: name, summary: r.isError ? r.text : summarize(name, input), ok: !r.isError }, ...this.state.activity].slice(0, MAX_LOG)
+    this.push()
+    return r
+  }
+
+  /** Sends a message to the built-in agent; progress arrives through agentState broadcasts. */
+  async send(text: string, images: { mime: string; data: string; url?: string }[] = []): Promise<void> {
+    if (this.state.busy) throw new Error('The agent is still working on the last message')
+    const cfg = this.config()
+    if (!cfg.model) throw new Error('Pick a model in the agent settings first')
+    if (!this.convo) this.convo = Conversation.create(cfg)
+    const convo = this.convo
+    const source = `${PROVIDERS[cfg.provider].label.replace(/ \(.*\)$/, '')} (${cfg.model})`
+    const reply: ChatMessage = { role: 'assistant', parts: [] }
+    this.state.messages = [...this.state.messages, { role: 'user', parts: [...images.filter((i) => i.url).map((i) => ({ type: 'image' as const, url: i.url! })), { type: 'text', text }] }, reply]
+    this.state.busy = true
+    this.push()
+    const abort = new AbortController()
+    this.abort = abort
+    try {
+      await convo.send(
+        text,
+        images.map(({ mime, data }) => ({ mime, data })),
+        (name, input) => this.tool(name, input, source),
+        { part: (p) => (reply.parts.push(p), this.push()) },
+        abort.signal
+      )
+    } catch (e) {
+      // A failed turn leaves the history half-written; the next message starts fresh.
+      if (this.convo === convo) this.convo = null
+      const msg = abort.signal.aborted ? 'Stopped.' : e instanceof Error ? e.message : String(e)
+      this.state.messages = [...this.state.messages, { role: 'error', parts: [{ type: 'text', text: msg }] }]
+    } finally {
+      this.state.busy = false
+      this.abort = null
+      this.push()
+    }
+  }
+
+  private async propose(root: string, sceneId: string, body: ProposalBody, source: string): Promise<{ id: string; auto: boolean }> {
+    const node = findNode(this.deps.meta(root).binder, sceneId)
+    const blenderOnly = body.kind === 'environment' || body.kind === 'camera'
+    const p: Proposal = {
+      ...body,
+      id: `p${Date.now().toString(36)}${randomBytes(2).toString('hex')}`,
+      root,
+      sceneId,
+      sceneTitle: node?.title ?? '',
+      source,
+      at: new Date().toISOString(),
+      status: 'pending',
+      blenderOnly
+    }
+    this.state.proposals = [p, ...this.state.proposals].slice(0, 100)
+    this.push()
+    const auto = blenderOnly && this.settings().autoApplyBlender
+    // A set can be built at once; a camera goes through the window, which owns the open shot list.
+    if (auto && body.kind === 'environment') {
+      const r = await this.resolve(p.id, 'accept', false)
+      if (r.status === 'failed') throw new Error(`Building the set failed: ${r.error ?? 'unknown error'}`)
+    }
+    return { id: p.id, auto }
+  }
+
+  /**
+   * Accepts or rejects a proposal. appliedLocally means the window already made the change itself
+   * (the scene is open there), so only the record changes.
+   */
+  async resolve(id: string, verdict: 'accept' | 'reject', appliedLocally: boolean): Promise<Proposal> {
+    const p = this.state.proposals.find((x) => x.id === id)
+    if (!p) throw new Error('That suggestion is no longer there')
+    if (p.status !== 'pending') return p
+    if (verdict === 'reject') {
+      p.status = 'rejected'
+    } else {
+      try {
+        if (!appliedLocally) await this.apply(p)
+        p.status = 'accepted'
+      } catch (e) {
+        p.status = 'failed'
+        p.error = e instanceof Error ? e.message : String(e)
+      }
+    }
+    this.state.proposals = [...this.state.proposals]
+    this.push()
+    return p
+  }
+
+  private async apply(p: Proposal): Promise<void> {
+    const { root, sceneId } = p
+    const meta = (): ReturnType<HubDeps['meta']> => this.deps.meta(root)
+    switch (p.kind) {
+      case 'environment':
+        await this.deps.buildSet(root, sceneId, p.set)
+        this.deps.broadcast('setChanged', { root, sceneId })
+        return
+      case 'shots':
+        await this.deps.serial(root, async () => {
+          const shots = await project.readShots(root, meta(), sceneId)
+          const added = p.shots.map((x) => newShot(randomBytes(4).toString('hex'), x))
+          await project.writeShots(root, meta(), sceneId, [...shots, ...added])
+        })
+        this.deps.broadcast('shotsChanged', { root, sceneId })
+        return
+      case 'camera':
+        await this.deps.serial(root, async () => {
+          const shots = await project.readShots(root, meta(), sceneId)
+          if (!shots.some((s) => s.id === p.shotId)) throw new Error('That shot is no longer in the list')
+          await project.writeShots(root, meta(), sceneId, shots.map((s) => (s.id === p.shotId ? { ...s, camera: p.camera } : s)))
+        })
+        await this.deps.syncCameras(root, sceneId)
+        this.deps.broadcast('shotsChanged', { root, sceneId })
+        return
+      case 'edit':
+        await this.deps.serial(root, async () => {
+          const text = await project.readScene(root, meta(), sceneId)
+          const next = applyTextEdit(text, p.find, p.replace)
+          if (next === null) throw new Error('The passage has changed since the suggestion was made')
+          await project.writeScene(root, meta(), sceneId, next)
+        })
+        this.deps.broadcast('sceneTextChanged', { root, sceneId })
+        return
+    }
+  }
+
+  async shutdown(): Promise<void> {
+    this.abort?.abort()
+    await this.mcp.stop()
+  }
+}

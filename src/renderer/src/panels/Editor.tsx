@@ -11,7 +11,7 @@ import { useProject } from '../store'
 const SAVE_DELAY = 700
 
 export function EditorPanel(_: IDockviewPanelProps): ReactNode {
-  const { root, meta, selectedId, updateMeta, wordCounts, setWords, addShot, shots, quoteRequest } = useProject()
+  const { root, meta, selectedId, updateMeta, wordCounts, setWords, addShot, shots, quoteRequest, registerEditApplier, textVersion } = useProject()
   const [notFound, setNotFound] = useState(false)
   const scene = selectedId ? findNode(meta.binder, selectedId) : undefined
   const sceneId = scene?.kind === 'scene' ? scene.id : null
@@ -66,6 +66,20 @@ export function EditorPanel(_: IDockviewPanelProps): ReactNode {
     addShot({ description: selection.length > 120 ? `${selection.slice(0, 117)}…` : selection, quote: selection })
   }
 
+  // Accepted agent edits land in the open document (and autosave), so nothing is overwritten.
+  useEffect(() => {
+    if (!editor) return
+    registerEditApplier((find, replace) => {
+      if (!loadedFor.current) return false
+      const hit = findQuote(editor.state.doc, find)
+      const norm = (t: string): string => t.replace(/\s+/g, ' ').trim()
+      if (!hit || norm(editor.state.doc.textBetween(hit.from, hit.to, ' ', ' ')) !== norm(find)) return false
+      editor.chain().focus().setTextSelection(hit).insertContent(replace).run()
+      return true
+    })
+    return () => registerEditApplier(null)
+  }, [editor, registerEditApplier])
+
   // Jump to a shot's line when the shot list asks.
   useEffect(() => {
     if (!editor || !quoteRequest || !loadedFor.current) return
@@ -102,7 +116,7 @@ export function EditorPanel(_: IDockviewPanelProps): ReactNode {
     return () => {
       cancelled = true
     }
-  }, [editor, root, sceneId])
+  }, [editor, root, sceneId, textVersion])
 
   // Save on unmount (panel closed or project closed).
   useEffect(

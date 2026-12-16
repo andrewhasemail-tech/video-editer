@@ -37,6 +37,11 @@ describe.skipIf(!python)('Blender bridge', () => {
     expect(await bridge.request('sync_cameras', { blend, shots })).toEqual({ cameras: ['SF_1A', 'SF_1B'] })
     expect(await bridge.request('sync_cameras', { blend, shots: shots.slice(0, 1) })).toEqual({ cameras: ['SF_1A'] })
 
+    // An agent's blockout replaces the set but keeps the shot cameras.
+    const set = { objects: [{ name: 'Tank', shape: 'cylinder', pos: [2, 0, 1], size: [2, 2, 2], rotation: 30, color: [0.4, 0.4, 0.5] }, { name: 'Ball', shape: 'sphere', pos: [-1, 0, 0.5], size: [1, 1, 1], color: [0.8, 0.2, 0.2] }], sky: [0.3, 0.4, 0.6], sun: { elevation: 30, azimuth: 120 } }
+    expect(await bridge.request('build_set', { blend, starter: STARTER_SET, set })).toEqual({ objects: 2 })
+    expect(await bridge.request('sync_cameras', { blend, shots: shots.slice(0, 1) })).toEqual({ cameras: ['SF_1A'] })
+
     const glb = path.join(dir, 'set.glb')
     await bridge.request('export_glb', { blend, out: glb })
     expect((await fs.readFile(glb)).subarray(0, 4).toString()).toBe('glTF')
