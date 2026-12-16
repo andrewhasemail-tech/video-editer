@@ -127,3 +127,5 @@ scene moves its files to `Trash/`; nothing is deleted.
 | `src/shared/` | Types and binder tree helpers used on both sides |
 | `src/renderer/src/` | React interface: workspace, layouts, panels |
 | `tests/` | Vitest unit tests |
+
+Guides for AI agents: [AGENTS.md](AGENTS.md) (working on the code) and [docs/AGENT_TOOLS.md](docs/AGENT_TOOLS.md) (using the app through MCP).

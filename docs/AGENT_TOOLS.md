@@ -1,0 +1,135 @@
+# Using Storyframe as an AI agent (MCP)
+
+Storyframe is a film pre-production app. A writer drafts scenes, plans each scene's shots, places
+the shot cameras in a rough 3D set, and exports every shot as a folder that an AI video
+generator can load. You can do most of that through its tools. Paste this file into an agent's
+instructions to brief it.
+
+## Connecting
+
+Storyframe must be running, with a project open. It serves MCP over streamable HTTP on this
+computer only:
+
+```
+URL:    http://127.0.0.1:47321/mcp
+Header: Authorization: Bearer <token>
+```
+
+The token, the port and ready-made snippets are in **Agent → Settings → Outside agents (MCP)**.
+Examples:
+
+```
+# Claude Code
+claude mcp add --transport http storyframe http://127.0.0.1:47321/mcp --header "Authorization: Bearer <token>"
+
+# Clients that only speak stdio (Claude Desktop and others)
+{ "mcpServers": { "storyframe": { "command": "npx",
+  "args": ["-y", "mcp-remote", "http://127.0.0.1:47321/mcp", "--header", "Authorization: Bearer <token>"] } } }
+```
+
+## How to work
+
+1. Call `list_scenes`, then `read_scene` for the scene you are working on. Leave out `scene_id`
+   to use the scene open in the app.
+2. Refer to shots by label: scene number plus a letter (4A, 4B…). Labels follow list order, so
+   they change when shots are reordered. Read the scene again before acting on an old label.
+3. **The user decides.** `propose_shots`, `set_shot_camera`, `build_environment` and
+   `suggest_edit` create suggestions that the user accepts or rejects in the Agent panel. There
+   are two exceptions: camera suggestions apply at once when the camera switch above the 3D view
+   is on **Auto**, and sets build at once when "Build sets in Blender without asking" is on. The
+   tool result says which happened. Never claim a change was made when it is still waiting for
+   the user.
+4. Check framing with `render_preview` before or after placing a camera.
+
+## Tools
+
+| Tool | What it does |
+| --- | --- |
+| `list_scenes` | Lists the scenes in reading order: ids, numbers, titles, synopses, and which one is open |
+| `read_scene` | Returns the scene's title, synopsis, full Markdown text, and its shot list with labels, settings and cameras. A camera recorded by hand shows as `recorded_by_hand: N samples` |
+| `propose_shots` | Suggests a shot list. For each shot: `description`, `type`, `lens`, `move`, `length` (seconds), and optionally `quote` (the exact words in the scene it covers) |
+| `set_shot_camera` | Places a shot's camera: `start` and, for a move, `end` |
+| `build_environment` | Builds a blockout set in Blender from boxes (`pos` is the centre, `size` the full width, depth and height, plus `rotation` in degrees and `color` in linear RGB), a sky colour and a sun. It replaces the set and keeps the shot cameras. Use it to turn a reference picture into a rough layout |
+| `list_references` / `view_reference` | Lists the scene's reference pictures, or shows one to you |
+| `render_preview` | Renders one frame in Blender from a shot's camera or from a camera key you give |
+| `export_shot` | Renders a shot into `Scenes/<scene>/Shots/<label>/` (see below). This can take minutes |
+| `list_shot_exports` | Lists the exported shot folders with their full paths and shot.json details |
+| `suggest_edit` | Suggests replacing one exact passage of the scene text with new words. The passage must appear exactly once |
+
+Shot types are Wide, Full, Medium, Medium close-up, Close-up, Extreme close-up, Over the
+shoulder, Two-shot, POV, Insert and Establishing.
+
+Moves are Static, Pan, Tilt, Push in, Pull out, Dolly, Truck, Crane, Handheld, Steadicam, Zoom
+and Rack focus.
+
+## Camera keys
+
+```json
+{ "pos": [x, y, z], "target": [x, y, z], "lens": 35 }
+```
+
+- Units are Blender metres, with **Z up** and the ground at z = 0.
+- An eye-level camera is about z = 1.6.
+- `lens` is the focal length in mm on a 36 mm sensor: 24 is wide, 35 and 50 are normal, 85 is a
+  close-up.
+- The starter set is centred on the origin, and the default camera is
+  `{pos:[7,-9,1.7], target:[0,0,1.2], lens:35}`.
+- A shot with only `start` is locked off. With `end`, the camera eases from start to end over the
+  shot's length.
+- Moves the user records by hand (with the mouse, keyboard or phone) are stored as a sampled
+  `path`. You can read them but not write them.
+
+## Exported shot folders (for video generators)
+
+`Scenes/<NN Title>/Shots/<label>/` holds:
+
+- `animation.mp4`: the camera move through the blockout set, 24 fps, 16:9 (1280×720 final)
+- `first_frame.png`: the opening frame
+- `last_frame.png`: only if asked for (`last_frame: true`) or the shot has an end key
+- `shot.json`: everything about the shot:
+
+```json
+{
+  "format": 1,
+  "project": "…",
+  "scene": { "number": 4, "title": "Rooftop", "synopsis": "…" },
+  "shot": { "label": "4A", "description": "…", "type": "Wide", "lens_mm": 24, "move": "Dolly",
+            "length_seconds": 4, "notes": "", "script_line": "…" },
+  "camera": { "start": {…}, "end": {…} | null, "recorded_by_hand": false, "units": "Blender metres, Z up" },
+  "video": { "width": 1280, "height": 720, "fps": 24, "aspect": "16:9", "quality": "final", "engine": "…" },
+  "files": { "animation": "animation.mp4", "first_frame": "first_frame.png", "last_frame": "last_frame.png" },
+  "exported_at": "…"
+}
+```
+
+A good recipe for an image-to-video or video-to-video generator is:
+
+- Use `first_frame.png`, and `last_frame.png` if it exists, as start and end frames.
+- Use `animation.mp4` as the motion or camera reference.
+- Write the prompt from `shot.description`, `shot.script_line`, `shot.type`, `shot.lens_mm` and
+  `shot.move`.
+- Match `shot.length_seconds`.
+
+## Project folder
+
+```
+<Project>/
+  project.json             binder tree and layouts (do not edit while the app is open)
+  Draft/NN Title.md        scene text
+  Scenes/NN Title/
+    shots.json, set.blend, references/, Takes/, Approved/, Shots/<label>/
+```
+
+Change the project through the tools, not by editing these files. The app holds them open and
+autosaves, so edits made outside it can be overwritten.
+
+## Things the user does by hand
+
+These have no tools:
+
+- **Recording a camera move** with the mouse, keyboard or phone, using Record move with its 3-2-1
+  countdown.
+- **The phone camera** (📱 Phone): the phone's motion drives the 3D camera over Wi-Fi.
+- **Approving rendered takes** into `Approved/`.
+
+If a task needs one of these, tell the user what to do.
