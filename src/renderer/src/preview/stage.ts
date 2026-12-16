@@ -5,7 +5,7 @@ import { STARTER_SET, fromThree, keyAt, toThree, verticalFov, type CamKey, type 
 
 const ASPECT = 16 / 9
 /** Speed steps for the slider and the [ ] keys. */
-export const SPEEDS = [0.1, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4]
+export const SPEEDS = [0.1, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4, 6, 8, 10]
 export function stepSpeed(v: number, dir: 1 | -1): number {
   const i = SPEEDS.reduce((best, s, j) => (Math.abs(s - v) < Math.abs(SPEEDS[best] - v) ? j : best), 0)
   return SPEEDS[Math.min(SPEEDS.length - 1, Math.max(0, i + dir))]
@@ -44,7 +44,7 @@ export class Stage {
   private lens = 35
   private held = new Set<string>()
   private fast = false
-  /** How fast the keys and buttons move and turn the camera: 1 is normal, 0.1 a crawl, 4 fast. */
+  /** How fast the keys and buttons move and turn the camera: 1 is normal, 0.1 a crawl, 10 very fast. */
   speed = 1
   /** Called when [ or ] changes the speed. */
   onSpeedKey: (speed: number) => void = () => {}
