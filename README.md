@@ -20,6 +20,8 @@ npm run typecheck
 npm run build      # production build into out/
 ```
 
+On Windows, `powershell -ExecutionPolicy Bypass -File scripts\desktop-shortcut.ps1` builds the app and puts a Storyframe shortcut with its icon on the desktop. Run it again after pulling a new version.
+
 ## What works now
 
 - **Projects:** create a project in any folder, open an existing one, recent projects list.

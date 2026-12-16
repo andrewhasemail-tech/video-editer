@@ -146,6 +146,7 @@ function createWindow(): void {
     minHeight: 600,
     backgroundColor: '#16171A',
     title: 'Storyframe',
+    icon: path.join(__dirname, '../../resources/icon.png'),
     webPreferences: {
       preload: path.join(__dirname, '../preload/index.js'),
       contextIsolation: true,
@@ -161,6 +162,9 @@ function createWindow(): void {
   if (process.env.ELECTRON_RENDERER_URL) void win.loadURL(process.env.ELECTRON_RENDERER_URL)
   else void win.loadFile(path.join(__dirname, '../renderer/index.html'))
 }
+
+// Groups the taskbar button under Storyframe's own icon on Windows.
+if (process.platform === 'win32') app.setAppUserModelId('com.storyframe.app')
 
 app.whenReady().then(() => {
   registerIpc()
