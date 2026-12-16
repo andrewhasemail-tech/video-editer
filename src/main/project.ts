@@ -2,7 +2,7 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { countWords, findNode, listScenes, newId, sceneFileName } from '../shared/binder'
 import { parseShotFile, serializeShotFile, type Shot } from '../shared/shots'
-import type { BinderNode, ProjectInfo, ProjectMeta } from '../shared/types'
+import type { BinderNode, ProjectInfo, ProjectMeta, Take, TakeQuality } from '../shared/types'
 
 /**
  * Project folder layout (one folder per project):
@@ -221,4 +221,110 @@ export async function writeShots(root: string, meta: ProjectMeta, sceneId: strin
   // Round-trip through the parser so whatever the interface sends is stored in a clean shape.
   const clean = parseShotFile(serializeShotFile(shots)).shots
   await writeFileAtomic(path.join(dir, 'shots.json'), serializeShotFile(clean))
+}
+
+// ---------------------------------------------------------------- takes
+
+const TAKE_DIRS = { review: 'Takes', approved: 'Approved' } as const
+const TAKE_FILE = /^[A-Za-z0-9]+_take\d+\.mp4$/
+
+export function takePath(root: string, meta: ProjectMeta, sceneId: string, take: Pick<Take, 'file' | 'state'>): string {
+  if (!TAKE_FILE.test(take.file)) throw new Error('Not a take file')
+  return path.join(sceneDir(root, meta, sceneId), TAKE_DIRS[take.state], take.file)
+}
+
+function parseTakes(text: string): Take[] {
+  try {
+    const raw = JSON.parse(text) as { takes?: unknown }
+    if (!Array.isArray(raw.takes)) return []
+    return raw.takes.filter(
+      (t): t is Take =>
+        !!t && typeof t === 'object' && TAKE_FILE.test((t as Take).file) && typeof (t as Take).shotId === 'string' && ((t as Take).state === 'review' || (t as Take).state === 'approved')
+    ).map((t) => ({ file: t.file, shotId: t.shotId, state: t.state, quality: t.quality === 'final' ? 'final' : 'draft', engine: String(t.engine ?? ''), at: String(t.at ?? '') }))
+  } catch {
+    return []
+  }
+}
+
+/** The scene's takes whose files are still where takes.json says. */
+export async function readTakes(root: string, meta: ProjectMeta, sceneId: string): Promise<Take[]> {
+  let text: string
+  try {
+    text = await fs.readFile(path.join(sceneDir(root, meta, sceneId), 'takes.json'), 'utf8')
+  } catch {
+    return []
+  }
+  const out: Take[] = []
+  for (const t of parseTakes(text)) if (await exists(takePath(root, meta, sceneId, t))) out.push(t)
+  return out
+}
+
+async function writeTakes(root: string, meta: ProjectMeta, sceneId: string, takes: Take[]): Promise<void> {
+  const clean = takes.map(({ file, shotId, state, quality, engine, at }) => ({ file, shotId, state, quality, engine, at }))
+  await writeFileAtomic(path.join(sceneDir(root, meta, sceneId), 'takes.json'), JSON.stringify({ format: 1, takes: clean }, null, 2) + '\n')
+}
+
+/** Moves a file, copying when the source is on another drive (the temp folder can be). */
+async function moveFile(from: string, to: string): Promise<void> {
+  await fs.mkdir(path.dirname(to), { recursive: true })
+  try {
+    await fs.rename(from, to)
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'EXDEV') throw e
+    await fs.copyFile(from, to)
+    await fs.rm(from, { force: true })
+  }
+}
+
+/** Files a freshly rendered video as the shot's next take, e.g. 4B_take3.mp4, in review. */
+export async function addTake(
+  root: string,
+  meta: ProjectMeta,
+  sceneId: string,
+  info: { shotId: string; label: string; quality: TakeQuality; engine: string },
+  rendered: string
+): Promise<Take> {
+  const dir = sceneDir(root, meta, sceneId)
+  let highest = 0
+  for (const sub of [...Object.values(TAKE_DIRS)]) {
+    let names: string[] = []
+    try {
+      names = await fs.readdir(path.join(dir, sub))
+    } catch {
+      /* none yet */
+    }
+    for (const n of names) {
+      const m = new RegExp(`^${info.label}_take(\\d+)\\.mp4$`).exec(n)
+      if (m) highest = Math.max(highest, Number(m[1]))
+    }
+  }
+  const take: Take = { file: `${info.label}_take${highest + 1}.mp4`, shotId: info.shotId, state: 'review', quality: info.quality, engine: info.engine, at: new Date().toISOString() }
+  await moveFile(rendered, takePath(root, meta, sceneId, take))
+  await writeTakes(root, meta, sceneId, [...(await readTakes(root, meta, sceneId)), take])
+  return take
+}
+
+export async function approveTake(root: string, meta: ProjectMeta, sceneId: string, file: string): Promise<Take[]> {
+  const takes = await readTakes(root, meta, sceneId)
+  const t = takes.find((x) => x.file === file)
+  if (!t) throw new Error('That take is no longer there')
+  if (t.state !== 'approved') {
+    await moveFile(takePath(root, meta, sceneId, t), takePath(root, meta, sceneId, { file, state: 'approved' }))
+    t.state = 'approved'
+    await writeTakes(root, meta, sceneId, takes)
+  }
+  return takes
+}
+
+/** Moves a take to Trash/Rejected takes/<scene>/, so a rejection can still be undone by hand. */
+export async function rejectTake(root: string, meta: ProjectMeta, sceneId: string, file: string): Promise<Take[]> {
+  const takes = await readTakes(root, meta, sceneId)
+  const t = takes.find((x) => x.file === file)
+  if (!t) throw new Error('That take is no longer there')
+  const node = findNode(meta.binder, sceneId)!
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+  await moveFile(takePath(root, meta, sceneId, t), path.join(root, 'Trash', 'Rejected takes', node.file!, `${stamp} ${file}`))
+  const left = takes.filter((x) => x !== t)
+  await writeTakes(root, meta, sceneId, left)
+  return left
 }

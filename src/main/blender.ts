@@ -70,6 +70,9 @@ export class BlenderBridge {
   private log: string[] = []
   status: BlenderStatus = { state: 'stopped' }
 
+  /** Called with each frame a take render finishes: job id, frames done, frames in all. */
+  onProgress: (job: string, done: number, total: number) => void = () => {}
+
   constructor(
     private launch: BridgeLaunch,
     private onStatus: (s: BlenderStatus) => void = () => {}
@@ -115,6 +118,8 @@ export class BlenderBridge {
         for (const line of lines) {
           this.log.push(line)
           if (this.log.length > 200) this.log.shift()
+          const p = /^STORYFRAME_PROGRESS (\S*) (\d+) (\d+)/.exec(line)
+          if (p) this.onProgress(p[1], Number(p[2]), Number(p[3]))
           const m = /^STORYFRAME_READY (\d+)/.exec(line)
           if (m && !ready) {
             this.connect(Number(m[1])).then(
@@ -213,6 +218,11 @@ export class BlenderBridge {
       this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject, timer })
       sock.write(JSON.stringify({ id, token: this.token, cmd, args }) + '\n')
     })
+  }
+
+  /** Stops Blender at once, e.g. to cancel a long render. The next request starts it again. */
+  kill(): void {
+    this.proc?.kill()
   }
 
   async stop(): Promise<void> {

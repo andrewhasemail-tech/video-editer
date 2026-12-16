@@ -45,6 +45,15 @@ describe.skipIf(!python)('Blender bridge', () => {
     const r = await bridge.request<{ engine: string }>('render_frame', { blend, key, out: png, width: 160, height: 90, engine: 'CYCLES' }, 300_000)
     expect(r.engine).toBe('CYCLES')
     expect((await fs.readFile(png)).subarray(1, 4).toString()).toBe('PNG')
+
+    // A take of the shot's move: 0.1 s at 24 fps is 3 frames plus the end key.
+    await bridge.request('sync_cameras', { blend, shots: [{ ...shots[0], length: 0.1 }] })
+    const progress: number[] = []
+    bridge.onProgress = (job, done) => job === 't1' && progress.push(done)
+    const take = await bridge.request<{ file: string; frames: number }>('render_take', { blend, camera: 'SF_1A', out_dir: path.join(dir, 'take'), quality: 'draft', engine: 'CYCLES', job: 't1' }, 600_000)
+    expect(take.file.endsWith('.mp4')).toBe(true)
+    expect((await fs.stat(take.file)).size).toBeGreaterThan(1000)
+    expect(progress.at(-1)).toBe(take.frames)
   }, 600_000)
 
   it('rejects unknown commands', async () => {

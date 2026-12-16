@@ -4,7 +4,7 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { findNode } from '../shared/binder'
 import { shotsToCsv, shotsToHtml, type Shot } from '../shared/shots'
-import type { BlenderStatus, ProjectMeta } from '../shared/types'
+import type { BlenderStatus, ProjectMeta, Take, TakeQuality } from '../shared/types'
 import { STARTER_SET, roundKey, parseKey, type CamKey } from '../shared/camera'
 import { shotLabel } from '../shared/shots'
 import { BlenderBridge, blenderLaunch, findBlender } from './blender'
@@ -77,14 +77,28 @@ async function getBridge(): Promise<BlenderBridge | null> {
   if (testPython) {
     blenderPath = testPython
     bridge = new BlenderBridge({ command: testPython, prefix: [], script: bridgeScript() }, broadcast)
+    bridge.onProgress = sendProgress
     return bridge
   }
   const saved = (await readSettings()).blenderPath
   blenderPath = saved && (await exists(saved)) ? saved : await findBlender()
   if (!blenderPath) return null
   bridge = new BlenderBridge(blenderLaunch(blenderPath, bridgeScript()), broadcast)
+  bridge.onProgress = sendProgress
   return bridge
 }
+
+/** Takes being rendered, by job id, so progress lines can be tied to their shot. */
+const jobs = new Map<string, { sceneId: string; shotId: string }>()
+function sendProgress(job: string, done: number, total: number): void {
+  const j = jobs.get(job)
+  if (!j) return
+  for (const w of BrowserWindow.getAllWindows()) w.webContents.send('renderProgress', { ...j, done, total })
+}
+
+/** Takes are played through media://take/<path>, limited to take files inside open projects. */
+const withUrl = (root: string, sceneId: string, takes: Take[]): Take[] =>
+  takes.map((t) => ({ ...t, url: `media://take/${Buffer.from(project.takePath(root, metaFor(root), sceneId, t)).toString('base64url')}?v=${encodeURIComponent(t.at)}` }))
 
 async function blenderStatus(): Promise<BlenderStatus> {
   const b = await getBridge()
@@ -288,6 +302,67 @@ function registerIpc(): void {
     }
   })
 
+  ipcMain.handle('listTakes', (_e, root: string, sceneId: string) =>
+    serial(root, async () => withUrl(root, sceneId, await project.readTakes(root, metaFor(root), sceneId)))
+  )
+
+  ipcMain.handle('renderTake', async (_e, root: string, sceneId: string, shotId: string, quality: TakeQuality) => {
+    const b = await getBridge()
+    if (!b) throw new Error('Blender is not installed, or Storyframe cannot find it')
+    const q: TakeQuality = quality === 'final' ? 'final' : 'draft'
+    // Mirror the cameras first, so the take uses the shot's latest keys.
+    const { blend, label } = await serial(root, async () => {
+      const meta = metaFor(root)
+      const n = project.sceneNumber(meta, sceneId)
+      const shots = await project.readShots(root, meta, sceneId)
+      const i = shots.findIndex((s) => s.id === shotId)
+      if (i < 0) throw new Error('That shot is no longer in the list')
+      if (!shots[i].camera) throw new Error('Set the shot\'s camera start in the 3D preview first')
+      const list = shots.map((s, j) => ({ id: s.id, label: shotLabel(n, j), length: s.length, camera: s.camera })).filter((s) => s.camera)
+      const blend = setPath(root, sceneId)
+      await b.request('sync_cameras', { blend, starter: STARTER_SET, shots: list }, 60_000)
+      return { blend, label: shotLabel(n, i) }
+    })
+    // Render into the temp folder, then file it into the scene's current folder (it may have been renamed meanwhile).
+    const job = Math.random().toString(36).slice(2, 10)
+    const outDir = path.join(cacheDir(), `take-${job}`)
+    jobs.set(job, { sceneId, shotId })
+    const render = (engine?: string): Promise<{ file: string; engine: string }> =>
+      b.request('render_take', { blend, starter: STARTER_SET, camera: `SF_${label}`, out_dir: outDir, quality: q, engine, job }, 4 * 3600_000)
+    try {
+      let result: { file: string; engine: string }
+      try {
+        result = await render(process.env.STORYFRAME_TEST_RENDER_ENGINE || (eeveeBroken ? 'CYCLES' : undefined))
+      } catch (err) {
+        // A GPU engine (EEVEE or Workbench) crashed Blender: fall back to Cycles on the CPU.
+        if (eeveeBroken || !/Blender stopped \(exit code (?!0|null|none)/.test(String(err))) throw err
+        eeveeBroken = true
+        result = await render('CYCLES')
+      }
+      const take = await serial(root, () => project.addTake(root, metaFor(root), sceneId, { shotId, label, quality: q, engine: result.engine }, result.file))
+      return withUrl(root, sceneId, [take])[0]
+    } finally {
+      jobs.delete(job)
+      for (const w of BrowserWindow.getAllWindows()) w.webContents.send('renderProgress', null)
+      await fs.rm(outDir, { recursive: true, force: true })
+    }
+  })
+
+  ipcMain.handle('cancelRender', () => {
+    if (jobs.size) bridge?.kill()
+  })
+
+  ipcMain.handle('approveTake', (_e, root: string, sceneId: string, file: string) =>
+    serial(root, async () => withUrl(root, sceneId, await project.approveTake(root, metaFor(root), sceneId, file)))
+  )
+  ipcMain.handle('rejectTake', (_e, root: string, sceneId: string, file: string) =>
+    serial(root, async () => withUrl(root, sceneId, await project.rejectTake(root, metaFor(root), sceneId, file)))
+  )
+  ipcMain.handle('revealTake', async (_e, root: string, sceneId: string, file: string) => {
+    const t = (await project.readTakes(root, metaFor(root), sceneId)).find((x) => x.file === file)
+    if (t) shell.showItemInFolder(project.takePath(root, metaFor(root), sceneId, t))
+  })
+
   ipcMain.handle('revealInFolder', async (_e, root: string, id?: string) => {
     const node = id ? findNode(metaFor(root).binder, id) : undefined
     const target = node?.file ? path.join(root, 'Scenes', node.file) : root
@@ -348,7 +423,10 @@ function createWindow(): void {
  * popped-out panels need one, and the page cannot read other files on disk.
  */
 const APP_ORIGIN = 'app://storyframe'
-protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true } }])
+protocol.registerSchemesAsPrivileged([
+  { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true } },
+  { scheme: 'media', privileges: { standard: true, secure: true, stream: true, supportFetchAPI: true } }
+])
 
 function serveRenderer(): void {
   const base = path.resolve(__dirname, '../renderer')
@@ -357,6 +435,19 @@ function serveRenderer(): void {
     const file = path.resolve(base, '.' + decodeURIComponent(url.pathname))
     if (url.host !== 'storyframe' || (file !== base && !file.startsWith(base + path.sep))) return new Response('Not found', { status: 404 })
     return net.fetch(pathToFileURL(file).toString())
+  })
+  // Plays take videos, and only .mp4 files inside an open project's Scenes folder.
+  protocol.handle('media', (req) => {
+    const url = new URL(req.url)
+    let file = ''
+    try {
+      file = path.resolve(Buffer.from(url.pathname.slice(1), 'base64url').toString('utf8'))
+    } catch {
+      /* bad address */
+    }
+    const allowed = url.host === 'take' && file.toLowerCase().endsWith('.mp4') && [...open.keys()].some((r) => file.startsWith(path.join(path.resolve(r), 'Scenes') + path.sep))
+    if (!allowed) return new Response('Not found', { status: 404 })
+    return net.fetch(pathToFileURL(file).toString(), { headers: req.headers })
   })
 }
 

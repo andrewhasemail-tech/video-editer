@@ -24,7 +24,18 @@ const api: StoryframeApi = {
   },
   loadSet: (root, id) => ipcRenderer.invoke('loadSet', root, id),
   syncCameras: (root, id) => ipcRenderer.invoke('syncCameras', root, id),
-  renderFrame: (root, id, key) => ipcRenderer.invoke('renderFrame', root, id, key)
+  renderFrame: (root, id, key) => ipcRenderer.invoke('renderFrame', root, id, key),
+  listTakes: (root, id) => ipcRenderer.invoke('listTakes', root, id),
+  renderTake: (root, id, shotId, quality) => ipcRenderer.invoke('renderTake', root, id, shotId, quality),
+  cancelRender: () => ipcRenderer.invoke('cancelRender'),
+  onRenderProgress: (cb) => {
+    const fn = (_e: Electron.IpcRendererEvent, p: Parameters<typeof cb>[0]): void => cb(p)
+    ipcRenderer.on('renderProgress', fn)
+    return () => void ipcRenderer.removeListener('renderProgress', fn)
+  },
+  approveTake: (root, id, file) => ipcRenderer.invoke('approveTake', root, id, file),
+  rejectTake: (root, id, file) => ipcRenderer.invoke('rejectTake', root, id, file),
+  revealTake: (root, id, file) => ipcRenderer.invoke('revealTake', root, id, file)
 }
 
 contextBridge.exposeInMainWorld('storyframe', api)
