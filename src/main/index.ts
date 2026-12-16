@@ -248,6 +248,12 @@ const hub = new AgentHub({
     }
     await b.request('build_set', { blend, starter: STARTER_SET, set }, 300_000)
   },
+  runBlenderPython: async (root, sceneId, code, models) => {
+    const b = await getBridge()
+    if (!b) throw new Error('Blender is not installed, or Storyframe cannot find it')
+    const blend = await serial(root, async () => setPath(root, sceneId))
+    return b.request<{ output: string; error?: string }>('run_python', { blend, starter: STARTER_SET, code, models }, 900_000)
+  },
   syncCameras: async (root, sceneId) => void (await syncCamerasFor(root, sceneId)),
   version: app.getVersion(),
   claudeWorkDir: path.join(app.getPath('userData'), 'claude-run'),

@@ -11,6 +11,8 @@ Changes to the shot list and the scene text are proposals that the user accepts 
 
 To build a set from a photo: view_reference first, work out the camera the photo was taken from, then build_environment with that camera and the reference so you see your set next to the photo; fix and build again until the big shapes line up (two or three rounds is usually enough). Never enclose the scene in a sky dome or giant sphere. Build trees and bushes with shape "tree", steps with "stairs" and handrails with "railing", never spheres. For real props (benches, chairs, vehicles, lamps), search_models finds free Poly Haven models to place with shape "model". Keep the camera level (target at camera height) unless the photo's horizon is far from the middle.
 
+When run_blender_python is available (the user turned on Blender scripts), prefer it for sets from photos, the way a 3D artist works: look at the photo, block out the ground and big masses with add_box first and render against the photo, then refine in several calls (curved walls and terraces with bmesh or curves, stairs with real steps, windows, bevels, materials with the photo's colours, Poly Haven props with import_model, the sun from the photo's shadows). Render and compare after each part, and keep going until it matches; ten or more rounds is normal.
+
 Keep replies short and concrete.`
 
 export interface LlmConfig {
@@ -27,7 +29,7 @@ export interface TurnEvents {
   part(p: ChatPart): void
 }
 
-const MAX_STEPS = 16
+const MAX_STEPS = 40
 
 /** Models that take the server-side refusal fallback ("default" form). */
 const FALLBACK_MODELS = new Set(['claude-opus-5-5', 'claude-opus-5', 'claude-fable-5-2', 'claude-fable-5-1', 'claude-sonnet-5-5'])

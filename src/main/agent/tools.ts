@@ -1,6 +1,6 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
-import { parseCamKeyLoose, parseSetSpec, type ProposalBody, type SetObject } from '../../shared/agent'
+import { MODEL_ID, parseCamKeyLoose, parseSetSpec, type ProposalBody, type SetObject } from '../../shared/agent'
 import { findNode, listScenes } from '../../shared/binder'
 import type { CamKey, ShotCamera } from '../../shared/camera'
 import { MOVES, SHOT_TYPES, shotLabel, type Shot } from '../../shared/shots'
@@ -31,6 +31,12 @@ export interface ToolServices {
   /** Renders a shot's export folder; see the export_shot tool. */
   exportShot(root: string, sceneId: string, shotId: string, opts: { lastStill: boolean; quality?: 'quick' | 'final' }): Promise<{ folder: string; files: string[]; locked?: string[] }>
   /** Scales a picture down for a model (long side at most `max` px) and re-encodes it as JPEG. */
+  /** Whether the user lets agents run Blender Python (a setting, off by default). */
+  scriptsAllowed?(): boolean
+  /** Runs Python in Blender on a scene's set and saves it; `models` maps Poly Haven ids to downloaded files. */
+  runBlenderPython?(root: string, sceneId: string, code: string, models: Record<string, string>): Promise<{ output: string; error?: string }>
+  /** Tells the app the set changed, so the preview reloads. */
+  setChanged?(root: string, sceneId: string): void
   /** Poly Haven's free models (see polyhaven.ts). */
   models?: {
     search(query: string, limit?: number): Promise<{ id: string; name: string; categories: string[]; tags: string[]; size?: [number, number, number] }[]>
@@ -145,6 +151,22 @@ export const TOOL_DEFS = [
     }
   },
   {
+    name: 'run_blender_python',
+    description:
+      'Runs your own Python inside Blender on the scene\'s set and saves it, for anything build_environment\'s shapes cannot do: custom meshes (bmesh), modifiers (bevel, array, solidify, subdivision), materials, lights, curved walls, terraces, windows, clouds. Only works when the user has turned on "Let the agent write Blender scripts" in the Agent settings.\n\nThe set is already open. Available names: bpy, bmesh, math, Vector, scene (the set\'s scene), add_box(spec) (the same object specs as build_environment, e.g. add_box({"name": "Oak", "shape": "tree", "pos": [0, 5, 4], "size": [6, 5, 8], "color": [0.8, 0.4, 0.1]})), import_model(id, name, pos, size, rotation=0, color=None) for Poly Haven models listed in `models`, set_world(scene, sky, sun) and clear_set() (removes everything but the shot cameras, named SF_*). Use print() to report values back. Blender coordinates: metres, Z up, ground at z = 0. Never delete or move the SF_* cameras.\n\nIf the script raises an error the set is left as it was before it ran, and you get the traceback. Give `camera` (and `reference`) to get a render afterwards, next to the photo, and keep going until the render matches: a good set usually takes several rounds. Build in parts across several calls rather than one huge script.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        scene_id: sceneId,
+        code: { type: 'string', description: 'Python to run in Blender.' },
+        models: { type: 'array', items: { type: 'string' }, description: 'Poly Haven model ids (from search_models) to download first, for import_model.' },
+        camera: { ...camKey, description: 'Render the set from this camera afterwards.' },
+        reference: { type: 'string', description: "A reference picture's file name: the render is made at its shape and returned beside it." }
+      },
+      required: ['code']
+    }
+  },
+  {
     name: 'search_models',
     description:
       'Searches Poly Haven\'s free library of real 3D models (furniture, props, plants, rocks, vehicles; CC0) for build_environment. Returns ids, names and real sizes in metres. Set pictures to true to also see small previews of the first few.',
@@ -249,6 +271,8 @@ export function summarize(name: string, input: Record<string, unknown>): string 
       return String(input.summary ?? 'environment')
     case 'search_models':
       return `Poly Haven: ${String(input.query ?? '')}`
+    case 'run_blender_python':
+      return `Blender script (${String(input.code ?? '').split('\n').length} lines)`
     case 'view_reference':
       return String(input.file)
     case 'export_shot':
@@ -261,6 +285,8 @@ export function summarize(name: string, input: Record<string, unknown>): string 
       return ''
   }
 }
+
+const isModelId = (v: unknown): v is string => typeof v === 'string' && MODEL_ID.test(v)
 
 /** Downloads the Poly Haven models a set uses; ones that cannot be had become plain boxes. Returns a note for the agent. */
 async function fetchModels(s: ToolServices, objects: SetObject[]): Promise<string> {
@@ -412,6 +438,35 @@ async function run(s: ToolServices, name: string, input: Record<string, unknown>
       if (!cam) return { text: `Built the set (${set.objects.length} objects). Use render_preview with a camera and the reference to compare it with the photo.${warn}` }
       const cmp = await compare(s, sc, cam, typeof input.reference === 'string' ? input.reference : undefined)
       return { text: `Built the set (${set.objects.length} objects).${warn}\n${cmp.text}`, images: cmp.images }
+    }
+    case 'run_blender_python': {
+      const sc = resolveScene(s, input)
+      if (!s.scriptsAllowed?.() || !s.runBlenderPython)
+        throw new Error('Blender scripts are turned off. Ask the user to turn on "Let the agent write Blender scripts" in the Agent settings, or use build_environment.')
+      if (!(await s.blenderAvailable())) throw new Error('Blender is not installed or Storyframe cannot find it')
+      const code = String(input.code ?? '')
+      if (!code.trim()) throw new Error('No code given')
+      if (code.length > 200_000) throw new Error('The script is too long; build the set in several calls.')
+      const ids = (Array.isArray(input.models) ? input.models : []).filter(isModelId).slice(0, 20)
+      const models: Record<string, string> = {}
+      const missing: string[] = []
+      for (const id of ids) {
+        try {
+          if (!s.models) throw new Error('not available')
+          models[id] = await s.models.fetchModel(id)
+        } catch (e) {
+          missing.push(`${id} (${e instanceof Error ? e.message : String(e)})`)
+        }
+      }
+      const r = await s.runBlenderPython(sc.root, sc.id, code, models)
+      const out = r.output.trim() ? `Output:\n${r.output.slice(-6000)}` : 'No output.'
+      const notMade = missing.length ? `\nCould not get these models: ${missing.join('; ')}.` : ''
+      if (r.error) return { text: `The script failed, so the set was left as it was.\n${r.error.slice(-4000)}\n${out}${notMade}`, isError: true }
+      s.setChanged?.(sc.root, sc.id)
+      const cam = parseCamKeyLoose(input.camera)
+      if (!cam) return { text: `Done and saved. ${out}${notMade}` }
+      const cmp = await compare(s, sc, cam, typeof input.reference === 'string' ? input.reference : undefined)
+      return { text: `Done and saved. ${out}${notMade}\n${cmp.text}`, images: cmp.images }
     }
     case 'search_models': {
       if (!s.models) throw new Error('Model search is not available here')

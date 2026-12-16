@@ -11,7 +11,7 @@ import { McpHttpServer } from './mcp'
 import { runTool, summarize, type ToolResult, type ToolServices } from './tools'
 
 /** What the agent layer needs from the rest of the app. */
-export interface HubDeps extends Omit<ToolServices, 'propose' | 'active'> {
+export interface HubDeps extends Omit<ToolServices, 'propose' | 'active' | 'scriptsAllowed' | 'setChanged'> {
   broadcast(channel: string, payload: unknown): void
   /** Encrypted with the system keychain (Electron safeStorage). */
   encrypt(text: string): string
@@ -31,6 +31,7 @@ export interface StoredAgentSettings {
   localURL?: string
   keys?: Partial<Record<ProviderId, string>>
   autoApplyBlender?: boolean
+  blenderScripts?: boolean
   cameraMode?: 'manual' | 'auto'
   mcpEnabled?: boolean
   mcpPort?: number
@@ -81,6 +82,7 @@ export class AgentHub {
       localURL: s.localURL ?? PROVIDERS.local.baseURL,
       hasKey: Object.fromEntries(Object.entries(s.keys ?? {}).map(([k, v]) => [k, !!v])),
       autoApplyBlender: s.autoApplyBlender ?? false,
+      blenderScripts: s.blenderScripts ?? false,
       cameraMode: s.cameraMode ?? 'manual',
       mcpEnabled: s.mcpEnabled ?? true,
       mcpPort: s.mcpPort ?? 47321,
@@ -90,13 +92,14 @@ export class AgentHub {
     }
   }
 
-  async updateSettings(patch: Partial<Pick<AgentSettings, 'provider' | 'models' | 'localURL' | 'autoApplyBlender' | 'cameraMode' | 'mcpEnabled' | 'mcpPort'>> & { newToken?: boolean }): Promise<ReturnType<AgentHub['settings']>> {
+  async updateSettings(patch: Partial<Pick<AgentSettings, 'provider' | 'models' | 'localURL' | 'autoApplyBlender' | 'blenderScripts' | 'cameraMode' | 'mcpEnabled' | 'mcpPort'>> & { newToken?: boolean }): Promise<ReturnType<AgentHub['settings']>> {
     const before = this.settings()
     const s = this.stored
     if (patch.provider && patch.provider in PROVIDERS) s.provider = patch.provider
     if (patch.models) s.models = { ...s.models, ...patch.models }
     if (typeof patch.localURL === 'string') s.localURL = patch.localURL.trim()
     if (typeof patch.autoApplyBlender === 'boolean') s.autoApplyBlender = patch.autoApplyBlender
+    if (typeof patch.blenderScripts === 'boolean') s.blenderScripts = patch.blenderScripts
     if (patch.cameraMode === 'manual' || patch.cameraMode === 'auto') s.cameraMode = patch.cameraMode
     if (typeof patch.mcpEnabled === 'boolean') s.mcpEnabled = patch.mcpEnabled
     if (typeof patch.mcpPort === 'number' && patch.mcpPort >= 1024 && patch.mcpPort < 65536) s.mcpPort = Math.round(patch.mcpPort)
@@ -176,6 +179,8 @@ export class AgentHub {
     return {
       ...this.deps,
       active: () => this.activeProject,
+      scriptsAllowed: () => !!this.stored.blenderScripts,
+      setChanged: (root, sceneId) => this.deps.broadcast('setChanged', { root, sceneId }),
       propose: (root, sceneId, body, source) => this.propose(root, sceneId, body, source)
     }
   }

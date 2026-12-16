@@ -103,7 +103,7 @@ export interface StoryframeApi {
   onAgentState(cb: (s: AgentState) => void): () => void
   onAgentError(cb: (msg: string) => void): () => void
   agentSettings(): Promise<AgentSettings & { mcpError: string }>
-  agentUpdateSettings(patch: Partial<Pick<AgentSettings, 'provider' | 'models' | 'localURL' | 'autoApplyBlender' | 'cameraMode' | 'mcpEnabled' | 'mcpPort'>> & { newToken?: boolean }): Promise<AgentSettings & { mcpError: string }>
+  agentUpdateSettings(patch: Partial<Pick<AgentSettings, 'provider' | 'models' | 'localURL' | 'autoApplyBlender' | 'blenderScripts' | 'cameraMode' | 'mcpEnabled' | 'mcpPort'>> & { newToken?: boolean }): Promise<AgentSettings & { mcpError: string }>
   /** Stores the key encrypted by the system keychain; null removes it. */
   agentSetKey(provider: ProviderId, key: string | null): Promise<void>
   agentModels(provider: ProviderId): Promise<string[]>

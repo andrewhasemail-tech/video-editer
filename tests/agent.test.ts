@@ -96,6 +96,7 @@ describe('agent hub over MCP', () => {
   const port = 40000 + Math.floor(Math.random() * 20000)
   const events: string[] = []
   const built: { objects: { name: string }[] }[] = []
+  const scripts: { code: string; models: Record<string, string> }[] = []
   const renders: unknown[] = []
 
   beforeEach(async () => {
@@ -108,6 +109,7 @@ describe('agent hub over MCP', () => {
     stored = { mcpPort: port }
     events.length = 0
     built.length = 0
+    scripts.length = 0
     renders.length = 0
     hub = new AgentHub({
       meta: () => meta,
@@ -134,6 +136,10 @@ describe('agent hub over MCP', () => {
       writeSettings: async (s) => void (stored = s),
       buildSet: async (_r, _s, set) => void built.push(set as { objects: { name: string }[] }),
       syncCameras: async () => undefined,
+      runBlenderPython: async (_r, _s, code, models) => {
+        scripts.push({ code, models })
+        return code.includes('boom') ? { output: 'partial', error: 'Traceback: ValueError boom' } : { output: 'made 3 walls' }
+      },
       version: 'test',
       claudeWorkDir: path.join(os.tmpdir(), 'sf-claude-run')
     })
@@ -275,6 +281,29 @@ describe('agent hub over MCP', () => {
     expect(text).toContain('Shot cameras far outside this set (probably placed for an earlier one): 1A.')
     expect(text).toContain('tilts up 20°')
     expect((built[0] as unknown as { objects: { shape: string }[] }).objects.map((o) => o.shape)).toEqual(['plane', 'tree', 'stairs'])
+    await client.close()
+  })
+
+  it('runs Blender scripts only when the user allows them, and reports errors', async () => {
+    const client = await connect(stored.mcpToken!)
+    const off = (await client.callTool({ name: 'run_blender_python', arguments: { code: 'print(1)' } })) as { isError?: boolean; content: { text?: string }[] }
+    expect(off.isError).toBe(true)
+    expect(off.content[0].text).toContain('Let the agent write Blender scripts')
+    expect(scripts).toHaveLength(0)
+    await hub.updateSettings({ blenderScripts: true })
+    expect(hub.settings().blenderScripts).toBe(true)
+    const ok = (await client.callTool({
+      name: 'run_blender_python',
+      arguments: { code: 'add_box({...})', models: ['armchair_01', '../bad'], camera: { pos: [0, -10, 1.6], target: [0, 0, 1.6], lens: 24 } }
+    })) as { isError?: boolean; content: { type: string; text?: string }[] }
+    expect(ok.isError).toBeFalsy()
+    expect(scripts[0].models).toEqual({ armchair_01: '/cache/armchair_01/1k/armchair_01_1k.gltf' })
+    expect(ok.content[0].text).toContain('made 3 walls')
+    expect(ok.content.filter((c) => c.type === 'image')).toHaveLength(1)
+    expect(events).toContain('setChanged')
+    const bad = (await client.callTool({ name: 'run_blender_python', arguments: { code: 'boom()' } })) as { isError?: boolean; content: { text?: string }[] }
+    expect(bad.isError).toBe(true)
+    expect(bad.content[0].text).toContain('left as it was')
     await client.close()
   })
 

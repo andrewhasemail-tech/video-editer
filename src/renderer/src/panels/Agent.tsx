@@ -409,6 +409,11 @@ function Settings(): ReactNode {
         <input type="checkbox" checked={s.autoApplyBlender} onChange={(e) => void update({ autoApplyBlender: e.target.checked })} />
         Build sets in Blender without asking. Script and shot-list changes always ask; for cameras use the Manual / Auto switch in the Blender panel.
       </label>
+      <label className="check" title="Lets the agent write and run its own Blender Python to build detailed sets">
+        <input type="checkbox" checked={s.blenderScripts} onChange={(e) => void update({ blenderScripts: e.target.checked })} />
+        Let the agent write Blender scripts. It can then model anything, not just simple shapes. Scripts run on this computer with your permissions, so only
+        turn this on for agents you trust.
+      </label>
 
       <h4>Outside agents (MCP)</h4>
       <p className="small muted">

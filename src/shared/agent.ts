@@ -24,6 +24,8 @@ export interface AgentSettings {
   hasKey: Partial<Record<ProviderId, boolean>>
   /** Build agent sets in Blender without asking. */
   autoApplyBlender: boolean
+  /** Let agents run their own Python in Blender (run_blender_python). Off until the user turns it on. */
+  blenderScripts: boolean
   /** Who drives shot cameras: the user ("manual") or the agent ("auto", its camera changes apply at once). */
   cameraMode: 'manual' | 'auto'
   mcpEnabled: boolean

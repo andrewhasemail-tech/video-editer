@@ -36,7 +36,7 @@ npm test             # vitest
 powershell -ExecutionPolicy Bypass -File scripts\desktop-shortcut.ps1   # Windows desktop shortcut
 ```
 
-Expected test results are 53 passed and 2 skipped on Linux, and 52 passed and 3 skipped on
+Expected test results are 54 passed and 2 skipped on Linux, and 53 passed and 3 skipped on
 Windows, where the fake-claude script test is skipped.
 
 The Blender tests run only when `STORYFRAME_TEST_BPY_PYTHON` points at a Python that has the
@@ -53,7 +53,7 @@ work on a headless Linux box. Under `xvfb-run`, add `--use-angle=swiftshader
 | `src/main/index.ts` | Main process: window, `app://` and `media://` protocols, every IPC handler, renders and shot export |
 | `src/main/project.ts` | The project folder: create, load, save, renames, Trash, takes. Atomic writes |
 | `src/main/blender.ts` | Finds Blender, starts the bridge, sends requests over TCP |
-| `resources/blender/storyframe_bridge.py` | Runs inside Blender: `ping`, `open_set`, `export_glb`, `sync_cameras`, `render_frame`, `render_take`, `build_set` |
+| `resources/blender/storyframe_bridge.py` | Runs inside Blender: `ping`, `open_set`, `export_glb`, `sync_cameras`, `render_frame`, `render_take`, `build_set`, `run_python` (an agent's own script; reloads the set if it fails) |
 | `src/main/agent/tools.ts` | The agent's tools (`TOOL_DEFS`) and what they do. One list serves the built-in agent and MCP |
 | `src/main/agent/hub.ts` | Agent chat, providers, suggestions (proposals), settings, keys. Every tool call is logged to `userData/agent-log.jsonl` |
 | `src/main/agent/mcp.ts` | MCP server on `127.0.0.1:47321/mcp`, bearer token, plus a one-off token per built-in run |
@@ -82,8 +82,9 @@ work on a headless Linux box. Under `xvfb-run`, add `--use-angle=swiftshader
   never uses an API key. Do not log tokens.
 - **The agent suggests and the user decides.** Tools that change the project create a *proposal*
   that the user accepts in the Agent panel. The exceptions: camera proposals apply at once when
-  the camera mode is Auto, and environment builds apply at once when "Build sets in Blender
-  without asking" is on.
+  the camera mode is Auto, environment builds apply at once when "Build sets in Blender
+  without asking" is on, and `run_blender_python` runs at once but only when the user has turned
+  on "Let the agent write Blender scripts" (off by default: scripts can do anything the user can).
 - **Adding an agent tool:** add it to `TOOL_DEFS` in `tools.ts` with a clear description and JSON
   schema, implement it in the same file, and add a test in `tests/agent.test.ts`. MCP and the
   built-in agent both get it automatically.

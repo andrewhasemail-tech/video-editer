@@ -305,18 +305,24 @@ def build_starter(boxes):
     set_world(scene)
 
 
-def build_set(args):
-    """Replaces the set with an agent's blockout. Shot cameras (SF_*) are kept."""
-    require_open(args)
-    scene = bpy.context.scene
+def clear_set(scene=None):
+    """Removes everything but the shot cameras (SF_*)."""
+    scene = scene or bpy.context.scene
     for obj in list(scene.objects):
         if obj.type == "CAMERA" and obj.name.startswith(CAMERA_PREFIX):
             continue
         bpy.data.objects.remove(obj)
-    for coll in (bpy.data.meshes, bpy.data.materials, bpy.data.lights, bpy.data.images):
+    for coll in (bpy.data.meshes, bpy.data.materials, bpy.data.lights, bpy.data.images, bpy.data.curves):
         for block in list(coll):
             if block.users == 0:
                 coll.remove(block)
+
+
+def build_set(args):
+    """Replaces the set with an agent's blockout. Shot cameras (SF_*) are kept."""
+    require_open(args)
+    scene = bpy.context.scene
+    clear_set(scene)
     spec = args["set"]
     failed, models = [], {}
     for item in spec.get("objects", []):
@@ -341,6 +347,56 @@ def build_set(args):
     if failed:
         out["failed"] = failed
     return out
+
+
+def run_python(args):
+    """Runs an agent's own Python on the set and saves it. On an error the set is reloaded as it was."""
+    import contextlib
+    import io
+
+    require_open(args)
+    scene = bpy.context.scene
+    models = args.get("models") or {}
+
+    def import_model(model_id, name, pos, size, rotation=0.0, color=None):
+        if model_id not in models:
+            raise ValueError(f"model {model_id} was not downloaded: list it in `models`")
+        item = {"name": name, "file": models[model_id], "pos": list(pos), "size": list(size), "rotation": rotation}
+        if color is not None:
+            item.update(color=list(color), recolor=True)
+        return add_model(scene, item)
+
+    def add(spec):
+        spec = dict({"rotation": 0.0, "color": [0.6, 0.6, 0.6]}, **spec)
+        return add_box(scene, spec)
+
+    env = {
+        "__name__": "__storyframe__",
+        "bpy": bpy,
+        "bmesh": bmesh,
+        "math": math,
+        "Vector": Vector,
+        "scene": scene,
+        "add_box": add,
+        "import_model": import_model,
+        "set_world": set_world,
+        "clear_set": lambda: clear_set(scene),
+    }
+    out = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(out):
+            exec(compile(args["code"], "<agent script>", "exec"), env)
+    except BaseException:  # noqa: B036 - SystemExit from a script must not stop the bridge either
+        err = traceback.format_exc(limit=6)
+        bpy.ops.wm.open_mainfile(filepath=bpy.data.filepath)
+        return {"output": out.getvalue()[-20000:], "error": err}
+    if any(img.filepath and not img.packed_file for img in bpy.data.images):
+        try:
+            bpy.ops.file.pack_all()
+        except Exception:
+            pass
+    save()
+    return {"output": out.getvalue()[-20000:]}
 
 
 def open_set(path, starter=None):
@@ -631,6 +687,7 @@ COMMANDS = {
     "render_frame": render_frame,
     "render_take": render_take,
     "build_set": build_set,
+    "run_python": run_python,
 }
 
 

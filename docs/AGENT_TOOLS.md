@@ -47,6 +47,8 @@ claude mcp add --transport http storyframe http://127.0.0.1:47321/mcp --header "
    camera level unless the photo's horizon is far from the middle, and build trees with `tree`.
 6. **Real props:** `search_models` finds free Poly Haven models; place them with shape `model`.
    Keep plain shapes for the ground, walls and buildings.
+7. **Detailed sets:** when `run_blender_python` is allowed, block out the big masses first, render
+   against the photo, then refine in several calls until it matches.
 
 ## Tools
 
@@ -56,6 +58,7 @@ claude mcp add --transport http storyframe http://127.0.0.1:47321/mcp --header "
 | `read_scene` | Returns the scene's title, synopsis, full Markdown text, and its shot list with labels, settings and cameras. A camera recorded by hand shows as `recorded_by_hand: N samples` |
 | `propose_shots` | Suggests a shot list. For each shot: `description`, `type`, `lens`, `move`, `length` (seconds), and optionally `quote` (the exact words in the scene it covers) |
 | `set_shot_camera` | Places a shot's camera: `start` and, for a move, `end` |
+| `run_blender_python` | Runs your own Python in Blender on the set and saves it (bmesh, modifiers, materials, lights; helpers `add_box`, `import_model`, `clear_set`, `set_world`). Only when the user turns on "Let the agent write Blender scripts". A script that raises leaves the set as it was. Give `camera` and `reference` for a render beside the photo |
 | `search_models` | Searches Poly Haven's free CC0 models (furniture, props, plants, rocks, vehicles) and returns ids, names and real sizes in metres; `pictures: true` adds previews of the first six |
 | `build_environment` | Builds a blockout set in Blender from shapes (`box`, `plane`, `cylinder`, `sphere`, `cone`, `wedge`, `tree` (trunk and lumpy crown, for any tree or bush), `stairs` (steps rising towards +y), `railing` (posts and rail along x, or a handrail climbing towards +y when deeper than 0.3 m), or `model` with a Poly Haven id in `model`, scaled to fit `size` and standing on the box's floor, with `recolor: true` to paint it in `color`; `pos` is the centre, `size` the full width, depth and height, plus `rotation` in degrees and `color` in linear RGB), a sky colour and a sun. It replaces the set and keeps the shot cameras. Give `camera` (where the photo was taken from) and `reference` (the photo's file name): when the set builds at once, you get a render from that camera beside the photo to compare. Sky domes and anything enclosing the camera are left out. The result warns when the camera tilts 8° or more, and names shots whose cameras sit far outside the new set |
 | `list_references` / `view_reference` | Lists the scene's reference pictures, or shows one to you |

@@ -74,6 +74,17 @@ describe.skipIf(!python)('Blender bridge', () => {
       ]
     }
     expect(await bridge.request('build_set', { blend, starter: STARTER_SET, set: parts }, 300_000)).toMatchObject({ objects: 5 })
+
+    // An agent's own script: helpers work, print() comes back, and a failing script leaves the set as it was.
+    const script = `clear_set()\nadd_box({"name": "Wall", "shape": "box", "pos": [0, 5, 1.5], "size": [8, 0.3, 3]})\nimport_model("prop", "Crate", [2, 0, 0.5], [1, 1, 1], color=[0.9, 0.6, 0.1])\nprint(sorted(o.name for o in scene.objects if o.parent is None))`
+    const ran = await bridge.request<{ output: string; error?: string }>('run_python', { blend, starter: STARTER_SET, code: script, models: { prop: glb } }, 300_000)
+    expect(ran.error).toBeUndefined()
+    expect(ran.output).toContain("'Crate'")
+    expect(ran.output).toContain("'SF_1A'")
+    const failed = await bridge.request<{ output: string; error?: string }>('run_python', { blend, starter: STARTER_SET, code: 'clear_set()\nraise ValueError("nope")' }, 300_000)
+    expect(failed.error).toContain('ValueError: nope')
+    const kept = await bridge.request<{ output: string }>('run_python', { blend, starter: STARTER_SET, code: 'print("Wall" in bpy.data.objects)' }, 300_000)
+    expect(kept.output.trim()).toBe('True')
     expect(await bridge.request('sync_cameras', { blend, shots: shots.slice(0, 1) })).toEqual({ cameras: ['SF_1A'] })
 
     const png = path.join(dir, 'frame.png')

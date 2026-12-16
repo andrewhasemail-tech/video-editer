@@ -95,7 +95,7 @@ export function claudeArgs(r: Pick<ClaudeRun, 'model' | 'systemPrompt' | 'resume
     '--setting-sources', 'project',
     '--disable-slash-commands',
     '--no-chrome',
-    '--max-turns', '40'
+    '--max-turns', '100'
   ]
   if (r.model && r.model !== 'default') args.push('--model', r.model)
   if (r.resume) args.push('--resume', r.resume)
