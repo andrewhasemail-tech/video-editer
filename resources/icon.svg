@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2a2d34"/><stop offset="1" stop-color="#111215"/>
+    </linearGradient>
+    <linearGradient id="amb" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffc27d"/><stop offset="1" stop-color="#e8862c"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#f0a04b" stop-opacity="0.35"/><stop offset="1" stop-color="#f0a04b" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect x="16" y="16" width="480" height="480" rx="108" fill="url(#bg)"/>
+  <rect x="17.5" y="17.5" width="477" height="477" rx="106.5" fill="none" stroke="#ffffff" stroke-opacity="0.08" stroke-width="3"/>
+  <circle cx="256" cy="262" r="170" fill="url(#glow)"/>
+  <!-- viewfinder corners -->
+  <g fill="none" stroke="url(#amb)" stroke-width="22" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M96 176 V128 H152"/><path d="M360 128 H416 V176"/>
+    <path d="M416 336 V384 H360"/><path d="M152 384 H96 V336"/>
+  </g>
+  <!-- storyboard panels -->
+  <g>
+    <rect x="148" y="188" width="96" height="62" rx="10" fill="#f0a04b" fill-opacity="0.9"/>
+    <rect x="268" y="188" width="96" height="62" rx="10" fill="#f0a04b" fill-opacity="0.55"/>
+    <rect x="148" y="266" width="96" height="62" rx="10" fill="#f0a04b" fill-opacity="0.55"/>
+    <rect x="268" y="266" width="96" height="62" rx="10" fill="#f0a04b" fill-opacity="0.3"/>
+  </g>
+  <!-- play mark on first panel -->
+  <path d="M184 204 L214 219 L184 234 Z" fill="#1a1205"/>
+  <!-- REC dot -->
+  <circle cx="400" cy="112" r="0" fill="#ff5a4a"/>
+</svg>

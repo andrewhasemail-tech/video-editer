@@ -5,12 +5,14 @@ import StarterKit from '@tiptap/starter-kit'
 import type { IDockviewPanelProps } from 'dockview-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { findNode, listScenes, updateNode } from '../../../shared/binder'
+import { findQuote, quoteFromSelection } from '../quote'
 import { useProject } from '../store'
 
 const SAVE_DELAY = 700
 
 export function EditorPanel(_: IDockviewPanelProps): ReactNode {
-  const { root, meta, selectedId, updateMeta, wordCounts, setWords } = useProject()
+  const { root, meta, selectedId, updateMeta, wordCounts, setWords, addShot, shots, quoteRequest } = useProject()
+  const [notFound, setNotFound] = useState(false)
   const scene = selectedId ? findNode(meta.binder, selectedId) : undefined
   const sceneId = scene?.kind === 'scene' ? scene.id : null
   const [status, setStatus] = useState<'idle' | 'loading' | 'saving' | 'saved' | 'error'>('idle')
@@ -49,6 +51,30 @@ export function EditorPanel(_: IDockviewPanelProps): ReactNode {
   })
 
   const words = useEditorState({ editor, selector: (s) => s.editor?.storage.characterCount.words() ?? 0 })
+  const selection = useEditorState({
+    editor,
+    selector: (s) => {
+      const ed = s.editor
+      if (!ed || ed.state.selection.empty) return ''
+      const { from, to } = ed.state.selection
+      return quoteFromSelection(ed.state.doc.textBetween(from, to, ' ', ' '))
+    }
+  })
+
+  const makeShot = (): void => {
+    if (!selection || !shots) return
+    addShot({ description: selection.length > 120 ? `${selection.slice(0, 117)}…` : selection, quote: selection })
+  }
+
+  // Jump to a shot's line when the shot list asks.
+  useEffect(() => {
+    if (!editor || !quoteRequest || !loadedFor.current) return
+    const hit = findQuote(editor.state.doc, quoteRequest.quote)
+    setNotFound(!hit)
+    if (!hit) return
+    editor.chain().focus().setTextSelection(hit).scrollIntoView().run()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [quoteRequest?.seq])
 
   // Load the selected scene, saving the previous one first if it has unsaved typing.
   useEffect(() => {
@@ -126,9 +152,24 @@ export function EditorPanel(_: IDockviewPanelProps): ReactNode {
           onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
         />
       </div>
-      <EditorContent editor={editor} className="prose" />
+      <EditorContent
+        editor={editor}
+        className="prose"
+        onKeyDown={(e) => {
+          if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'k') {
+            e.preventDefault()
+            makeShot()
+          }
+        }}
+      />
       <div className="editor-foot">
         <span>Scene: {words.toLocaleString()} words · Draft: {total.toLocaleString()}</span>
+        <span className="row">
+          {notFound && <span className="error">That line is no longer in the scene</span>}
+          <button className="btn small" disabled={!selection || !shots} title="Ctrl+Shift+K" onClick={makeShot} onMouseDown={(e) => e.preventDefault()}>
+            Make shot from selection
+          </button>
+        </span>
         <span>{status === 'saving' ? 'Saving…' : status === 'saved' ? 'Saved' : status === 'error' ? 'Could not save' : status === 'loading' ? 'Loading…' : ''}</span>
       </div>
     </div>

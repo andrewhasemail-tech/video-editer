@@ -1,3 +1,5 @@
+import type { Shot } from './shots'
+
 export type NodeKind = 'folder' | 'scene'
 
 export interface BinderNode {
@@ -30,9 +32,16 @@ export interface StoryframeApi {
   recentProjects(): Promise<string[]>
   chooseFolder(): Promise<string | null>
   createProject(parentDir: string, name: string): Promise<ProjectInfo>
-  openProject(root?: string): Promise<ProjectInfo | null>
+  /** Returns null when cancelled, or notProject when the folder has no project.json. */
+  openProject(root?: string): Promise<ProjectInfo | { notProject: string } | null>
+  /** Makes an existing folder a project, keeping the files already in it. */
+  initProject(dir: string): Promise<ProjectInfo>
   saveProject(root: string, meta: ProjectMeta): Promise<ProjectMeta>
   readScene(root: string, sceneId: string): Promise<string>
   writeScene(root: string, sceneId: string, markdown: string): Promise<void>
   revealInFolder(root: string, sceneId?: string): Promise<void>
+  readShots(root: string, sceneId: string): Promise<Shot[]>
+  writeShots(root: string, sceneId: string, shots: Shot[]): Promise<void>
+  /** Asks where to save, writes the file, and returns its path (null when cancelled). */
+  exportShots(root: string, sceneId: string, format: 'csv' | 'pdf'): Promise<string | null>
 }

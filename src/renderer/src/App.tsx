@@ -20,17 +20,20 @@ function Welcome(props: { onOpen(info: ProjectInfo): void }): ReactNode {
   const [folder, setFolder] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [notProject, setNotProject] = useState<string | null>(null)
 
   useEffect(() => {
     void window.storyframe.recentProjects().then(setRecent)
   }, [])
 
-  const run = async (job: () => Promise<ProjectInfo | null>): Promise<void> => {
+  const run = async (job: () => Promise<ProjectInfo | { notProject: string } | null>): Promise<void> => {
     setBusy(true)
     setError(null)
+    setNotProject(null)
     try {
       const info = await job()
-      if (info) props.onOpen(info)
+      if (info && 'notProject' in info) setNotProject(info.notProject)
+      else if (info) props.onOpen(info)
     } catch (e) {
       setError(e instanceof Error ? e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') : String(e))
     } finally {
@@ -77,6 +80,22 @@ function Welcome(props: { onOpen(info: ProjectInfo): void }): ReactNode {
           </ul>
         )}
       </section>
+      {notProject && (
+        <section className="welcome-card notice" role="alert">
+          <p>
+            <strong>{notProject}</strong> isn&apos;t a Storyframe project yet.
+          </p>
+          <p className="muted">Storyframe can make it one. Files already in the folder stay as they are; it adds project.json and Draft, Scenes and Research folders.</p>
+          <div className="row">
+            <button className="btn primary" disabled={busy} onClick={() => void run(() => window.storyframe.initProject(notProject))}>
+              Make it a project
+            </button>
+            <button className="btn" disabled={busy} onClick={() => setNotProject(null)}>
+              Cancel
+            </button>
+          </div>
+        </section>
+      )}
       {error && <p className="error" role="alert">{error}</p>}
     </main>
   )
