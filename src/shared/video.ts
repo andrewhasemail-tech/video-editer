@@ -120,5 +120,9 @@ export function starterPrompt(shot: { description: string; type: string; lens: n
     shot.notes?.trim() ?? '',
     'Cinematic, natural light, realistic film look.'
   ]
-  return parts.filter(Boolean).join(' ')
+  return parts
+    .map((p) => p.trim())
+    .filter(Boolean)
+    .map((p) => (/[.!?"”]$/.test(p) ? p : `${p}.`))
+    .join(' ')
 }

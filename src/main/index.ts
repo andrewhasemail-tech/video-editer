@@ -274,7 +274,11 @@ const hub = new AgentHub({
 
 // AI video for a shot: Seedance 2.0 on fal.ai or LTX 2.5 on the user's RunPod endpoint (see video/).
 const video = new VideoService({
-  fetch: (url, init) => net.fetch(url, init),
+  // For end-to-end tests, STORYFRAME_TEST_VIDEO_SERVER stands in for fal.ai and RunPod.
+  fetch: (url, init) => {
+    const fake = process.env.STORYFRAME_TEST_VIDEO_SERVER
+    return net.fetch(fake ? url.replace(/^https:\/\/[^/]+/, fake) : url, init)
+  },
   encrypt: (t) => (safeStorage.isEncryptionAvailable() ? safeStorage.encryptString(t).toString('base64') : `plain:${Buffer.from(t).toString('base64')}`),
   decrypt: (b) => (b.startsWith('plain:') ? Buffer.from(b.slice(6), 'base64').toString('utf8') : safeStorage.decryptString(Buffer.from(b, 'base64'))),
   readSettings: async () => (await readSettings()).video ?? {},
@@ -288,6 +292,7 @@ const video = new VideoService({
       return { shot: shots[i], label: shotLabel(project.sceneNumber(meta, sceneId), i) }
     }),
   guideVideo: async (root, sceneId, shotId) => {
+    if (process.env.STORYFRAME_TEST_GUIDE_VIDEO) return process.env.STORYFRAME_TEST_GUIDE_VIDEO
     const r = await exportShotFor(root, sceneId, shotId, { quality: 'quick', lastStill: false })
     return path.join(r.folder, r.files[0])
   },
