@@ -80,11 +80,107 @@ def set_color(mat, rgb):
         pass
 
 
+def _seeded(name):
+    """A small repeatable random generator per object, so a rebuilt set looks the same."""
+    state = [sum((i + 1) * ord(c) for i, c in enumerate(name)) % 2147483647 or 1]
+
+    def rnd():
+        state[0] = (state[0] * 48271) % 2147483647
+        return state[0] / 2147483647
+
+    return rnd
+
+
+def _block(bm, lo, hi, mat=0):
+    """An axis-aligned box from corner lo to corner hi."""
+    res = bmesh.ops.create_cube(bm, size=1.0)
+    for v in res["verts"]:
+        for i in range(3):
+            v.co[i] = lo[i] + (v.co[i] + 0.5) * (hi[i] - lo[i])
+    for f in {f for v in res["verts"] for f in v.link_faces}:
+        f.material_index = mat
+
+
+def _tree(bm, size, name):
+    """A trunk and a lumpy crown of overlapping blobs filling the box (in metres, centred)."""
+    sx, sy, sz = size
+    rnd = _seeded(name)
+    r = max(0.08, min(sx, sy) * 0.05)
+    res = bmesh.ops.create_cone(bm, cap_ends=True, cap_tris=False, segments=10, radius1=r * 1.3, radius2=r, depth=sz * 0.55)
+    for v in res["verts"]:
+        v.co.z += -sz / 2 + sz * 0.275
+    for f in {f for v in res["verts"] for f in v.link_faces}:
+        f.material_index = 1
+    crown_bottom, crown_top = -sz / 2 + sz * 0.3, sz / 2
+    ch = crown_top - crown_bottom
+    cz = (crown_top + crown_bottom) / 2
+    blobs = 7
+    for i in range(blobs):
+        a = 2 * math.pi * (i / blobs + rnd() * 0.15)
+        d = 0 if i == 0 else 0.25 + rnd() * 0.12
+        k = 0.55 if i == 0 else 0.38 + rnd() * 0.1
+        c = (math.cos(a) * d * sx, math.sin(a) * d * sy, cz + (rnd() - 0.5) * ch * 0.3 + (0.1 * ch if i == 0 else 0))
+        res = bmesh.ops.create_icosphere(bm, subdivisions=3, radius=1.0)
+        for f in {f for v in res["verts"] for f in v.link_faces}:
+            f.smooth = True
+        for v in res["verts"]:
+            bump = 1 + (rnd() - 0.5) * 0.18
+            v.co.x = c[0] + v.co.x * sx * k * 0.5 * bump
+            v.co.y = c[1] + v.co.y * sy * k * 0.5 * bump
+            v.co.z = c[2] + v.co.z * ch * k * 0.62 * bump
+            v.co.z = max(crown_bottom, min(crown_top, v.co.z))
+            v.co.x = max(-sx / 2, min(sx / 2, v.co.x))
+            v.co.y = max(-sy / 2, min(sy / 2, v.co.y))
+
+
+def _stairs(bm, size):
+    """Steps of about 18 cm rising towards +y, filling the box."""
+    sx, sy, sz = size
+    n = max(2, min(200, round(sz / 0.18)))
+    for i in range(n):
+        _block(bm, (-sx / 2, -sy / 2 + sy * i / n, -sz / 2), (sx / 2, sy / 2, -sz / 2 + sz * (i + 1) / n))
+
+
+def _railing(bm, size):
+    """A rail along x at the top of the box, on posts about every 1.5 m. A depth over 0.3 m makes it climb towards +y like stairs."""
+    sx, sy, sz = size
+    t = 0.05
+    climb = sy > 0.3
+    rise = sz - 1.0 if climb else 0.0
+    rail_h = 1.0 if climb else sz
+    if climb:
+        # Runs along y, from the bottom of the box at -y to its top at +y.
+        n = max(2, round(sy / 1.5) + 1)
+        for i in range(n):
+            y = -sy / 2 + sy * i / (n - 1)
+            z0 = -sz / 2 + rise * (i / (n - 1))
+            _block(bm, (-t / 2, y - t / 2, z0), (t / 2, y + t / 2, z0 + rail_h))
+        res = bmesh.ops.create_cube(bm, size=1.0)
+        for v in res["verts"]:
+            f = v.co.y + 0.5
+            v.co.x *= t
+            v.co.z = -sz / 2 + rise * f + rail_h + v.co.z * t
+            v.co.y *= sy
+        return
+    n = max(2, round(sx / 1.5) + 1)
+    for i in range(n):
+        x = -sx / 2 + sx * i / (n - 1)
+        _block(bm, (x - t / 2, -t / 2, -sz / 2), (x + t / 2, t / 2, sz / 2 - t))
+    _block(bm, (-sx / 2, -t / 2, sz / 2 - t), (sx / 2, t / 2, sz / 2))
+
+
 def add_box(scene, box):
     mesh = bpy.data.meshes.new(box["name"])
     bm = bmesh.new()
     shape = box.get("shape", "box")
-    if shape == "cylinder":
+    metric = shape in ("tree", "stairs", "railing")  # built at full size, not as a unit shape scaled afterwards
+    if shape == "tree":
+        _tree(bm, box["size"], box["name"])
+    elif shape == "stairs":
+        _stairs(bm, box["size"])
+    elif shape == "railing":
+        _railing(bm, box["size"])
+    elif shape == "cylinder":
         bmesh.ops.create_cone(bm, cap_ends=True, cap_tris=False, segments=24, radius1=0.5, radius2=0.5, depth=1.0)
     elif shape == "sphere":
         bmesh.ops.create_uvsphere(bm, u_segments=24, v_segments=12, radius=0.5)
@@ -100,7 +196,7 @@ def add_box(scene, box):
         bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     else:
         bmesh.ops.create_cube(bm, size=1.0)
-    sx, sy, sz = box["size"]
+    sx, sy, sz = (1.0, 1.0, 1.0) if metric else box["size"]
     if shape == "plane":
         sz = 1.0
     for v in bm.verts:
@@ -115,6 +211,10 @@ def add_box(scene, box):
     mat = bpy.data.materials.new(box["name"])
     set_color(mat, box["color"])
     mesh.materials.append(mat)
+    if shape == "tree":
+        bark = bpy.data.materials.new(box["name"] + " trunk")
+        set_color(bark, box.get("trunk") or (0.12, 0.08, 0.05))
+        mesh.materials.append(bark)
     scene.collection.objects.link(obj)
     return obj
 
@@ -149,6 +249,18 @@ def add_model(scene, item):
             o.parent = holder
             o.matrix_parent_inverse.identity()
             o.location -= centre
+    if item.get("recolor"):
+        # The agent asked for its own colour: the model keeps its shape and bumps, painted that colour.
+        for o in new:
+            for slot in getattr(o, "material_slots", []):
+                if slot.material and slot.material.users:
+                    mat = slot.material.copy()
+                    slot.material = mat
+                    bsdf = mat.node_tree.nodes.get("Principled BSDF") if mat.node_tree else None
+                    if bsdf:
+                        for link in list(bsdf.inputs["Base Color"].links):
+                            mat.node_tree.links.remove(link)
+                    set_color(mat, item["color"])
     dims = [max(hi[i] - lo[i], 1e-6) for i in range(3)]
     sx, sy, sz = item["size"]
     k = min(sx / dims[0], sy / dims[1], sz / dims[2])

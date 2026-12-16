@@ -9,7 +9,7 @@ import { claudeArgs, cleanEnv, readEvent, type ReadState } from '../src/main/age
 import { applyTextEdit, parseCamKeyLoose, parseSetSpec } from '../src/shared/agent'
 import { listScenes } from '../src/shared/binder'
 import type { ProjectMeta } from '../src/shared/types'
-import { createProject, readScene, readShots, writeScene } from '../src/main/project'
+import { createProject, readScene, readShots, writeScene, writeShots } from '../src/main/project'
 
 describe('agent input cleaning', () => {
   it('limits a set description', () => {
@@ -246,6 +246,35 @@ describe('agent hub over MCP', () => {
     const text = r.content.find((c) => c.type === 'text')!.text!
     expect(text).toContain('Models from Poly Haven: armchair_01')
     expect(text).toContain('sofa_99 (Poly Haven answered 404)')
+    await client.close()
+  })
+
+  it('warns about a tilted camera and about shot cameras left from an earlier set', async () => {
+    await hub.updateSettings({ autoApplyBlender: true })
+    const scene = listScenes(meta.binder)[0]
+    const key = { pos: [0, 0, 1000] as [number, number, number], target: [0, 100, 1000] as [number, number, number], lens: 35 }
+    const near = { pos: [0, -8, 1.6] as [number, number, number], target: [0, 0, 1.6] as [number, number, number], lens: 35 }
+    await writeShots(root, meta, scene.id, [
+      { id: 'a', description: 'Old', type: 'Wide', lens: 35, move: 'Static', length: 3, status: 'draft', camera: { start: key } },
+      { id: 'b', description: 'New', type: 'Wide', lens: 35, move: 'Static', length: 3, status: 'draft', camera: { start: near } }
+    ])
+    const client = await connect(stored.mcpToken!)
+    const r = (await client.callTool({
+      name: 'build_environment',
+      arguments: {
+        summary: 'A court',
+        camera: { pos: [0, -10, 1.6], target: [0, 0, 5.2], lens: 24 },
+        objects: [
+          { name: 'Court', shape: 'plane', pos: [0, 0, 0], size: [40, 40, 0], color: [0.6, 0.1, 0.1] },
+          { name: 'Oak', shape: 'tree', pos: [-5, 8, 8], size: [12, 9, 16], color: [0.9, 0.4, 0.1] },
+          { name: 'Steps', shape: 'stairs', pos: [8, 9, 3], size: [3, 13, 6], color: [0.7, 0.2, 0.2] }
+        ]
+      }
+    })) as { content: { type: string; text?: string }[] }
+    const text = r.content.find((c) => c.type === 'text')!.text!
+    expect(text).toContain('Shot cameras far outside this set (probably placed for an earlier one): 1A.')
+    expect(text).toContain('tilts up 20°')
+    expect((built[0] as unknown as { objects: { shape: string }[] }).objects.map((o) => o.shape)).toEqual(['plane', 'tree', 'stairs'])
     await client.close()
   })
 

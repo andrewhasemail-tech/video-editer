@@ -36,7 +36,7 @@ npm test             # vitest
 powershell -ExecutionPolicy Bypass -File scripts\desktop-shortcut.ps1   # Windows desktop shortcut
 ```
 
-Expected test results are 52 passed and 2 skipped on Linux, and 51 passed and 3 skipped on
+Expected test results are 53 passed and 2 skipped on Linux, and 52 passed and 3 skipped on
 Windows, where the fake-claude script test is skipped.
 
 The Blender tests run only when `STORYFRAME_TEST_BPY_PYTHON` points at a Python that has the

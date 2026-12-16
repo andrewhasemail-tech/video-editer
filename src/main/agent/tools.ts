@@ -105,7 +105,7 @@ export const TOOL_DEFS = [
   {
     name: 'build_environment',
     description:
-      'Builds a blockout set for a scene in Blender from simple shapes, replacing the current set (shot cameras are kept). Use it to turn a reference picture into a rough 3D layout: ground, walls, big furniture and props, people as 0.45 × 0.3 × 1.7 m boxes, sky colour and sun. Coordinates are metres, Z up, the ground at z = 0; pos is the centre of each object and size its full width (x), depth (y) and height (z).\n\nFrom a photo: first decide where the photo was taken from (camera height, usually 1.5–1.7 m; the horizon line tells you the tilt; lens 24–35 mm for most phone photos) and put that camera at about [0, -10, 1.6] looking along +y. Then place the ground, the big masses (buildings, walls, hills, trees as cones or cylinders) at the distances they appear, and the props. Give that camera as `camera` and the photo as `reference`: when the set is built straight away you get a render from that camera next to the photo, so you can compare and call this again to fix it.\n\nFor real-looking props (furniture, vehicles, plants, rocks, barrels, lamps…), find a free model with search_models and use shape "model" with its id in `model`: it is scaled to fit `size` keeping its proportions (use the size search_models gives for real scale) and stands on the bottom of that box. Keep plain shapes for the ground, walls and buildings.\n\nNever wrap the scene in a sky dome, a huge sphere or a room-sized box around the camera: they hide everything. Use `sky` for the sky colour; distant scenery can be large flat boxes or planes standing far away. Objects that would enclose the camera are left out.',
+      'Builds a blockout set for a scene in Blender from simple shapes, replacing the current set (shot cameras are kept). Use it to turn a reference picture into a rough 3D layout: ground, walls, big furniture and props, people as 0.45 × 0.3 × 1.7 m boxes, sky colour and sun. Coordinates are metres, Z up, the ground at z = 0; pos is the centre of each object and size its full width (x), depth (y) and height (z).\n\nFrom a photo: first decide where the photo was taken from (camera height, usually 1.5–1.7 m; the horizon line tells you the tilt; lens 24–35 mm for most phone photos) and put that camera at about [0, -10, 1.6] looking along +y. Then place the ground, the big masses (buildings, walls, hills, trees as cones or cylinders) at the distances they appear, and the props. Give that camera as `camera` and the photo as `reference`: when the set is built straight away you get a render from that camera next to the photo, so you can compare and call this again to fix it.\n\nShapes: tree (a trunk and a lumpy crown filling the box; color is the leaves) for every tree, bush or hedge, never a sphere; stairs (real steps rising towards +y; turn with rotation); railing (posts and a rail along x, or, when its depth is over 0.3 m, a handrail climbing towards +y to sit on stairs of the same size); wedge for smooth ramps and roofs; cone for hills and spires. Spheres are only for round things such as balls and globe lamps.\n\nFor real-looking props (benches, chairs, vehicles, rocks, barrels, lamps…), find a free model with search_models and use shape "model" with its id in `model`: it is scaled to fit `size` keeping its proportions (use the size search_models gives for real scale) and stands on the bottom of that box. Models keep their own colours; set recolor to true to paint one in `color` (a yellow bench, say). Keep plain shapes for the ground, walls and buildings.\n\nMost photos are taken level: give the camera a target at the same height as the camera unless the horizon is clearly far from the middle of the photo.\n\nNever wrap the scene in a sky dome, a huge sphere or a room-sized box around the camera: they hide everything. Use `sky` for the sky colour; distant scenery can be large flat boxes or planes standing far away. Objects that would enclose the camera are left out.',
     input_schema: {
       type: 'object',
       properties: {
@@ -119,10 +119,12 @@ export const TOOL_DEFS = [
               name: { type: 'string' },
               shape: {
                 type: 'string',
-                enum: ['box', 'cylinder', 'sphere', 'plane', 'wedge', 'cone', 'model'],
-                description: 'wedge: a ramp rising towards +y (stairs, roofs, slopes). cone: trees, hills, spires. model: a Poly Haven model, given in `model`.'
+                enum: ['box', 'cylinder', 'sphere', 'plane', 'wedge', 'cone', 'tree', 'stairs', 'railing', 'model'],
+                description:
+                  'tree: trunk and crown (any tree or bush). stairs: steps rising towards +y. railing: rail on posts along x, or climbing towards +y when deeper than 0.3 m. wedge: a smooth ramp rising towards +y. cone: hills, spires. model: a Poly Haven model, given in `model`.'
               },
-              model: { type: 'string', description: 'For shape "model": the model id from search_models, e.g. "armchair_01".' },
+              model: { type: 'string', description: 'For shape "model": the model id from search_models, e.g. "painted_wooden_bench".' },
+              recolor: { type: 'boolean', description: 'For shape "model": paint the model in `color` instead of its own colours.' },
               pos: vec3,
               size: vec3,
               rotation: { type: 'number', description: 'Turn around the vertical axis, degrees.' },
@@ -286,6 +288,27 @@ async function fetchModels(s: ToolServices, objects: SetObject[]): Promise<strin
   return `\nModels from Poly Haven: ${[...files.keys()].join(', ') || 'none'}.${failed.length ? ` Built as plain boxes instead: ${failed.join('; ')}.` : ''}`
 }
 
+/** Names the scene's shots whose cameras sit far outside a set, so the agent can offer new ones. */
+async function strayCameras(s: ToolServices, sc: ReturnType<typeof resolveScene>, objects: SetObject[]): Promise<string> {
+  const shots = await s.serial(sc.root, () => project.readShots(sc.root, sc.meta, sc.id))
+  const lo = [Infinity, Infinity, Infinity]
+  const hi = [-Infinity, -Infinity, -Infinity]
+  for (const o of objects)
+    for (let i = 0; i < 3; i++) {
+      lo[i] = Math.min(lo[i], o.pos[i] - o.size[i] / 2)
+      hi[i] = Math.max(hi[i], o.pos[i] + o.size[i] / 2)
+    }
+  const reach = Math.max(30, 1.5 * Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]))
+  const away = (p: number[]): number => Math.hypot(...p.map((v, i) => Math.max(lo[i] - v, 0, v - hi[i])))
+  const far = shots
+    .map((x, i) => ({ label: shotLabel(sc.number, i), cam: x.camera }))
+    .filter((x) => x.cam && [x.cam.start, x.cam.end, ...(x.cam.path ?? [])].some((k) => k && away(k.pos) > reach))
+    .map((x) => x.label)
+  return far.length
+    ? `\nShot cameras far outside this set (probably placed for an earlier one): ${far.join(', ')}. They will not show it. Offer new cameras for them with set_shot_camera, and tell the user.`
+    : ''
+}
+
 /** Renders the set from a camera, at the reference picture's shape when one is given, and returns both pictures. */
 async function compare(s: ToolServices, sc: ReturnType<typeof resolveScene>, key: CamKey, reference?: string): Promise<ToolResult> {
   let refImage: { mime: string; data: string } | null = null
@@ -305,6 +328,10 @@ async function compare(s: ToolServices, sc: ReturnType<typeof resolveScene>, key
     }
   }
   const r = await s.renderFrame(sc.root, sc.id, key, size)
+  const flat = Math.hypot(key.target[0] - key.pos[0], key.target[1] - key.pos[1])
+  const tilt = Math.round((Math.atan2(key.target[2] - key.pos[2], flat) * 180) / Math.PI)
+  if (Math.abs(tilt) >= 8)
+    note += `\nThis camera tilts ${tilt > 0 ? 'up' : 'down'} ${Math.abs(tilt)}°. If the photo's horizon is near the middle, the photo is level: set the target's height to the camera's.`
   const images = [{ mime: 'image/png', data: r.png.toString('base64') }, ...(refImage ? [refImage] : [])]
   return {
     text: refImage
@@ -378,6 +405,7 @@ async function run(s: ToolServices, name: string, input: Record<string, unknown>
       delete set.dropped
       if (!set.objects.length) throw new Error('No objects to build.' + warn)
       warn += await fetchModels(s, set.objects)
+      warn += await strayCameras(s, sc, set.objects)
       const p = await s.propose(sc.root, sc.id, { kind: 'environment', summary: String(input.summary ?? '').slice(0, 200), set }, source)
       if (!p.auto) return { text: `Set with ${set.objects.length} objects proposed as ${p.id}; the user will accept or reject it. Once accepted, check it with render_preview.${warn}` }
       const cam = parseCamKeyLoose(input.camera)

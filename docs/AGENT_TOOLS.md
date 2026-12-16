@@ -43,7 +43,8 @@ claude mcp add --transport http storyframe http://127.0.0.1:47321/mcp --header "
 5. **Sets from a photo:** `view_reference`, work out the camera the photo was taken from (height
    about 1.6 m, horizon gives the tilt, 24–35 mm for phone photos), then `build_environment` with
    that `camera` and the `reference`. Compare the render with the photo and build again; two or
-   three rounds is usually enough. Use `sky` for the sky: never a dome or giant sphere.
+   three rounds is usually enough. Use `sky` for the sky: never a dome or giant sphere. Keep the
+   camera level unless the photo's horizon is far from the middle, and build trees with `tree`.
 6. **Real props:** `search_models` finds free Poly Haven models; place them with shape `model`.
    Keep plain shapes for the ground, walls and buildings.
 
@@ -56,7 +57,7 @@ claude mcp add --transport http storyframe http://127.0.0.1:47321/mcp --header "
 | `propose_shots` | Suggests a shot list. For each shot: `description`, `type`, `lens`, `move`, `length` (seconds), and optionally `quote` (the exact words in the scene it covers) |
 | `set_shot_camera` | Places a shot's camera: `start` and, for a move, `end` |
 | `search_models` | Searches Poly Haven's free CC0 models (furniture, props, plants, rocks, vehicles) and returns ids, names and real sizes in metres; `pictures: true` adds previews of the first six |
-| `build_environment` | Builds a blockout set in Blender from shapes (`box`, `plane`, `cylinder`, `sphere`, `cone`, `wedge`, or `model` with a Poly Haven id in `model`, scaled to fit `size` and standing on the box's floor; `pos` is the centre, `size` the full width, depth and height, plus `rotation` in degrees and `color` in linear RGB), a sky colour and a sun. It replaces the set and keeps the shot cameras. Give `camera` (where the photo was taken from) and `reference` (the photo's file name): when the set builds at once, you get a render from that camera beside the photo to compare. Sky domes and anything enclosing the camera are left out |
+| `build_environment` | Builds a blockout set in Blender from shapes (`box`, `plane`, `cylinder`, `sphere`, `cone`, `wedge`, `tree` (trunk and lumpy crown, for any tree or bush), `stairs` (steps rising towards +y), `railing` (posts and rail along x, or a handrail climbing towards +y when deeper than 0.3 m), or `model` with a Poly Haven id in `model`, scaled to fit `size` and standing on the box's floor, with `recolor: true` to paint it in `color`; `pos` is the centre, `size` the full width, depth and height, plus `rotation` in degrees and `color` in linear RGB), a sky colour and a sun. It replaces the set and keeps the shot cameras. Give `camera` (where the photo was taken from) and `reference` (the photo's file name): when the set builds at once, you get a render from that camera beside the photo to compare. Sky domes and anything enclosing the camera are left out. The result warns when the camera tilts 8° or more, and names shots whose cameras sit far outside the new set |
 | `list_references` / `view_reference` | Lists the scene's reference pictures, or shows one to you |
 | `render_preview` | Renders one frame in Blender from a shot's camera or from a camera key you give. With `reference`, it renders at that picture's shape and returns both pictures |
 | `export_shot` | Renders a shot into `Scenes/<scene>/Shots/<label>/` (see below). `quality`: `quick` (default, grey shading, fast) or `final` (lit, slow without a graphics card) |

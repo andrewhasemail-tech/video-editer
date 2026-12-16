@@ -62,6 +62,18 @@ describe.skipIf(!python)('Blender bridge', () => {
     expect(Math.max(...built.models.Prop)).toBeCloseTo(1, 2)
     expect(built.models.Prop.every((d) => d <= 1.001)).toBe(true)
     expect(built.failed).toHaveLength(1)
+
+    // Trees, stairs and railings are built at their full size, not stretched unit shapes.
+    const parts = {
+      objects: [
+        { name: 'Oak', shape: 'tree', pos: [0, 0, 4], size: [6, 5, 8], color: [0.8, 0.4, 0.1] },
+        { name: 'Steps', shape: 'stairs', pos: [4, 0, 1.5], size: [2, 6, 3], color: [0.7, 0.2, 0.2] },
+        { name: 'Rail', shape: 'railing', pos: [5, 0, 2], size: [0.1, 6, 4], color: [0.1, 0.5, 0.3] },
+        { name: 'Fence', shape: 'railing', pos: [0, -4, 0.5], size: [6, 0.1, 1], color: [0.1, 0.5, 0.3] },
+        { name: 'Prop', shape: 'model', file: glb, recolor: true, pos: [0, 3, 1], size: [1, 1, 2], color: [0.9, 0.7, 0.1] }
+      ]
+    }
+    expect(await bridge.request('build_set', { blend, starter: STARTER_SET, set: parts }, 300_000)).toMatchObject({ objects: 5 })
     expect(await bridge.request('sync_cameras', { blend, shots: shots.slice(0, 1) })).toEqual({ cameras: ['SF_1A'] })
 
     const png = path.join(dir, 'frame.png')
