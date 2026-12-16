@@ -1,5 +1,11 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { StoryframeApi } from '../shared/types'
+
+function on<T>(channel: string, cb: (payload: T) => void): () => void {
+  const fn = (_e: Electron.IpcRendererEvent, payload: T): void => cb(payload)
+  ipcRenderer.on(channel, fn)
+  return () => void ipcRenderer.removeListener(channel, fn)
+}
 
 const api: StoryframeApi = {
   recentProjects: () => ipcRenderer.invoke('recentProjects'),
@@ -35,7 +41,47 @@ const api: StoryframeApi = {
   },
   approveTake: (root, id, file) => ipcRenderer.invoke('approveTake', root, id, file),
   rejectTake: (root, id, file) => ipcRenderer.invoke('rejectTake', root, id, file),
-  revealTake: (root, id, file) => ipcRenderer.invoke('revealTake', root, id, file)
+  revealTake: (root, id, file) => ipcRenderer.invoke('revealTake', root, id, file),
+  agentState: () => ipcRenderer.invoke('agentState'),
+  onAgentState: (cb) => on('agentState', cb),
+  onAgentError: (cb) => on('agentError', cb),
+  agentSettings: () => ipcRenderer.invoke('agentSettings'),
+  agentUpdateSettings: (patch) => ipcRenderer.invoke('agentUpdateSettings', patch),
+  agentSetKey: (provider, key) => ipcRenderer.invoke('agentSetKey', provider, key),
+  agentModels: (provider) => ipcRenderer.invoke('agentModels', provider),
+  claudeStatus: () => ipcRenderer.invoke('claudeStatus'),
+  exportShot: (root, sceneId, shotId, opts) => ipcRenderer.invoke('exportShot', root, sceneId, shotId, opts),
+  revealExport: (root, sceneId, label) => ipcRenderer.invoke('revealExport', root, sceneId, label),
+  claudeLogin: () => ipcRenderer.invoke('claudeLogin'),
+  phoneStart: () => ipcRenderer.invoke('phoneStart'),
+  phoneStop: () => ipcRenderer.invoke('phoneStop'),
+  phoneSend: (msg) => ipcRenderer.send('phoneSend', msg),
+  onPhoneMessage: (cb) => on('phoneMessage', cb),
+  onPhoneStatus: (cb) => on('phoneStatus', cb),
+  agentSetActive: (root, sceneId) => ipcRenderer.invoke('agentSetActive', root, sceneId),
+  agentSend: (root, text, attach) => ipcRenderer.invoke('agentSend', root, text, attach),
+  agentStop: () => ipcRenderer.invoke('agentStop'),
+  agentNewChat: () => ipcRenderer.invoke('agentNewChat'),
+  proposalResolve: (id, verdict, local) => ipcRenderer.invoke('proposalResolve', id, verdict, local),
+  onProjectChanged: (cb) => {
+    const offs = [
+      on<{ root: string; sceneId: string }>('shotsChanged', (e) => cb({ what: 'shots', ...e })),
+      on<{ root: string; sceneId: string }>('setChanged', (e) => cb({ what: 'set', ...e })),
+      on<{ root: string; sceneId: string }>('sceneTextChanged', (e) => cb({ what: 'text', ...e }))
+    ]
+    return () => offs.forEach((off) => off())
+  },
+  listReferences: (root, id) => ipcRenderer.invoke('listReferences', root, id),
+  photosList: (root) => ipcRenderer.invoke('photosList', root),
+  photosAddGroup: (root, kind, name) => ipcRenderer.invoke('photosAddGroup', root, kind, name),
+  photosRenameGroup: (root, kind, from, to) => ipcRenderer.invoke('photosRenameGroup', root, kind, from, to),
+  photosRemoveGroup: (root, kind, name) => ipcRenderer.invoke('photosRemoveGroup', root, kind, name),
+  photosSetNotes: (root, kind, name, notes) => ipcRenderer.invoke('photosSetNotes', root, kind, name, notes),
+  photosImport: (root, kind, name, paths) => ipcRenderer.invoke('photosImport', root, kind, name, paths),
+  photosRemove: (root, kind, name, file) => ipcRenderer.invoke('photosRemove', root, kind, name, file),
+  importReferences: (root, id, paths) => ipcRenderer.invoke('importReferences', root, id, paths),
+  removeReference: (root, id, file) => ipcRenderer.invoke('removeReference', root, id, file),
+  pathForFile: (file) => webUtils.getPathForFile(file)
 }
 
 contextBridge.exposeInMainWorld('storyframe', api)

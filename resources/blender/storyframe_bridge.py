@@ -80,11 +80,125 @@ def set_color(mat, rgb):
         pass
 
 
+def _seeded(name):
+    """A small repeatable random generator per object, so a rebuilt set looks the same."""
+    state = [sum((i + 1) * ord(c) for i, c in enumerate(name)) % 2147483647 or 1]
+
+    def rnd():
+        state[0] = (state[0] * 48271) % 2147483647
+        return state[0] / 2147483647
+
+    return rnd
+
+
+def _block(bm, lo, hi, mat=0):
+    """An axis-aligned box from corner lo to corner hi."""
+    res = bmesh.ops.create_cube(bm, size=1.0)
+    for v in res["verts"]:
+        for i in range(3):
+            v.co[i] = lo[i] + (v.co[i] + 0.5) * (hi[i] - lo[i])
+    for f in {f for v in res["verts"] for f in v.link_faces}:
+        f.material_index = mat
+
+
+def _tree(bm, size, name):
+    """A trunk and a lumpy crown of overlapping blobs filling the box (in metres, centred)."""
+    sx, sy, sz = size
+    rnd = _seeded(name)
+    r = max(0.08, min(sx, sy) * 0.05)
+    res = bmesh.ops.create_cone(bm, cap_ends=True, cap_tris=False, segments=10, radius1=r * 1.3, radius2=r, depth=sz * 0.55)
+    for v in res["verts"]:
+        v.co.z += -sz / 2 + sz * 0.275
+    for f in {f for v in res["verts"] for f in v.link_faces}:
+        f.material_index = 1
+    crown_bottom, crown_top = -sz / 2 + sz * 0.3, sz / 2
+    ch = crown_top - crown_bottom
+    cz = (crown_top + crown_bottom) / 2
+    blobs = 7
+    for i in range(blobs):
+        a = 2 * math.pi * (i / blobs + rnd() * 0.15)
+        d = 0 if i == 0 else 0.25 + rnd() * 0.12
+        k = 0.55 if i == 0 else 0.38 + rnd() * 0.1
+        c = (math.cos(a) * d * sx, math.sin(a) * d * sy, cz + (rnd() - 0.5) * ch * 0.3 + (0.1 * ch if i == 0 else 0))
+        res = bmesh.ops.create_icosphere(bm, subdivisions=3, radius=1.0)
+        for f in {f for v in res["verts"] for f in v.link_faces}:
+            f.smooth = True
+        for v in res["verts"]:
+            bump = 1 + (rnd() - 0.5) * 0.18
+            v.co.x = c[0] + v.co.x * sx * k * 0.5 * bump
+            v.co.y = c[1] + v.co.y * sy * k * 0.5 * bump
+            v.co.z = c[2] + v.co.z * ch * k * 0.62 * bump
+            v.co.z = max(crown_bottom, min(crown_top, v.co.z))
+            v.co.x = max(-sx / 2, min(sx / 2, v.co.x))
+            v.co.y = max(-sy / 2, min(sy / 2, v.co.y))
+
+
+def _stairs(bm, size):
+    """Steps of about 18 cm rising towards +y, filling the box."""
+    sx, sy, sz = size
+    n = max(2, min(200, round(sz / 0.18)))
+    for i in range(n):
+        _block(bm, (-sx / 2, -sy / 2 + sy * i / n, -sz / 2), (sx / 2, sy / 2, -sz / 2 + sz * (i + 1) / n))
+
+
+def _railing(bm, size):
+    """A rail along x at the top of the box, on posts about every 1.5 m. A depth over 0.3 m makes it climb towards +y like stairs."""
+    sx, sy, sz = size
+    t = 0.05
+    climb = sy > 0.3
+    rise = sz - 1.0 if climb else 0.0
+    rail_h = 1.0 if climb else sz
+    if climb:
+        # Runs along y, from the bottom of the box at -y to its top at +y.
+        n = max(2, round(sy / 1.5) + 1)
+        for i in range(n):
+            y = -sy / 2 + sy * i / (n - 1)
+            z0 = -sz / 2 + rise * (i / (n - 1))
+            _block(bm, (-t / 2, y - t / 2, z0), (t / 2, y + t / 2, z0 + rail_h))
+        res = bmesh.ops.create_cube(bm, size=1.0)
+        for v in res["verts"]:
+            f = v.co.y + 0.5
+            v.co.x *= t
+            v.co.z = -sz / 2 + rise * f + rail_h + v.co.z * t
+            v.co.y *= sy
+        return
+    n = max(2, round(sx / 1.5) + 1)
+    for i in range(n):
+        x = -sx / 2 + sx * i / (n - 1)
+        _block(bm, (x - t / 2, -t / 2, -sz / 2), (x + t / 2, t / 2, sz / 2 - t))
+    _block(bm, (-sx / 2, -t / 2, sz / 2 - t), (sx / 2, t / 2, sz / 2))
+
+
 def add_box(scene, box):
     mesh = bpy.data.meshes.new(box["name"])
     bm = bmesh.new()
-    bmesh.ops.create_cube(bm, size=1.0)
-    sx, sy, sz = box["size"]
+    shape = box.get("shape", "box")
+    metric = shape in ("tree", "stairs", "railing")  # built at full size, not as a unit shape scaled afterwards
+    if shape == "tree":
+        _tree(bm, box["size"], box["name"])
+    elif shape == "stairs":
+        _stairs(bm, box["size"])
+    elif shape == "railing":
+        _railing(bm, box["size"])
+    elif shape == "cylinder":
+        bmesh.ops.create_cone(bm, cap_ends=True, cap_tris=False, segments=24, radius1=0.5, radius2=0.5, depth=1.0)
+    elif shape == "sphere":
+        bmesh.ops.create_uvsphere(bm, u_segments=24, v_segments=12, radius=0.5)
+    elif shape == "plane":
+        bmesh.ops.create_grid(bm, x_segments=1, y_segments=1, size=0.5)
+    elif shape == "cone":
+        bmesh.ops.create_cone(bm, cap_ends=True, cap_tris=False, segments=24, radius1=0.5, radius2=0.0, depth=1.0)
+    elif shape == "wedge":
+        # A ramp: full height at +y, down to the ground at -y (stairs, roofs, slopes, embankments).
+        verts = [bm.verts.new(c) for c in ((-0.5, -0.5, -0.5), (0.5, -0.5, -0.5), (0.5, 0.5, -0.5), (-0.5, 0.5, -0.5), (-0.5, 0.5, 0.5), (0.5, 0.5, 0.5))]
+        for face in ((0, 3, 2, 1), (0, 1, 5, 4), (3, 4, 5, 2), (0, 4, 3), (1, 2, 5)):
+            bm.faces.new([verts[i] for i in face])
+        bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    else:
+        bmesh.ops.create_cube(bm, size=1.0)
+    sx, sy, sz = (1.0, 1.0, 1.0) if metric else box["size"]
+    if shape == "plane":
+        sz = 1.0
     for v in bm.verts:
         v.co.x *= sx
         v.co.y *= sy
@@ -93,11 +207,92 @@ def add_box(scene, box):
     bm.free()
     obj = bpy.data.objects.new(box["name"], mesh)
     obj.location = box["pos"]
+    obj.rotation_euler = (0.0, 0.0, math.radians(box.get("rotation", 0.0)))
     mat = bpy.data.materials.new(box["name"])
     set_color(mat, box["color"])
     mesh.materials.append(mat)
+    if shape == "tree":
+        bark = bpy.data.materials.new(box["name"] + " trunk")
+        set_color(bark, box.get("trunk") or (0.12, 0.08, 0.05))
+        mesh.materials.append(bark)
     scene.collection.objects.link(obj)
     return obj
+
+
+def add_model(scene, item):
+    """Imports a downloaded glTF model, fits it in the object's box keeping its proportions and stands it on the box's floor."""
+    before = set(bpy.data.objects)
+    bpy.ops.import_scene.gltf(filepath=item["file"])
+    new = [o for o in bpy.data.objects if o not in before]
+    if not new:
+        raise RuntimeError("the model file had nothing in it")
+    for o in new:
+        if o.name not in scene.collection.objects and not any(o.name in c.objects for c in scene.collection.children_recursive):
+            scene.collection.objects.link(o)
+    bpy.context.view_layer.update()
+    lo, hi = [math.inf] * 3, [-math.inf] * 3
+    for o in new:
+        if o.type != "MESH":
+            continue
+        for corner in o.bound_box:
+            w = o.matrix_world @ Vector(corner)
+            for i in range(3):
+                lo[i], hi[i] = min(lo[i], w[i]), max(hi[i], w[i])
+    if lo[0] == math.inf:
+        lo, hi = [0.0] * 3, [1.0] * 3
+    holder = bpy.data.objects.new(item["name"], None)
+    holder.empty_display_size = 0.25
+    scene.collection.objects.link(holder)
+    centre = Vector(((lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, lo[2]))
+    for o in new:
+        if o.parent is None:
+            o.parent = holder
+            o.matrix_parent_inverse.identity()
+            o.location -= centre
+    if item.get("recolor"):
+        # The agent asked for its own colour: the model keeps its shape and bumps, painted that colour.
+        for o in new:
+            for slot in getattr(o, "material_slots", []):
+                if slot.material and slot.material.users:
+                    mat = slot.material.copy()
+                    slot.material = mat
+                    bsdf = mat.node_tree.nodes.get("Principled BSDF") if mat.node_tree else None
+                    if bsdf:
+                        for link in list(bsdf.inputs["Base Color"].links):
+                            mat.node_tree.links.remove(link)
+                    set_color(mat, item["color"])
+    dims = [max(hi[i] - lo[i], 1e-6) for i in range(3)]
+    sx, sy, sz = item["size"]
+    k = min(sx / dims[0], sy / dims[1], sz / dims[2])
+    holder.scale = (k, k, k)
+    holder.location = (item["pos"][0], item["pos"][1], item["pos"][2] - sz / 2)
+    holder.rotation_euler = (0.0, 0.0, math.radians(item.get("rotation", 0.0)))
+    return [round(d * k, 3) for d in dims]
+
+
+def set_world(scene, sky=(0.05, 0.06, 0.09), sun=None):
+    sun = sun or {"elevation": 40, "azimuth": 35, "strength": 3.0}
+    old = bpy.data.objects.get("Sun")
+    if old:
+        bpy.data.objects.remove(old)
+    sun_data = bpy.data.lights.new("Sun", type="SUN")
+    sun_data.energy = float(sun.get("strength", 3.0))
+    obj = bpy.data.objects.new("Sun", sun_data)
+    # Elevation above the horizon and compass direction the light comes from.
+    obj.rotation_euler = (math.radians(90 - sun["elevation"]), 0.0, math.radians(sun["azimuth"]))
+    scene.collection.objects.link(obj)
+    world = scene.world or bpy.data.worlds.new("World")
+    world.color = tuple(sky)
+    try:
+        if not world.node_tree:
+            world.use_nodes = True
+        bg = world.node_tree.nodes.get("Background")
+        if bg:
+            bg.inputs["Color"].default_value = (sky[0], sky[1], sky[2], 1.0)
+            bg.inputs["Strength"].default_value = 1.0
+    except Exception:
+        pass
+    scene.world = world
 
 
 def build_starter(boxes):
@@ -107,23 +302,101 @@ def build_starter(boxes):
     scene.render.resolution_y = 1080
     for box in boxes:
         add_box(scene, box)
-    sun_data = bpy.data.lights.new("Sun", type="SUN")
-    sun_data.energy = 3.0
-    sun = bpy.data.objects.new("Sun", sun_data)
-    sun.rotation_euler = (math.radians(50), math.radians(10), math.radians(35))
-    scene.collection.objects.link(sun)
-    world = bpy.data.worlds.new("World")
-    world.color = (0.05, 0.06, 0.09)
+    set_world(scene)
+
+
+def clear_set(scene=None):
+    """Removes everything but the shot cameras (SF_*)."""
+    scene = scene or bpy.context.scene
+    for obj in list(scene.objects):
+        if obj.type == "CAMERA" and obj.name.startswith(CAMERA_PREFIX):
+            continue
+        bpy.data.objects.remove(obj)
+    for coll in (bpy.data.meshes, bpy.data.materials, bpy.data.lights, bpy.data.images, bpy.data.curves):
+        for block in list(coll):
+            if block.users == 0:
+                coll.remove(block)
+
+
+def build_set(args):
+    """Replaces the set with an agent's blockout. Shot cameras (SF_*) are kept."""
+    require_open(args)
+    scene = bpy.context.scene
+    clear_set(scene)
+    spec = args["set"]
+    failed, models = [], {}
+    for item in spec.get("objects", []):
+        if item.get("shape") == "model" and item.get("file"):
+            try:
+                models[item["name"]] = add_model(scene, item)
+                continue
+            except Exception as e:  # A broken download still leaves something the right size in its place.
+                failed.append(f"{item['name']}: {e}")
+                item = dict(item, shape="box")
+        add_box(scene, item)
+    set_world(scene, spec.get("sky") or (0.05, 0.06, 0.09), spec.get("sun"))
+    if any(item.get("shape") == "model" for item in spec.get("objects", [])):
+        try:
+            bpy.ops.file.pack_all()  # The .blend carries its textures, so it opens on any computer.
+        except Exception:
+            pass
+    save()
+    out = {"objects": len(spec.get("objects", []))}
+    if models:
+        out["models"] = models
+    if failed:
+        out["failed"] = failed
+    return out
+
+
+def run_python(args):
+    """Runs an agent's own Python on the set and saves it. On an error the set is reloaded as it was."""
+    import contextlib
+    import io
+
+    require_open(args)
+    scene = bpy.context.scene
+    models = args.get("models") or {}
+
+    def import_model(model_id, name, pos, size, rotation=0.0, color=None):
+        if model_id not in models:
+            raise ValueError(f"model {model_id} was not downloaded: list it in `models`")
+        item = {"name": name, "file": models[model_id], "pos": list(pos), "size": list(size), "rotation": rotation}
+        if color is not None:
+            item.update(color=list(color), recolor=True)
+        return add_model(scene, item)
+
+    def add(spec):
+        spec = dict({"rotation": 0.0, "color": [0.6, 0.6, 0.6]}, **spec)
+        return add_box(scene, spec)
+
+    env = {
+        "__name__": "__storyframe__",
+        "bpy": bpy,
+        "bmesh": bmesh,
+        "math": math,
+        "Vector": Vector,
+        "scene": scene,
+        "add_box": add,
+        "import_model": import_model,
+        "set_world": set_world,
+        "clear_set": lambda: clear_set(scene),
+    }
+    out = io.StringIO()
     try:
-        if not world.node_tree:
-            world.use_nodes = True
-        bg = world.node_tree.nodes.get("Background")
-        if bg:
-            bg.inputs["Color"].default_value = (0.05, 0.06, 0.09, 1.0)
-            bg.inputs["Strength"].default_value = 1.0
-    except Exception:
-        pass
-    scene.world = world
+        with contextlib.redirect_stdout(out):
+            exec(compile(args["code"], "<agent script>", "exec"), env)
+    except BaseException:  # noqa: B036 - SystemExit from a script must not stop the bridge either
+        err = traceback.format_exc(limit=6)
+        bpy.ops.wm.open_mainfile(filepath=bpy.data.filepath)
+        return {"output": out.getvalue()[-20000:], "error": err}
+    if any(img.filepath and not img.packed_file for img in bpy.data.images):
+        try:
+            bpy.ops.file.pack_all()
+        except Exception:
+            pass
+    save()
+    return {"output": out.getvalue()[-20000:]}
 
 
 def open_set(path, starter=None):
@@ -166,6 +439,14 @@ def camera_object(name):
     return obj
 
 
+def use_png(scene):
+    """Still images as PNG. On Blender 5 the media type must be switched to images first."""
+    ims = scene.render.image_settings
+    if hasattr(ims, "media_type"):
+        ims.media_type = "IMAGE"
+    ims.file_format = "PNG"
+
+
 def place(obj, key, frame=None, previous=None):
     obj.location = key["pos"]
     obj.rotation_mode = "XYZ"
@@ -196,7 +477,24 @@ def sync_cameras(args):
             obj.data.animation_data_clear()
         cam = shot["camera"]
         frames = max(1, round(shot["length"] * FPS))
-        if cam.get("end"):
+        path = cam.get("path") or []
+        if len(path) >= 2:
+            # A move recorded by hand: one key per sample, straight between them, as it was driven.
+            prefs = bpy.context.preferences.edit
+            old_interp = prefs.keyframe_new_interpolation_type
+            prefs.keyframe_new_interpolation_type = "LINEAR"
+            try:
+                rot = None
+                last = -1
+                for i, key in enumerate(path):
+                    frame = 1 + round(i / (len(path) - 1) * frames)
+                    if frame == last:
+                        continue
+                    rot = place(obj, key, frame=frame, previous=rot)
+                    last = frame
+            finally:
+                prefs.keyframe_new_interpolation_type = old_interp
+        elif cam.get("end"):
             rot = place(obj, cam["start"], frame=1)
             place(obj, cam["end"], frame=1 + frames, previous=rot)
         else:
@@ -236,6 +534,26 @@ def engines():
     return names + ["CYCLES"]
 
 
+def fast_cycles(scene, samples):
+    """Cycles on the CPU, tuned for blockout sets: few samples, denoised, short light paths."""
+    c = scene.cycles
+    c.device = "CPU"
+    c.samples = samples
+    for name, value in (("use_adaptive_sampling", True), ("adaptive_threshold", 0.1), ("max_bounces", 3), ("diffuse_bounces", 2),
+                        ("glossy_bounces", 1), ("transmission_bounces", 2), ("transparent_max_bounces", 4), ("caustics_reflective", False),
+                        ("caustics_refractive", False), ("use_denoising", True)):
+        try:
+            setattr(c, name, value)
+        except Exception:
+            pass
+    try:
+        c.denoiser = "OPENIMAGEDENOISE"
+    except Exception:
+        pass
+    # Keep the scene loaded between frames of an animation instead of rebuilding it each frame.
+    scene.render.use_persistent_data = True
+
+
 def render_frame(args):  # noqa: C901
     require_open(args)
     scene = bpy.context.scene
@@ -246,7 +564,7 @@ def render_frame(args):  # noqa: C901
     scene.render.resolution_x = int(args.get("width", 1280))
     scene.render.resolution_y = int(args.get("height", 720))
     scene.render.resolution_percentage = 100
-    scene.render.image_settings.file_format = "PNG"
+    use_png(scene)
     scene.render.filepath = args["out"]
     used, errors = None, []
     try:
@@ -255,8 +573,7 @@ def render_frame(args):  # noqa: C901
             try:
                 scene.render.engine = engine
                 if engine == "CYCLES":
-                    scene.cycles.samples = 16
-                    scene.cycles.device = "CPU"
+                    fast_cycles(scene, 16)
                 bpy.ops.render.render(write_still=True)
                 if os.path.exists(args["out"]):
                     used = engine
@@ -284,15 +601,24 @@ def set_video_output(scene, crf):
     ff.codec = "H264"
     ff.constant_rate_factor = crf
     ff.ffmpeg_preset = "GOOD"
+    # A silent AAC track: some video generators only read a clip's length when it has sound.
     try:
-        ff.audio_codec = "NONE"
+        ff.audio_codec = "AAC"
+        ff.audio_channels = "STEREO"
+        ff.audio_mixrate = 48000
+        ff.audio_bitrate = 128
     except Exception:
-        pass
+        try:
+            ff.audio_codec = "NONE"
+        except Exception:
+            pass
 
 
 QUALITY = {
     # Draft: Workbench solid shading, quick on any GPU. Final: EEVEE with modest samples.
     "draft": {"engine": "BLENDER_WORKBENCH", "size": (960, 540), "crf": "MEDIUM"},
+    # Quick: Workbench at 720p, for an AI video generator's motion reference.
+    "quick": {"engine": "BLENDER_WORKBENCH", "size": (1280, 720), "crf": "HIGH"},
     "final": {"engine": None, "size": (1280, 720), "crf": "HIGH"},
 }
 
@@ -327,11 +653,10 @@ def render_take(args):
         engine = args.get("engine") or q["engine"] or engines()[0]
         r.engine = engine
         if engine == "CYCLES":
-            scene.cycles.samples = 8
-            scene.cycles.device = "CPU"
+            fast_cycles(scene, 8)
         elif engine.startswith("BLENDER_EEVEE"):
             try:
-                scene.eevee.taa_render_samples = 16
+                scene.eevee.taa_render_samples = 8
             except Exception:
                 pass
         set_video_output(scene, q["crf"])
@@ -341,9 +666,7 @@ def render_take(args):
         bpy.app.handlers.render_post.remove(progress)
         (scene.camera, scene.frame_start, scene.frame_end, r.engine, r.resolution_x, r.resolution_y, r.resolution_percentage, r.filepath) = saved
         try:
-            r.image_settings.file_format = "PNG"
-            if hasattr(r.image_settings, "media_type"):
-                r.image_settings.media_type = "IMAGE"
+            use_png(scene)
         except Exception:
             pass
     movies = [f for f in os.listdir(out_dir) if f.lower().endswith((".mp4", ".mkv", ".mov"))]
@@ -363,6 +686,8 @@ COMMANDS = {
     "sync_cameras": sync_cameras,
     "render_frame": render_frame,
     "render_take": render_take,
+    "build_set": build_set,
+    "run_python": run_python,
 }
 
 

@@ -1,7 +1,16 @@
+import type { AgentSettings, AgentState, Proposal, ProviderId } from './agent'
 import type { CamKey } from './camera'
 import type { Shot } from './shots'
 
 export type NodeKind = 'folder' | 'scene'
+
+export type PhotoKind = 'locations' | 'characters'
+export interface PhotoGroupView {
+  name: string
+  notes: string
+  photos: { file: string; url: string }[]
+}
+export type PhotoLibrary = Record<PhotoKind, PhotoGroupView[]>
 
 export interface BinderNode {
   id: string
@@ -37,6 +46,8 @@ export interface BlenderStatus {
 }
 
 export type TakeQuality = 'draft' | 'final'
+/** Quick: Workbench at 720p, fast on any computer. Full: lit like a final take. */
+export type ExportQuality = 'quick' | 'final'
 
 /** A rendered take of a shot's camera move, listed in Scenes/<scene>/takes.json. */
 export interface Take {
@@ -95,4 +106,53 @@ export interface StoryframeApi {
   /** Moves the take to the project's Trash. */
   rejectTake(root: string, sceneId: string, file: string): Promise<Take[]>
   revealTake(root: string, sceneId: string, file: string): Promise<void>
+  // Agent
+  agentState(): Promise<AgentState>
+  onAgentState(cb: (s: AgentState) => void): () => void
+  onAgentError(cb: (msg: string) => void): () => void
+  agentSettings(): Promise<AgentSettings & { mcpError: string }>
+  agentUpdateSettings(patch: Partial<Pick<AgentSettings, 'provider' | 'models' | 'localURL' | 'autoApplyBlender' | 'blenderScripts' | 'cameraMode' | 'mcpEnabled' | 'mcpPort'>> & { newToken?: boolean }): Promise<AgentSettings & { mcpError: string }>
+  /** Stores the key encrypted by the system keychain; null removes it. */
+  agentSetKey(provider: ProviderId, key: string | null): Promise<void>
+  agentModels(provider: ProviderId): Promise<string[]>
+  /** Renders the shot into Scenes/<scene>/Shots/<label>/: animation.mp4, first_frame.png, last_frame.png (optional) and shot.json. */
+  exportShot(root: string, sceneId: string, shotId: string, opts: { lastStill: boolean; quality?: ExportQuality }): Promise<{ folder: string; files: string[]; locked?: string[] }>
+  revealExport(root: string, sceneId: string, label: string): Promise<void>
+  /** Whether Claude Code is installed here and signed in to the user's claude.ai account. */
+  claudeStatus(): Promise<{ status: 'missing' | 'signed_out' | 'ready'; detail: string }>
+  /** Opens Claude Code's sign-in in its own window (it continues in the browser). */
+  claudeLogin(): Promise<void>
+  // Phone camera
+  /** Starts the phone page on this computer's Wi-Fi address; returns its link and a QR code picture. */
+  phoneStart(): Promise<{ url: string; qr: string; others: string[] }>
+  phoneStop(): Promise<void>
+  phoneSend(msg: Record<string, unknown>): void
+  onPhoneMessage(cb: (msg: Record<string, unknown>) => void): () => void
+  onPhoneStatus(cb: (connected: boolean) => void): () => void
+  agentSetActive(root: string | null, sceneId: string | null): Promise<void>
+  agentSend(root: string, text: string, attach?: { sceneId: string; file: string }[]): Promise<void>
+  agentStop(): Promise<void>
+  agentNewChat(): Promise<void>
+  proposalResolve(id: string, verdict: 'accept' | 'reject', appliedLocally: boolean): Promise<Proposal>
+  /** Fired when the app changed a scene's files outside the window (an accepted suggestion). */
+  onProjectChanged(cb: (e: { what: 'shots' | 'set' | 'text'; root: string; sceneId: string }) => void): () => void
+  // Photos: the location bible and a folder per character (Photos/Locations, Photos/Characters)
+  photosList(root: string): Promise<PhotoLibrary>
+  photosAddGroup(root: string, kind: PhotoKind, name: string): Promise<PhotoLibrary>
+  photosRenameGroup(root: string, kind: PhotoKind, from: string, to: string): Promise<PhotoLibrary>
+  /** Moves the folder to the project's Trash. */
+  photosRemoveGroup(root: string, kind: PhotoKind, name: string): Promise<PhotoLibrary>
+  photosSetNotes(root: string, kind: PhotoKind, name: string, notes: string): Promise<PhotoLibrary>
+  /** Copies pictures in; without paths, asks with a dialog. */
+  photosImport(root: string, kind: PhotoKind, name: string, paths?: string[]): Promise<PhotoLibrary>
+  /** Moves the picture to the project's Trash. */
+  photosRemove(root: string, kind: PhotoKind, name: string, file: string): Promise<PhotoLibrary>
+
+  // Reference pictures
+  listReferences(root: string, sceneId: string): Promise<{ file: string; url: string }[]>
+  /** Copies pictures into the scene's references folder; without paths, asks with a dialog. */
+  importReferences(root: string, sceneId: string, paths?: string[]): Promise<{ file: string; url: string }[]>
+  removeReference(root: string, sceneId: string, file: string): Promise<{ file: string; url: string }[]>
+  /** The path of a file dropped on the window. */
+  pathForFile(file: File): string
 }

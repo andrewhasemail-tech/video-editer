@@ -5,6 +5,7 @@ export const PANELS = {
   editor: 'Editor',
   shots: 'Shot list',
   references: 'References',
+  photos: 'Photos',
   viewport: 'Blender',
   agent: 'Agent'
 } as const
@@ -49,6 +50,7 @@ export function applyPreset(api: DockviewApi, name: PresetName): void {
       add(api, 'binder', { referencePanel: 'editor', direction: 'left' }, { w: 210 })
       const shots = add(api, 'shots', { referencePanel: 'editor', direction: 'right' }, { w: 300 })
       add(api, 'references', { referencePanel: 'shots', direction: 'within' })
+      add(api, 'photos', { referencePanel: 'shots', direction: 'within' })
       shots.api.setActive()
       add(api, 'viewport', { referencePanel: 'shots', direction: 'right' }, { w: 400 })
       add(api, 'agent', { referencePanel: 'viewport', direction: 'below' })
@@ -61,6 +63,7 @@ export function applyPreset(api: DockviewApi, name: PresetName): void {
       const agent = add(api, 'agent', { referencePanel: 'editor', direction: 'right' }, { w: 320 })
       add(api, 'shots', { referencePanel: 'agent', direction: 'within' })
       add(api, 'references', { referencePanel: 'agent', direction: 'within' })
+      add(api, 'photos', { referencePanel: 'agent', direction: 'within' })
       add(api, 'viewport', { referencePanel: 'agent', direction: 'within' })
       agent.api.setActive()
       size(api, [['binder', { width: 240 }], ['agent', { width: 340 }]])
@@ -72,6 +75,7 @@ export function applyPreset(api: DockviewApi, name: PresetName): void {
       add(api, 'editor', { referencePanel: 'shots', direction: 'left' }, { w: 420 })
       add(api, 'viewport', { referencePanel: 'shots', direction: 'right' }, { w: 460 })
       add(api, 'references', { referencePanel: 'viewport', direction: 'below' })
+      add(api, 'photos', { referencePanel: 'references', direction: 'within' })
       add(api, 'agent', { referencePanel: 'references', direction: 'within' })
       size(api, [['binder', { width: 190 }], ['editor', { width: 420 }], ['viewport', { width: 460, height: 420 }]])
       break
@@ -84,6 +88,7 @@ export function applyPreset(api: DockviewApi, name: PresetName): void {
       api.getPanel('shots')?.api.setActive()
       const agent = add(api, 'agent', { referencePanel: 'viewport', direction: 'right' }, { w: 340 })
       add(api, 'references', { referencePanel: 'agent', direction: 'within' })
+      add(api, 'photos', { referencePanel: 'agent', direction: 'within' })
       agent.api.setActive()
       size(api, [['shots', { width: 300 }], ['agent', { width: 340 }]])
       break

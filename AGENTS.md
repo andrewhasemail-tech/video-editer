@@ -1,0 +1,180 @@
+# Storyframe: guide for AI agents
+
+Storyframe is a desktop app for film pre-production. Its flow is: write a scene, plan its shots,
+block the cameras in a 3D set (three.js preview mirrored to Blender), then export each shot as a
+folder an AI video generator can load.
+
+This file is for two kinds of agent:
+
+- **Part A** is for agents that change this codebase.
+- **Part B** is for agents that use the running app through its MCP tools. It lives in
+  [docs/AGENT_TOOLS.md](docs/AGENT_TOOLS.md), ready to paste into another agent's instructions.
+
+---
+
+## Part A: working on the code
+
+### Stack
+
+- Electron 45, React 19, TypeScript, built by electron-vite 6. The main process bundles to CJS
+  and its dependencies stay external (`node_modules`).
+- dockview-react is the panel layout, TipTap 3 the scene editor (it saves Markdown), and three.js
+  0.187 the 3D preview.
+- Blender (tested on 4.5 LTS and 5.x) runs headless behind a small Python bridge.
+- Tests use Vitest. CI (`.github/workflows/ci.yml`) runs `npm ci`, typecheck, test and build on
+  Ubuntu with `ELECTRON_SKIP_BINARY_DOWNLOAD=1`.
+
+### Commands
+
+```
+npm install          # postinstall downloads the Electron binary (skip with ELECTRON_SKIP_BINARY_DOWNLOAD=1)
+npm run dev          # app with hot reload
+npm run build        # bundles into out/
+npm start            # runs the built app
+npm run typecheck    # node + web tsconfigs
+npm test             # vitest
+powershell -ExecutionPolicy Bypass -File scripts\desktop-shortcut.ps1   # Windows desktop shortcut
+```
+
+Expected test results are 55 passed and 2 skipped on Linux, and 54 passed and 3 skipped on
+Windows, where the fake-claude script test is skipped.
+
+The Blender tests run only when `STORYFRAME_TEST_BPY_PYTHON` points at a Python that has the
+`bpy` pip package (for example `pip install bpy` in a Python 3.11 venv). Set
+`STORYFRAME_TEST_RENDER_ENGINE=CYCLES` on machines without a GPU, where EEVEE cannot render. With
+those two variables set, the app also uses that Python as "Blender", which is how end-to-end runs
+work on a headless Linux box. Under `xvfb-run`, add `--use-angle=swiftshader
+--enable-unsafe-swiftshader` so WebGL works.
+
+### Code map
+
+| Path | What it is |
+| --- | --- |
+| `src/main/index.ts` | Main process: window, `app://` and `media://` protocols, every IPC handler, renders and shot export |
+| `src/main/project.ts` | The project folder: create, load, save, renames, Trash, takes. Atomic writes |
+| `src/main/blender.ts` | Finds Blender, starts the bridge, sends requests over TCP |
+| `resources/blender/storyframe_bridge.py` | Runs inside Blender: `ping`, `open_set`, `export_glb`, `sync_cameras`, `render_frame`, `render_take`, `build_set`, `run_python` (an agent's own script; reloads the set if it fails) |
+| `src/main/agent/tools.ts` | The agent's tools (`TOOL_DEFS`) and what they do. One list serves the built-in agent and MCP |
+| `src/main/agent/hub.ts` | Agent chat, providers, suggestions (proposals), settings, keys. Every tool call is logged to `userData/agent-log.jsonl` |
+| `src/main/agent/mcp.ts` | MCP server on `127.0.0.1:47321/mcp`, bearer token, plus a one-off token per built-in run |
+| `src/main/agent/claudecode.ts` | Runs the user's own `claude` CLI (their claude.ai sign-in, no API key) |
+| `src/main/agent/llm.ts` | Anthropic, OpenAI, Google and local (OpenAI-compatible) API providers |
+| `src/main/polyhaven.ts` | Poly Haven's free models for agent-built sets: search, and glTF downloads cached in `userData/polyhaven` |
+| `src/main/photos.ts`, `panels/Photos.tsx` | Photos panel: the location bible and a folder per character, each with pictures and `notes.md` |
+| `src/main/phone.ts`, `resources/phone/index.html` | Phone camera: HTTPS page on port 47322, QR code, WebSocket |
+| `src/preload/index.ts` | `window.storyframe`, the only bridge from the interface to main. Types are in `src/shared/types.ts` |
+| `src/shared/` | Pure code used on both sides: binder tree, shots, camera keys, agent types |
+| `src/renderer/src/` | React interface. `Workspace.tsx` handles layout, the Panels menu and the left rail of folded panels (`collapse.ts`), `layouts.ts` the presets, and `panels/` each panel |
+| `src/renderer/src/preview/stage.ts` | The three.js preview: fly and orbit controls, Look and Move speeds, playback, phone input |
+| `tests/` | Unit tests, plus Blender bridge tests that need bpy |
+
+### Conventions
+
+- **Style:** Prettier with `--print-width 160 --no-semi --single-quote --trailing-comma none`.
+  Some older files are not fully formatted, so format only the files you touch.
+- **Interface text** is plain, short and in sentence case, written for a filmmaker, not a
+  developer. Every button has a `title` that says what it does.
+- **The renderer never touches the disk or the network.** Add an IPC handler in `index.ts`, then
+  expose it in `preload/index.ts` and type it in `shared/types.ts`.
+- **Camera coordinates** are Blender's everywhere they are stored: metres, Z up. The preview
+  converts at its edge with `toThree([x, y, z]) = [x, z, -y]`.
+- **Secrets:** API keys are stored only encrypted (Electron `safeStorage`) in main and never sent
+  to the renderer. The Claude Code runner strips `CLAUDE*`/`ANTHROPIC*` environment variables and
+  never uses an API key. Do not log tokens.
+- **Agents' changes apply at once.** Tools that change the project create a *proposal* that is
+  applied straight away (no approval step) and shown as a card in the Agent chat (`ChatPart`
+  `change`). Sets are built in main; other changes go through the window (`store.tsx`) so the open
+  editor and shot list change in place, and main applies them itself if the window does not.
+  `run_blender_python` runs only when the user has turned on "Let the agent write Blender
+  scripts" (off by default: scripts can do anything the user can).
+- **Adding an agent tool:** add it to `TOOL_DEFS` in `tools.ts` with a clear description and JSON
+  schema, implement it in the same file, and add a test in `tests/agent.test.ts`. MCP and the
+  built-in agent both get it automatically.
+- **Blender bridge:** each request is one line of JSON over TCP and carries a token. Saving a
+  `.blend` never leaves `.blend1` backups. Call `use_png(scene)` before writing a PNG (Blender 5
+  needs `media_type` set first). Recorded camera paths are keyed with LINEAR interpolation.
+- **Commits** go on a branch and through a pull request. Only the repo owner merges.
+
+### Project folder on disk
+
+```
+<Project>/
+  project.json            binder tree, scene numbers, saved layouts, active layout
+  Draft/NN Title.md       scene text (Markdown)
+  Scenes/NN Title/
+    shots.json            { format: 1, shots: Shot[] } (see src/shared/shots.ts)
+    set.blend             the Blender set and one camera per shot (named by label, e.g. 4A)
+    references/           reference pictures
+    Takes/                rendered takes waiting for review
+    Approved/             approved clips
+    Shots/<label>/        exported shot (see "Shot export" below)
+  Photos/
+    Locations/<name>/     the location bible: pictures and notes.md per location
+    Characters/<name>/    reference pictures and notes.md per character
+  Trash/                  deleted items, never hard-deleted
+```
+
+A shot (`src/shared/shots.ts`) has `id`, `description`, `type`, `lens` (mm), `move`, `length`
+(seconds), `status` (`draft`, `review` or `approved`), and optional `notes`, `quote` and
+`camera`. A shot's camera is `{ start, end?, path? }`. Each key is `{ pos: [x,y,z], target:
+[x,y,z], lens }`. `path` is a move recorded by hand, sampled 24 times a second (`PATH_RATE`), at
+most 60 seconds long. Shot labels are the scene number plus a letter (4A, 4B…) and come from the
+shot's position in the list, not from storage.
+
+### Shot export
+
+The Export shot button, or the `export_shot` tool, writes `Scenes/<scene>/Shots/<label>/`:
+
+- `animation.mp4`: the camera move rendered in Blender at 1280×720, 24 fps. **Quick** (the default) uses Workbench grey
+  shading and is fast on any computer; **Full** uses EEVEE, or Cycles on the CPU where EEVEE crashes. The MP4 is
+  rewritten "fast start" (`src/main/mp4.ts`, index before the data) so video tools can read its length
+- `first_frame.png`
+- `last_frame.png`: optional
+- `shot.json`:
+
+```json
+{
+  "format": 1,
+  "project": "Omicron Theory",
+  "scene": { "number": 4, "title": "Rooftop", "synopsis": "…" },
+  "shot": { "label": "4A", "description": "…", "type": "Wide", "lens_mm": 24, "move": "Dolly",
+            "length_seconds": 4, "notes": "", "script_line": "…" },
+  "camera": { "start": { "pos": [7, -9, 1.7], "target": [0, 0, 1.2], "lens": 24 }, "end": { … } | null,
+              "recorded_by_hand": false, "units": "Blender metres, Z up" },
+  "video": { "width": 1280, "height": 720, "fps": 24, "aspect": "16:9", "quality": "final", "engine": "BLENDER_EEVEE_NEXT" },
+  "files": { "animation": "animation.mp4", "first_frame": "first_frame.png", "last_frame": "last_frame.png" },
+  "exported_at": "2026-12-16T08:00:00.000Z"
+}
+```
+
+### Phone camera
+
+The 📱 Phone button starts `PhoneLink` (`src/main/phone.ts`), an HTTPS server on
+`0.0.0.0:47322`. If that port is taken, it uses a random one. Storyframe makes its own
+certificate, which covers the computer's IP addresses and is cached in
+`userData/phone-cert.json`. The page lives at `/p/<random token>` and its WebSocket at
+`/ws?t=<token>`. Only one phone connects at a time. The phone sends these messages:
+
+- `{type:'orient', q:[x,y,z,w]}`: a three.js camera quaternion, about 30 times a second
+- `{type:'xr', pos, q}`: WebXR pose, on Android with ARCore
+- `{type:'stick', x, y, z}`: the move stick
+- `{type:'look', x, y}`: the look stick (pan, tilt), added to the phone's own turning
+- `{type:'speed', look?, move?}`: Look and Move speeds picked on the phone
+- `{type:'view', on}`: turns the live view off or on
+- `{type:'recenter'}`
+- `{type:'record'}`
+- `{type:'stop'}`
+
+The app sends back `{type:'state', countdown, recording, shot, scene, look, move, speeds}`, and, while
+the view is on, `{type:'frame', jpeg}` about ten times a second (a data URL of the preview, at most
+640 px wide; frames are dropped while the phone is still receiving earlier ones). Held sideways, the
+page fills the screen with the view and puts the look stick under the left thumb and the move stick
+under the right. The Viewport passes the
+messages to `stage.phonePose`, `phoneStick` and `phoneRecenter`, and to Record move. HTTPS is
+required because phones only allow motion sensors and WebXR on secure pages.
+
+---
+
+## Part B: using Storyframe through MCP
+
+See [docs/AGENT_TOOLS.md](docs/AGENT_TOOLS.md).
