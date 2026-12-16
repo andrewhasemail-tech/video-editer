@@ -12,7 +12,7 @@ type SetState = { kind: 'starter' } | { kind: 'loading' } | { kind: 'blender' } 
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e)).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 
 export function ViewportPanel({ api, containerApi }: IDockviewPanelProps): ReactNode {
-  const { root, meta, selectedId, shots, selectedShotId, updateShots, flushShots, setVersion, overlay, setOverlay, agent, agentSettings, setAgentSettings } =
+  const { root, meta, selectedId, shots, selectedShotId, updateShots, flushShots, setVersion, overlay, setOverlay, agent, agentSettings, setAgentSettings, addShot } =
     useProject()
   const auto = agentSettings?.cameraMode === 'auto'
   const [askError, setAskError] = useState<string | null>(null)
@@ -151,11 +151,14 @@ export function ViewportPanel({ api, containerApi }: IDockviewPanelProps): React
 
   const setCamera = (fn: (c: ShotCamera | undefined, key: CamKey) => ShotCamera | undefined): void => {
     const s = stage.current
-    if (!s || !shot) return
+    if (!s || !sceneId) return
+    // No shot picked: make one, so the view is never lost.
+    const id = shot?.id ?? addShot({ description: 'New shot' })
+    if (!id) return
     const key = roundKey(s.getKey())
     updateShots((list) =>
       list.map((x) => {
-        if (x.id !== shot.id) return x
+        if (x.id !== id) return x
         const camera = fn(x.camera, key)
         const next = { ...x }
         if (camera) {
@@ -174,6 +177,7 @@ export function ViewportPanel({ api, containerApi }: IDockviewPanelProps): React
   const [countdown, setCountdown] = useState<number | null>(null)
   const [recording, setRecording] = useState<{ t0: number; seconds: number } | null>(null)
   const samples = useRef<CamKey[]>([])
+  const recShot = useRef<string | null>(null)
   const recTimer = useRef<number | undefined>(undefined)
   const stopRecording = (save: boolean): void => {
     window.clearInterval(recTimer.current)
@@ -182,11 +186,13 @@ export function ViewportPanel({ api, containerApi }: IDockviewPanelProps): React
     setRecording(null)
     const path = samples.current
     samples.current = []
-    if (!save || !shot || path.length < 2) return
+    const id = recShot.current
+    recShot.current = null
+    if (!save || !id || path.length < 2) return
     const seconds = Math.max(0.1, Math.round(((path.length - 1) / PATH_RATE) * 10) / 10)
     updateShots((list) =>
       list.map((x) =>
-        x.id === shot.id
+        x.id === id
           ? {
               ...x,
               camera: { start: path[0], end: path[path.length - 1], path },
@@ -200,7 +206,11 @@ export function ViewportPanel({ api, containerApi }: IDockviewPanelProps): React
     scheduleSync()
   }
   const startRecording = (): void => {
-    if (!shot || countdown !== null || recording) return
+    if (!sceneId || countdown !== null || recording) return
+    // No shot picked: record into a new one.
+    const id = shot?.id ?? addShot({ description: 'Recorded move', move: 'Handheld' })
+    if (!id) return
+    recShot.current = id
     stage.current?.stopMove()
     host.current?.querySelector('canvas')?.focus()
     let n = 3
@@ -448,7 +458,7 @@ export function ViewportPanel({ api, containerApi }: IDockviewPanelProps): React
       </div>
       <div className="cam-bar">
         <span className="shot-chip" title={shot ? shot.description : 'Pick a shot in the shot list'}>
-          {label ?? 'Free camera'}
+          {label ?? 'No shot picked'}
         </span>
         <label className="lens">
           <span className="muted small">Lens</span>
@@ -475,7 +485,7 @@ export function ViewportPanel({ api, containerApi }: IDockviewPanelProps): React
           <>
             <button
               className="btn small rec-btn"
-              disabled={!shot || countdown !== null || !!recording}
+              disabled={!sceneId || countdown !== null || !!recording}
               title={
                 shot ? 'Count down 3-2-1, then record the camera as you move it (mouse, W A S D or the buttons) until you press Stop' : 'Pick a shot first'
               }
@@ -483,7 +493,7 @@ export function ViewportPanel({ api, containerApi }: IDockviewPanelProps): React
             >
               ● Record move
             </button>
-            <button className="btn small" disabled={!shot} title="Save this view as the shot's start" onClick={() => setCamera((c, k) => ({ ...c, start: k }))}>
+            <button className="btn small" disabled={!sceneId} title={shot ? "Save this view as the shot's start" : 'No shot is picked: makes a new shot starting from this view'} onClick={() => setCamera((c, k) => ({ ...c, start: k }))}>
               Set start
             </button>
             <button
