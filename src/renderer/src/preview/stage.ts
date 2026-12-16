@@ -192,6 +192,31 @@ export class Stage {
       this.controls.update()
     }
     this.renderer.render(this.scene, this.camera)
+    this.grab(now)
+  }
+
+  /** Receives a small JPEG of the view about ten times a second while set (the phone shows it). */
+  frameSink: ((jpeg: string) => void) | null = null
+  private grabCanvas: HTMLCanvasElement | null = null
+  private lastGrab = 0
+
+  /** Copies the frame just drawn: a WebGL canvas only holds it until this task ends. */
+  private grab(now: number): void {
+    if (!this.frameSink || now - this.lastGrab < 100) return
+    this.lastGrab = now
+    const src = this.renderer.domElement
+    if (!src.width || !src.height) return
+    const w = Math.min(640, src.width)
+    const h = Math.round((src.height * w) / src.width)
+    const c = (this.grabCanvas ??= document.createElement('canvas'))
+    if (c.width !== w || c.height !== h) {
+      c.width = w
+      c.height = h
+    }
+    const ctx = c.getContext('2d')
+    if (!ctx) return
+    ctx.drawImage(src, 0, 0, w, h)
+    this.frameSink(c.toDataURL('image/jpeg', 0.6))
   }
 
   private applyKey(k: CamKey): void {
@@ -266,7 +291,36 @@ export class Stage {
     this.phoneVel.set(c(x), c(y), c(z))
   }
 
+  private phoneLookVel = new THREE.Vector2()
+
+  /** The phone's look stick: x pans right, y tilts up, each -1 to 1. It adds to the phone's own motion. */
+  phoneLook(x: number, y: number): void {
+    const c = (v: number): number => (Number.isFinite(v) ? Math.max(-1, Math.min(1, v)) : 0)
+    this.phoneLookVel.set(c(x), c(y))
+  }
+
+  private phoneTurn(dt: number): void {
+    const v = this.phoneLookVel
+    if (!v.lengthSq()) return
+    // Squared for fine control near the centre, full speed at the edge.
+    const yaw = -Math.sign(v.x) * v.x * v.x * 60 * this.lookSpeed * dt
+    const pitch = Math.sign(v.y) * v.y * v.y * 45 * this.lookSpeed * dt
+    const ph = this.phone
+    if (!ph) return this.look(yaw, pitch)
+    // With motion on, turn the phone's starting view, so the stick and the phone add up.
+    const pan = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), THREE.MathUtils.degToRad(yaw))
+    const tilt = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), THREE.MathUtils.degToRad(pitch))
+    ph.camQ.premultiply(pan).multiply(tilt)
+    ph.align.premultiply(pan)
+    const cur = this.camera.quaternion.clone().premultiply(pan).multiply(tilt)
+    const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(cur)
+    if (Math.abs(fwd.y) > 0.995) return
+    this.controls.target.copy(this.camera.position).addScaledVector(fwd, ph.dist)
+    this.camera.lookAt(this.controls.target)
+  }
+
   private phoneDrive(dt: number): void {
+    this.phoneTurn(dt)
     if (!this.phoneVel.lengthSq()) return
     const forward = new THREE.Vector3()
     this.camera.getWorldDirection(forward)

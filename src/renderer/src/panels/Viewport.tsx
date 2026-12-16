@@ -282,6 +282,16 @@ export function ViewportPanel({ api, containerApi }: IDockviewPanelProps): React
   const [phoneError, setPhoneError] = useState<string | null>(null)
   const [phoneConnected, setPhoneConnected] = useState(false)
   const [phoneOpen, setPhoneOpen] = useState(false)
+  // The phone shows what the preview shows, unless it asks not to.
+  const [phoneView, setPhoneView] = useState(true)
+  useEffect(() => {
+    const s = stage.current
+    if (!s) return
+    s.frameSink = phoneConnected && phoneView ? (jpeg) => window.storyframe.phoneSend({ type: 'frame', jpeg }) : null
+    return () => {
+      s.frameSink = null
+    }
+  }, [phoneConnected, phoneView])
   const phoneHandlers = useRef({ startRecording, stopRecording })
   phoneHandlers.current = { startRecording, stopRecording }
   useEffect(() => {
@@ -295,14 +305,24 @@ export function ViewportPanel({ api, containerApi }: IDockviewPanelProps): React
       } else if (m.type === 'stick') {
         const v = nums([m.x, m.y, m.z], 3)
         if (v && s) s.phoneStick(v[0], v[1], v[2])
-      } else if (m.type === 'recenter') s?.phoneRecenter()
+      } else if (m.type === 'look') {
+        const v = nums([m.x, m.y], 2)
+        if (v && s) s.phoneLook(v[0], v[1])
+      } else if (m.type === 'speed') {
+        if (typeof m.look === 'number' && SPEEDS.includes(m.look)) setLookSpeed(m.look)
+        if (typeof m.move === 'number' && SPEEDS.includes(m.move)) setMoveSpeed(m.move)
+      } else if (m.type === 'view') setPhoneView(m.on !== false)
+      else if (m.type === 'recenter') s?.phoneRecenter()
       else if (m.type === 'record') phoneHandlers.current.startRecording()
       else if (m.type === 'stop') phoneHandlers.current.stopRecording(true)
       else if (m.type === 'cancel') phoneHandlers.current.stopRecording(false)
     })
     const offStatus = window.storyframe.onPhoneStatus((c) => {
       setPhoneConnected(c)
-      if (!c) stage.current?.phoneStick(0, 0, 0)
+      if (!c) {
+        stage.current?.phoneStick(0, 0, 0)
+        stage.current?.phoneLook(0, 0)
+      }
     })
     return () => {
       offMsg()
@@ -313,8 +333,8 @@ export function ViewportPanel({ api, containerApi }: IDockviewPanelProps): React
   const recSecs = recording ? Math.floor(recording.seconds * 2) / 2 : null
   useEffect(() => {
     if (!phoneConnected) return
-    window.storyframe.phoneSend({ type: 'state', countdown, recording: recSecs, shot: label, scene: !!sceneId })
-  }, [phoneConnected, countdown, recSecs, label, sceneId])
+    window.storyframe.phoneSend({ type: 'state', countdown, recording: recSecs, shot: label, scene: !!sceneId, look: lookSpeed, move: moveSpeed, speeds: SPEEDS })
+  }, [phoneConnected, countdown, recSecs, label, sceneId, lookSpeed, moveSpeed])
   const startPhone = async (): Promise<void> => {
     setPhoneOpen(true)
     // The QR code needs room: give the preview the whole window (Esc or Collapse brings the layout back).
@@ -499,7 +519,10 @@ export function ViewportPanel({ api, containerApi }: IDockviewPanelProps): React
                     The phone warns that the page is not private: this computer made its own certificate. Tap <em>Advanced</em> then <em>Proceed</em> (Android)
                     or <em>Show Details</em> then <em>visit this website</em> (iPhone).
                   </li>
-                  <li>Tap Start and allow motion. Hold the phone up like a camera: turning it turns the camera, and the stick moves it.</li>
+                  <li>
+                    Tap Start and allow motion. Hold the phone up like a camera: turning it turns the camera. The phone shows this view. Turn it sideways
+                    for two thumb sticks: look on the left, move on the right.
+                  </li>
                   <li>Record and Stop on the phone record the move, with the same 3-2-1.</li>
                 </ol>
                 <p className="small muted">

@@ -148,7 +148,11 @@ export class PhoneLink {
   }
 
   send(msg: unknown): void {
-    if (this.client?.readyState === 1) this.client.send(JSON.stringify(msg))
+    const c = this.client
+    if (c?.readyState !== 1) return
+    // Live view frames are dropped while the phone is still receiving earlier ones, so controls never lag.
+    if ((msg as { type?: string })?.type === 'frame' && c.bufferedAmount > 200_000) return
+    c.send(JSON.stringify(msg))
   }
 
   async stop(): Promise<void> {

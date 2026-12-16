@@ -8,51 +8,88 @@
 <style>
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   html, body { margin: 0; height: 100%; background: #16171a; color: #e6e7ea; font: 15px/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif; overscroll-behavior: none; touch-action: none; user-select: none; -webkit-user-select: none; }
-  body { display: flex; flex-direction: column; padding: max(12px, env(safe-area-inset-top)) 14px max(14px, env(safe-area-inset-bottom)); gap: 12px; }
+  body { display: flex; flex-direction: column; padding: max(10px, env(safe-area-inset-top)) 12px max(12px, env(safe-area-inset-bottom)); gap: 10px; }
   body.xr { background: transparent; }
   header { display: flex; align-items: center; gap: 8px; }
   header b { font-size: 17px; }
-  .dot { width: 10px; height: 10px; border-radius: 50%; background: #ff8a7a; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: #ff8a7a; flex: none; }
   .dot.on { background: #8fd18f; }
   .muted { color: #a3a9b2; font-size: 13px; }
-  button { font: inherit; border-radius: 10px; border: 1px solid #3a3f47; background: #2a2d33; color: inherit; padding: 12px 14px; }
+  button, select { white-space: nowrap; font: inherit; border-radius: 10px; border: 1px solid #3a3f47; background: #2a2d33; color: inherit; padding: 10px 12px; }
+  select { padding: 8px 6px; }
   button.primary { background: #f0a04b; color: #1a1205; border-color: #f0a04b; font-weight: 700; }
   button.rec { background: #c63c3c; border-color: #c63c3c; color: #fff; font-weight: 700; }
   button:disabled { opacity: 0.45; }
-  .row { display: flex; gap: 8px; flex-wrap: wrap; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
   .row > * { flex: 1; }
+  .speeds label { display: flex; align-items: center; gap: 6px; font-size: 13px; color: #a3a9b2; }
+  .speeds select { flex: 1; }
   #status { min-height: 20px; }
-  #big { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; font-size: 140px; font-weight: 800; color: #fff; background: #0008; pointer-events: none; }
+  #view { position: relative; width: 100%; aspect-ratio: 16 / 9; background: #000; border-radius: 10px; overflow: hidden; flex: none; }
+  #view img { width: 100%; height: 100%; object-fit: contain; display: block; }
+  #view.off img { display: none; }
+  #view .hint { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #6b717a; font-size: 13px; }
+  #big { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; font-size: 140px; font-weight: 800; color: #fff; background: #0008; pointer-events: none; z-index: 5; }
   #recbar { display: none; align-items: center; gap: 8px; font-weight: 700; }
   #recbar.on { display: flex; }
   #recbar i { width: 12px; height: 12px; border-radius: 50%; background: #ff4b4b; animation: b 1s steps(2) infinite; }
   @keyframes b { 50% { opacity: .2; } }
-  .pads { flex: 1; display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; min-height: 200px; }
-  #stick { width: 170px; height: 170px; border-radius: 50%; border: 2px solid #3a3f47; background: #1e2024; position: relative; touch-action: none; }
-  #knob { position: absolute; left: 50%; top: 50%; width: 64px; height: 64px; margin: -32px 0 0 -32px; border-radius: 50%; background: #f0a04b; opacity: .9; }
-  .ud { display: flex; flex-direction: column; gap: 10px; }
-  .ud button { width: 76px; height: 70px; }
+  .pads { flex: 1; display: flex; align-items: flex-end; justify-content: space-between; gap: 10px; min-height: 170px; }
+  .stick { width: 130px; height: 130px; border-radius: 50%; border: 2px solid #3a3f47; background: #1e2024cc; position: relative; touch-action: none; }
+  .knob { position: absolute; left: 50%; top: 50%; width: 58px; height: 58px; margin: -29px 0 0 -29px; border-radius: 50%; background: #f0a04b; opacity: .9; pointer-events: none; }
+  #lookstick .knob { background: #7ab8f0; }
+  .right { display: flex; align-items: flex-end; gap: 10px; }
+  .ud { display: flex; flex-direction: column; gap: 8px; }
+  .ud button { width: 62px; height: 58px; padding: 0; }
   .label { text-align: center; font-size: 12px; color: #a3a9b2; margin-top: 4px; }
+
+  /* Sideways: the view fills the screen, a look stick under the left thumb and a move stick under the right. */
+  @media (orientation: landscape) {
+    body { padding: 0; display: block; }
+    #view { position: fixed; inset: 0; width: auto; aspect-ratio: auto; border-radius: 0; }
+    #top { position: fixed; top: 0; left: 0; right: 0; padding: max(6px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right)) 6px max(10px, env(safe-area-inset-left)); display: flex; flex-wrap: wrap; gap: 6px; align-items: center; background: linear-gradient(#000a, #0000); z-index: 2; }
+    #top > * { flex: none; }
+    #top .row { flex-wrap: nowrap; gap: 6px; }
+    #top button, #top select { padding: 6px 10px; font-size: 13px; background: #2a2d33cc; }
+    #top button.rec { background: #c63c3ccc; }
+    #top button.primary { background: #f0a04bdd; }
+    header b { font-size: 14px; }
+    #status { display: none; }
+    .pads { position: fixed; left: max(14px, env(safe-area-inset-left)); right: max(14px, env(safe-area-inset-right)); bottom: max(12px, env(safe-area-inset-bottom)); min-height: 0; z-index: 2; pointer-events: none; }
+    .pads > * { pointer-events: auto; }
+    .stick { width: 140px; height: 140px; background: #1e202466; border-color: #ffffff40; }
+    .ud button { width: 54px; height: 50px; background: #2a2d33aa; }
+    .label { text-shadow: 0 1px 2px #000; color: #ddd; }
+  }
 </style>
 </head>
 <body>
-  <header><span class="dot" id="dot"></span><b>Storyframe camera</b><span class="muted" id="shot"></span></header>
-  <div id="status" class="muted">Connecting…</div>
-  <div class="row">
-    <button class="primary" id="motion">Start motion</button>
-    <button id="recenter" disabled>Recenter</button>
+  <div id="top">
+    <header><span class="dot" id="dot"></span><b>Storyframe camera</b><span class="muted" id="shot"></span></header>
+    <div id="status" class="muted">Connecting…</div>
+    <div class="row">
+      <button class="primary" id="motion">Start motion</button>
+      <button id="recenter" disabled>Recenter</button>
+      <button id="xr" style="display:none">Track position (AR)</button>
+    </div>
+    <div class="row">
+      <button class="rec" id="record">● Record</button>
+      <button id="stop" disabled>■ Stop</button>
+      <span id="recbar"><i></i><span id="rectime">REC</span></span>
+    </div>
+    <div class="row speeds">
+      <label>Look <select id="lookspeed" aria-label="Look speed"></select></label>
+      <label>Move <select id="movespeed" aria-label="Move speed"></select></label>
+      <button id="viewbtn" title="Show or hide the computer's view">View on</button>
+    </div>
   </div>
-  <div class="row" id="xrrow" style="display:none">
-    <button id="xr">Track position too (AR)</button>
-  </div>
-  <div class="row">
-    <button class="rec" id="record">● Record move</button>
-    <button id="stop" disabled>■ Stop</button>
-  </div>
-  <div id="recbar"><i></i><span id="rectime">REC</span></div>
+  <div id="view"><div class="hint">The computer's view shows here</div><img id="frame" alt="" /></div>
   <div class="pads">
-    <div><div id="stick"><div id="knob"></div></div><div class="label">Move: forward, back, sideways</div></div>
-    <div class="ud"><button id="up">Up</button><button id="down">Down</button><div class="label">Height</div></div>
+    <div><div class="stick" id="lookstick"><div class="knob"></div></div><div class="label">Look: pan, tilt</div></div>
+    <div class="right">
+      <div class="ud"><button id="up">Up</button><button id="down">Down</button><div class="label">Height</div></div>
+      <div><div class="stick" id="movestick"><div class="knob"></div></div><div class="label">Move</div></div>
+    </div>
   </div>
   <div id="big"></div>
 <script>
@@ -72,7 +109,12 @@
     ws.onmessage = (e) => {
       let m
       try { m = JSON.parse(e.data) } catch { return }
+      if (m.type === 'frame') return showFrame(m.jpeg)
       if (m.type !== 'state') return
+      if (Array.isArray(m.speeds)) {
+        fillSpeeds($('lookspeed'), m.speeds, m.look)
+        fillSpeeds($('movespeed'), m.speeds, m.move)
+      }
       $('shot').textContent = m.shot ? `· shot ${m.shot}` : '· no shot picked'
       const big = $('big')
       if (m.countdown) { big.style.display = 'flex'; big.textContent = m.countdown } else big.style.display = 'none'
@@ -87,6 +129,32 @@
   }
   let lastCount = null
   connect()
+
+  // The computer's view: shown as it arrives, one picture at a time.
+  let viewOn = true
+  const img = $('frame')
+  function showFrame(jpeg) {
+    if (!viewOn || typeof jpeg !== 'string' || !jpeg.startsWith('data:image/jpeg')) return
+    img.src = jpeg
+    $('view').querySelector('.hint').style.display = 'none'
+  }
+  $('viewbtn').onclick = () => {
+    viewOn = !viewOn
+    $('view').classList.toggle('off', !viewOn)
+    $('viewbtn').textContent = viewOn ? 'View on' : 'View off'
+    send({ type: 'view', on: viewOn })
+  }
+
+  // Look and Move speeds, the same ones as on the computer. Set them before recording.
+  function fillSpeeds(sel, speeds, value) {
+    if (sel.options.length !== speeds.length) {
+      sel.innerHTML = ''
+      for (const v of speeds) sel.add(new Option(v + '×', String(v)))
+    }
+    if (document.activeElement !== sel && typeof value === 'number') sel.value = String(value)
+  }
+  $('lookspeed').onchange = (e) => send({ type: 'speed', look: Number(e.target.value) })
+  $('movespeed').onchange = (e) => send({ type: 'speed', move: Number(e.target.value) })
 
   // Device orientation to a three.js camera quaternion (Y up, looking out of the back of the phone).
   const qmul = (a, b) => [
@@ -134,27 +202,34 @@
   $('record').onclick = () => send({ type: 'record' })
   $('stop').onclick = () => send({ type: 'stop' })
 
-  // Move stick
-  const stick = $('stick'), knob = $('knob')
-  let sv = { x: 0, y: 0, z: 0 }
-  let sid = null
-  const pushStick = () => send({ type: 'stick', x: sv.x, y: sv.y, z: sv.z })
-  setInterval(() => { if (sv.x || sv.y || sv.z) pushStick() }, 100)
-  const setKnob = (dx, dy) => { knob.style.transform = `translate(${dx}px, ${dy}px)` }
-  stick.addEventListener('pointerdown', (e) => { sid = e.pointerId; stick.setPointerCapture(sid); moveStick(e) })
-  stick.addEventListener('pointermove', (e) => { if (e.pointerId === sid) moveStick(e) })
-  const endStick = () => { sid = null; sv.x = 0; sv.y = 0; setKnob(0, 0); pushStick() }
-  stick.addEventListener('pointerup', endStick)
-  stick.addEventListener('pointercancel', endStick)
-  function moveStick(e) {
-    const r = stick.getBoundingClientRect()
-    let dx = e.clientX - (r.left + r.width / 2), dy = e.clientY - (r.top + r.height / 2)
-    const max = r.width / 2 - 20, len = Math.hypot(dx, dy)
-    if (len > max) { dx *= max / len; dy *= max / len }
-    setKnob(dx, dy)
-    sv.x = +(dx / max).toFixed(2); sv.y = +(-dy / max).toFixed(2)
-    pushStick()
+  // Two thumb sticks: look (pan, tilt) and move (forward, back, sideways). They add to the phone's own motion.
+  function makeStick(el, onChange) {
+    const knob = el.querySelector('.knob')
+    let id = null
+    const set = (dx, dy, max) => {
+      knob.style.transform = `translate(${dx}px, ${dy}px)`
+      onChange(max ? +(dx / max).toFixed(2) : 0, max ? +(-dy / max).toFixed(2) : 0)
+    }
+    const move = (e) => {
+      const r = el.getBoundingClientRect()
+      let dx = e.clientX - (r.left + r.width / 2), dy = e.clientY - (r.top + r.height / 2)
+      const max = r.width / 2 - 18, len = Math.hypot(dx, dy)
+      if (len > max) { dx *= max / len; dy *= max / len }
+      set(dx, dy, max)
+    }
+    el.addEventListener('pointerdown', (e) => { id = e.pointerId; el.setPointerCapture(id); move(e) })
+    el.addEventListener('pointermove', (e) => { if (e.pointerId === id) move(e) })
+    const end = (e) => { if (e.pointerId !== id) return; id = null; set(0, 0, 0) }
+    el.addEventListener('pointerup', end)
+    el.addEventListener('pointercancel', end)
   }
+  let sv = { x: 0, y: 0, z: 0 }
+  let lv = { x: 0, y: 0 }
+  const pushStick = () => send({ type: 'stick', x: sv.x, y: sv.y, z: sv.z })
+  const pushLook = () => send({ type: 'look', x: lv.x, y: lv.y })
+  setInterval(() => { if (sv.x || sv.y || sv.z) pushStick(); if (lv.x || lv.y) pushLook() }, 100)
+  makeStick($('movestick'), (x, y) => { sv.x = x; sv.y = y; pushStick() })
+  makeStick($('lookstick'), (x, y) => { lv.x = x; lv.y = y; pushLook() })
   for (const [id, v] of [['up', 1], ['down', -1]]) {
     const b = $(id)
     b.addEventListener('pointerdown', () => { sv.z = v; pushStick() })
@@ -164,7 +239,7 @@
 
   // Android with ARCore: WebXR tracks where the phone is, not only which way it points.
   if (navigator.xr && navigator.xr.isSessionSupported) {
-    navigator.xr.isSessionSupported('immersive-ar').then((ok) => { if (ok) $('xrrow').style.display = 'flex' }).catch(() => {})
+    navigator.xr.isSessionSupported('immersive-ar').then((ok) => { if (ok) $('xr').style.display = '' }).catch(() => {})
   }
   $('xr').onclick = async () => {
     if (xrSession) return xrSession.end()
@@ -172,7 +247,7 @@
       const session = await navigator.xr.requestSession('immersive-ar', { requiredFeatures: ['local'], optionalFeatures: ['dom-overlay'], domOverlay: { root: document.body } })
       xrSession = session
       document.body.classList.add('xr')
-      $('xr').textContent = 'Stop position tracking'
+      $('xr').textContent = 'Stop AR'
       const canvas = document.createElement('canvas')
       const gl = canvas.getContext('webgl', { xrCompatible: true, alpha: true })
       session.updateRenderState({ baseLayer: new XRWebGLLayer(session, gl) })
@@ -193,7 +268,7 @@
         send({ type: 'xr', pos: [p.x, p.y, p.z], q: [o.x, o.y, o.z, o.w] })
       }
       session.requestAnimationFrame(frame)
-      session.addEventListener('end', () => { xrSession = null; document.body.classList.remove('xr'); $('xr').textContent = 'Track position too (AR)'; send({ type: 'recenter' }); status('Position tracking stopped.') })
+      session.addEventListener('end', () => { xrSession = null; document.body.classList.remove('xr'); $('xr').textContent = 'Track position (AR)'; send({ type: 'recenter' }); status('Position tracking stopped.') })
     } catch (err) { status('AR tracking could not start: ' + err.message) }
   }
 })()

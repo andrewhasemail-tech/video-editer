@@ -152,12 +152,19 @@ certificate, which covers the computer's IP addresses and is cached in
 
 - `{type:'orient', q:[x,y,z,w]}`: a three.js camera quaternion, about 30 times a second
 - `{type:'xr', pos, q}`: WebXR pose, on Android with ARCore
-- `{type:'stick', x, y, z}`
+- `{type:'stick', x, y, z}`: the move stick
+- `{type:'look', x, y}`: the look stick (pan, tilt), added to the phone's own turning
+- `{type:'speed', look?, move?}`: Look and Move speeds picked on the phone
+- `{type:'view', on}`: turns the live view off or on
 - `{type:'recenter'}`
 - `{type:'record'}`
 - `{type:'stop'}`
 
-The app sends back `{type:'state', countdown, recording, shot, scene}`. The Viewport passes the
+The app sends back `{type:'state', countdown, recording, shot, scene, look, move, speeds}`, and, while
+the view is on, `{type:'frame', jpeg}` about ten times a second (a data URL of the preview, at most
+640 px wide; frames are dropped while the phone is still receiving earlier ones). Held sideways, the
+page fills the screen with the view and puts the look stick under the left thumb and the move stick
+under the right. The Viewport passes the
 messages to `stage.phonePose`, `phoneStick` and `phoneRecenter`, and to Record move. HTTPS is
 required because phones only allow motion sensors and WebXR on secure pages.
 
