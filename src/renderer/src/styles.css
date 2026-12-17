@@ -310,6 +310,7 @@ input:not([type]), input[type='text'], select { background: var(--bg); border: 1
 .photos-thumb { position: relative; width: 100%; }
 .photos-cell { display: flex; flex-direction: column; gap: 3px; }
 .photos-use-btn { width: 100%; }
+.photos-use-btn.on { border-color: #e3b341; color: #e3b341; }
 .photos-use { display: inline-flex; align-items: center; gap: 6px; }
 .photos-role { position: absolute; left: 3px; top: 3px; padding: 1px 5px; border-radius: 3px; background: var(--accent); color: var(--accent-ink); font-size: 11px; font-weight: 700; }
 .photos .btn.on { border-color: var(--accent); color: var(--accent); }
