@@ -237,6 +237,7 @@ describe('Seedance on aivideoapi.ai', () => {
     expect(estimateCost('seedance', 10, { service: 'aivideoapi' }).low).toBeCloseTo(2.5)
     expect(estimateCost('seedance', 10, { service: 'aivideoapi', tier: 'fast' }).low).toBeCloseTo(2)
     expect(estimateCost('seedance', 10).low).toBeCloseTo(3.72, 1)
+    expect(estimateCost('ltx', 10, { ltxSize: '1080p' }).high).toBeGreaterThan(estimateCost('ltx', 10).high * 2)
   })
 })
 
@@ -418,7 +419,7 @@ describe('VideoService', () => {
       fetch: net.fetch,
       encrypt: (t) => t,
       decrypt: (b) => b,
-      readSettings: async () => ({ runpodKey: 'rp', runpodEndpoint: 'abc12345xyz' }),
+      readSettings: async () => ({ runpodKey: 'rp', runpodEndpoint: 'abc12345xyz', ltxSize: '1080p' }),
       writeSettings: async () => undefined,
       shot: async () => ({
         shot: { ...newShot('s1'), prompt: 'Slow push in.', videoModel: 'ltx', guideFollow: 'none', firstFrame: 'References/court.png' },
@@ -436,6 +437,7 @@ describe('VideoService', () => {
     })
     await svc.generate(root, 'sc', 's1')
     expect(input.guide_video).toBeUndefined()
+    expect(input).toMatchObject({ width: 1920, height: 1080 })
     expect(input.guide_strength).toBeUndefined()
     expect(Buffer.from(String(input.first_frame), 'base64').toString()).toBe('court')
     await fs.rm(root, { recursive: true, force: true })

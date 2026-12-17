@@ -2,6 +2,8 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import {
   GUIDE_FOLLOW_INFO,
+  LTX_SIZES,
+  LTX_SIZE_PX,
   REF_PHOTO,
   SEEDANCE_SERVICES,
   SEEDANCE_TIERS,
@@ -11,6 +13,7 @@ import {
   composePrompt,
   shotPhotos,
   splitRef,
+  type LtxSize,
   type SeedanceService,
   type SeedanceTier,
   type VideoModel
@@ -26,6 +29,7 @@ export interface StoredVideoSettings {
   seedanceService?: SeedanceService
   runpodKey?: string
   runpodEndpoint?: string
+  ltxSize?: LtxSize
   seedanceTier?: SeedanceTier
   seedanceAudio?: boolean
 }
@@ -65,6 +69,7 @@ export class VideoService {
       hasAivideoapiKey: !!s.aivideoapiKey,
       hasRunpodKey: !!s.runpodKey,
       runpodEndpoint: s.runpodEndpoint ?? '',
+      ltxSize: s.ltxSize ?? '720p',
       seedanceService: s.seedanceService ?? 'fal',
       seedanceTier: s.seedanceTier ?? 'standard',
       seedanceAudio: !!s.seedanceAudio
@@ -76,6 +81,7 @@ export class VideoService {
     aivideoapiKey?: string | null
     runpodKey?: string | null
     runpodEndpoint?: string
+    ltxSize?: LtxSize
     seedanceService?: SeedanceService
     seedanceTier?: SeedanceTier
     seedanceAudio?: boolean
@@ -90,6 +96,7 @@ export class VideoService {
     setKey('runpodKey', patch.runpodKey)
     setKey('aivideoapiKey', patch.aivideoapiKey)
     if ((SEEDANCE_SERVICES as readonly unknown[]).includes(patch.seedanceService)) s.seedanceService = patch.seedanceService
+    if ((LTX_SIZES as readonly unknown[]).includes(patch.ltxSize)) s.ltxSize = patch.ltxSize
     if (typeof patch.runpodEndpoint === 'string') s.runpodEndpoint = patch.runpodEndpoint.trim().slice(0, 200)
     if ((SEEDANCE_TIERS as readonly unknown[]).includes(patch.seedanceTier)) s.seedanceTier = patch.seedanceTier
     if (typeof patch.seedanceAudio === 'boolean') s.seedanceAudio = patch.seedanceAudio
@@ -219,7 +226,11 @@ export class VideoService {
                   audio: s.seedanceAudio
                 })
               : await generateSeedance(this.deps.fetch, job, { key: this.deps.decrypt(s.falKey!), tier: s.seedanceTier, audio: s.seedanceAudio })
-            : await generateLtx(this.deps.fetch, job, { key: this.deps.decrypt(s.runpodKey!), endpointId: s.runpodEndpoint! })
+            : await generateLtx(this.deps.fetch, job, {
+                key: this.deps.decrypt(s.runpodKey!),
+                endpointId: s.runpodEndpoint!,
+                size: LTX_SIZE_PX[s.ltxSize ?? '720p']
+              })
       } catch (e) {
         // A clip the service made but that could not be downloaded: keep its address so it can be fetched by hand.
         const url = (e as { url?: string }).url

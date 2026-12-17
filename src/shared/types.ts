@@ -1,7 +1,7 @@
 import type { AgentSettings, AgentState, Proposal, ProviderId } from './agent'
 import type { CamKey } from './camera'
 import type { Shot } from './shots'
-import type { SeedanceService, SeedanceTier } from './video'
+import type { LtxSize, SeedanceService, SeedanceTier } from './video'
 
 export type NodeKind = 'folder' | 'scene'
 
@@ -86,6 +86,7 @@ export interface VideoSettingsView {
   hasAivideoapiKey: boolean
   hasRunpodKey: boolean
   runpodEndpoint: string
+  ltxSize: LtxSize
   seedanceService: SeedanceService
   seedanceTier: SeedanceTier
   seedanceAudio: boolean
@@ -186,6 +187,7 @@ export interface StoryframeApi {
     aivideoapiKey?: string | null
     runpodKey?: string | null
     runpodEndpoint?: string
+    ltxSize?: LtxSize
     seedanceService?: SeedanceService
     seedanceTier?: SeedanceTier
     seedanceAudio?: boolean

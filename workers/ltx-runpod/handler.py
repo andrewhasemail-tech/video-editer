@@ -209,16 +209,22 @@ def handler(job):
             return {"error": f"LTX failed (exit {proc.returncode}): {key_error(err)}"}
         print(f"Generated {frames} frames at {width}x{height} in {time.time() - t:.0f}s", flush=True)
         final = out
+        # RunPod returns at most about 20 MB per job, and base64 adds a third: keep the file under 14 MB.
+        rate = max(2_000_000, min(16_000_000, int(14_000_000 * 8 / (frames / fps)) - 300_000))
         if (width, height) != (out_w, out_h):
             final = os.path.join(tmp, "final.mp4")
             scale = subprocess.run(
                 ["ffmpeg", "-y", "-loglevel", "error", "-i", out, "-vf", f"scale={out_w}:{out_h}:flags=lanczos,setsar=1",
-                 "-c:v", "libx264", "-crf", "14", "-preset", "medium", "-pix_fmt", "yuv420p", "-c:a", "copy", "-movflags", "+faststart", final],
+                 "-c:v", "libx264", "-crf", "14", "-maxrate", str(rate), "-bufsize", str(rate * 2), "-preset", "medium",
+                 "-pix_fmt", "yuv420p", "-c:a", "copy", "-movflags", "+faststart", final],
                 capture_output=True, text=True,
             )
             if scale.returncode != 0:
                 return {"error": f"Scaling the clip to {out_w}x{out_h} failed: {scale.stderr[-600:]}"}
-        return {"video": base64.b64encode(Path(final).read_bytes()).decode(), "seed": seed, "seconds": frames / fps}
+        data = Path(final).read_bytes()
+        if len(data) > 14_500_000:
+            return {"error": f"The clip came out too large to send back ({len(data) // 1_000_000} MB). Try 720p or a shorter shot."}
+        return {"video": base64.b64encode(data).decode(), "seed": seed, "seconds": frames / fps}
 
 
 if __name__ == "__main__":

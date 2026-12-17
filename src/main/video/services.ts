@@ -304,12 +304,14 @@ export interface LtxOptions {
   key: string
   endpointId: string
   seed?: number
+  size?: { width: number; height: number }
 }
 
 /** The request body for workers/ltx-runpod (see its README for the full contract). */
 export function ltxInput(
   job: Pick<GenerateJob, 'prompt' | 'seconds' | 'video' | 'firstFrame' | 'lastFrame' | 'guideStrength'>,
-  seed?: number
+  seed?: number,
+  size?: { width: number; height: number }
 ): Record<string, unknown> {
   return {
     input: {
@@ -321,8 +323,8 @@ export function ltxInput(
       ...(job.video && job.guideStrength !== undefined ? { guide_strength: job.guideStrength } : {}),
       seconds: job.seconds,
       fps: 24,
-      width: 1280,
-      height: 720,
+      width: size?.width ?? 1280,
+      height: size?.height ?? 720,
       ...(seed !== undefined ? { seed } : {})
     }
   }
@@ -339,7 +341,7 @@ export async function generateLtx(fetch: Fetch, job: GenerateJob, opts: LtxOptio
   const base = `${RUNPOD_API}/${cleanEndpointId(opts.endpointId)}`
   const auth = { Authorization: `Bearer ${opts.key}` }
   onStatus?.('Sending to your RunPod server')
-  const body = JSON.stringify(ltxInput(job, opts.seed))
+  const body = JSON.stringify(ltxInput(job, opts.seed, opts.size))
   if (body.length > 9.5 * 1024 * 1024)
     throw new Error('The guide video and photos are too big for one RunPod request (10 MB). Use fewer photos or a shorter shot.')
   const sub = await fetch(`${base}/run`, { method: 'POST', headers: { ...auth, 'Content-Type': 'application/json' }, body, signal })

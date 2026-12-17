@@ -37,6 +37,11 @@ export const SEEDANCE_TIERS = ['standard', 'fast', 'v2.5'] as const
 export type SeedanceTier = (typeof SEEDANCE_TIERS)[number]
 export const SEEDANCE_TIER_NAME: Record<SeedanceTier, string> = { standard: 'Seedance 2.0', fast: 'Seedance 2.0 Fast', 'v2.5': 'Seedance 2.5' }
 
+/** LTX output size: 1080p takes about 2.5 times the GPU time and shows far more detail full screen. */
+export const LTX_SIZES = ['720p', '1080p'] as const
+export type LtxSize = (typeof LTX_SIZES)[number]
+export const LTX_SIZE_PX: Record<LtxSize, { width: number; height: number }> = { '720p': { width: 1280, height: 720 }, '1080p': { width: 1920, height: 1080 } }
+
 export const isVideoModel = (v: unknown): v is VideoModel => (VIDEO_MODELS as readonly unknown[]).includes(v)
 
 /**
@@ -75,7 +80,7 @@ export function ltxFrames(seconds: number, fps = 24): number {
 export function estimateCost(
   model: VideoModel,
   seconds: number,
-  seedance: { service?: SeedanceService; tier?: SeedanceTier } = {}
+  seedance: { service?: SeedanceService; tier?: SeedanceTier; ltxSize?: LtxSize } = {}
 ): { low: number; high: number } {
   if (model === 'seedance') {
     // Both services bill the reference video's length as well as the clip's: the guide is as long as the clip.
@@ -91,7 +96,8 @@ export function estimateCost(
     return { low: c, high: c }
   }
   const perSecond = 0.00116 // H100 serverless, flex worker
-  return { low: 60 * perSecond, high: (150 + 60 * seconds) * perSecond }
+  const k = seedance.ltxSize === '1080p' ? 2.5 : 1
+  return { low: 60 * k * perSecond, high: (150 + 60 * seconds * k) * perSecond }
 }
 
 export const money = (n: number): string => (n < 1 ? `${Math.max(1, Math.round(n * 100))}¢` : `$${n.toFixed(2)}`)

@@ -4,6 +4,7 @@ import type { PhotoLibrary, Take, VideoProgress, VideoSettingsView } from '../..
 import {
   GUIDE_FOLLOW,
   GUIDE_FOLLOW_INFO,
+  LTX_SIZES,
   SEEDANCE_TIERS,
   SEEDANCE_TIER_NAME,
   VIDEO_MODELS,
@@ -14,6 +15,7 @@ import {
   shotPhotos,
   starterPrompt,
   type GuideFollow,
+  type LtxSize,
   type SeedanceService,
   type SeedanceTier,
   type VideoModel
@@ -69,7 +71,7 @@ export function ShotVideo({ root, sceneId, shot, edit, flush, onTake, busy }: Pr
   const modelName = model === 'seedance' ? SEEDANCE_TIER_NAME[settings?.seedanceTier ?? 'standard'] : info.name
   const serviceName = model === 'seedance' && viaAivideoapi ? 'aivideoapi.ai' : info.service
   const seconds = clipSeconds(model, shot.length)
-  const cost = estimateCost(model, seconds, { service: settings?.seedanceService, tier: settings?.seedanceTier })
+  const cost = estimateCost(model, seconds, { service: settings?.seedanceService, tier: settings?.seedanceTier, ltxSize: settings?.ltxSize })
   const costText = cost.low === cost.high ? `about ${money(cost.low)}` : `about ${money(cost.low)} to ${money(cost.high)}`
 
   const toggle = (ref: string): void => {
@@ -413,6 +415,23 @@ function VideoSettings({ settings, onChange }: { settings: VideoSettingsView; on
       </div>
       <div className="small" style={{ marginTop: 6 }}>
         <strong>LTX 2.5 on RunPod</strong> · {settings.hasRunpodKey ? <span className="ok">key saved</span> : <span className="muted">no key</span>}
+      </div>
+      <div className="row">
+        <label className="small" style={{ display: 'inline-flex', flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+          Size
+          <select
+            className="small"
+            value={settings.ltxSize}
+            title="1080p shows much more detail full screen, but takes about 2.5 times as long on the GPU and costs more"
+            onChange={(e) => void save({ ltxSize: e.target.value as LtxSize }, 'Saved')}
+          >
+            {LTX_SIZES.map((z) => (
+              <option key={z} value={z}>
+                {z === '1080p' ? '1080p (sharper, slower)' : '720p (fast)'}
+              </option>
+            ))}
+          </select>
+        </label>
       </div>
       <div className="row">
         <input type="password" placeholder="RunPod API key" value={runpod} onChange={(e) => setRunpod(e.target.value)} aria-label="RunPod API key" />
