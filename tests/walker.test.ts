@@ -80,3 +80,15 @@ describe('figure size warning', () => {
     expect(figureSizeWarning(still, { start: { pos: [0, 10, 1], target: [0, 20, 1], lens: 35 } }, 1080, 4)).toMatch(/never in view/)
   })
 })
+
+describe('missing end camera warning', () => {
+  it('warns when a moving shot has no end camera, and not for still shots or ones with an end', async () => {
+    const { missingMoveWarning } = await import('../src/shared/shots')
+    const start = { pos: [0, -5, 1] as [number, number, number], target: [0, 0, 1] as [number, number, number], lens: 35 }
+    expect(missingMoveWarning({ move: 'Push in', camera: { start } })).toMatch(/push in, but its camera has no end/)
+    expect(missingMoveWarning({ move: 'Push in', camera: { start, end: { ...start, pos: [0, -3, 1] } } })).toBeNull()
+    expect(missingMoveWarning({ move: 'Static', camera: { start } })).toBeNull()
+    expect(missingMoveWarning({ move: 'Rack focus', camera: { start } })).toBeNull()
+    expect(missingMoveWarning({ move: 'Pan', camera: undefined })).toBeNull()
+  })
+})

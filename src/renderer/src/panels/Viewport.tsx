@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { findNode, listScenes } from '../../../shared/binder'
 import { MAX_PATH, PATH_RATE, roundKey, type CamKey, type ShotCamera, type Vec3 } from '../../../shared/camera'
 import { MIN_FIGURE_PX, WALKER_HEIGHT, walkerScreenSize, type Walker } from '../../../shared/walker'
-import { shotLabel } from '../../../shared/shots'
+import { missingMoveWarning, shotLabel } from '../../../shared/shots'
 import type { BlenderStatus } from '../../../shared/types'
 import { SPEEDS, Stage, type NudgeAction } from '../preview/stage'
 import { useProject } from '../store'
@@ -765,12 +765,16 @@ export function ViewportPanel({ api, containerApi }: IDockviewPanelProps): React
               Set start
             </button>
             <button
-              className="btn small"
+              className={`btn small ${shot && missingMoveWarning(shot) ? 'warn' : ''}`}
               disabled={!cam}
-              title="Save this view as where the move ends"
+              title={
+                shot && missingMoveWarning(shot)
+                  ? `Save this view as where the move ends. ${missingMoveWarning(shot)}`
+                  : 'Save this view as where the move ends'
+              }
               onClick={() => setCamera((c, k) => (c ? { ...c, end: k } : c))}
             >
-              Set end
+              {shot && missingMoveWarning(shot) ? `⚠ Set end (${shot.move.toLowerCase()} needs one)` : 'Set end'}
             </button>
             {cam?.end && (
               <button className="btn small" title="Make it a locked-off shot" onClick={() => setCamera((c) => (c ? { start: c.start } : c))}>

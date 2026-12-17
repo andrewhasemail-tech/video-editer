@@ -202,3 +202,15 @@ th{font-size:9pt;text-transform:uppercase;letter-spacing:.04em;color:#555}td.n{f
 </style></head><body><h1>${esc(sceneNumber)}. ${esc(sceneTitle)}</h1><p class="sub">${esc(project)} · ${shots.length} shots · ${esc(formatSeconds(runtime(shots)))}</p>
 <table><thead><tr><th>Shot</th><th>Description</th><th>Type</th><th>Lens</th><th>Move</th><th>Length</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table></body></html>`
 }
+
+/** Moves that need the camera to go somewhere; Static and Rack focus can be one key. */
+const STILL_MOVES = new Set(['Static', 'Rack focus'])
+
+/**
+ * A warning when the shot is called a camera move but its camera has no end, so the guide video
+ * holds still and AI video has to invent the move (near rocks and ground then morph). Null when fine.
+ */
+export function missingMoveWarning(shot: Pick<Shot, 'move' | 'camera'>): string | null {
+  if (!shot.camera || shot.camera.end || STILL_MOVES.has(shot.move)) return null
+  return `This shot is a ${shot.move.toLowerCase()}, but its camera has no end, so the guide video holds still. AI video will make up the move, and near things like rocks and ground tend to morph. Set an end camera in the 3D preview (Set end), or change the move to Static.`
+}

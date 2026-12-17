@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import type { Shot } from '../../../shared/shots'
+import { missingMoveWarning, type Shot } from '../../../shared/shots'
 import { figureSizeWarning } from '../../../shared/walker'
 import type { PhotoLibrary, Take, VideoProgress, VideoSettingsView } from '../../../shared/types'
 import {
@@ -77,6 +77,7 @@ export function ShotVideo({ root, sceneId, shot, edit, flush, onTake, busy }: Pr
   // Small people lose their legs in AI video: warn when the walking figure is under about 120 px tall.
   const outHeight = model === 'ltx' ? LTX_SIZE_PX[settings?.ltxSize ?? '720p'].height : 720
   const sizeWarning = shot.walker && shot.camera ? figureSizeWarning(shot.walker, shot.camera, outHeight, shot.length) : null
+  const moveWarning = noGuide ? null : missingMoveWarning(shot)
   const costText = cost.low === cost.high ? `about ${money(cost.low)}` : `about ${money(cost.low)} to ${money(cost.high)}`
 
   const toggle = (ref: string): void => {
@@ -223,6 +224,11 @@ export function ShotVideo({ root, sceneId, shot, edit, flush, onTake, busy }: Pr
                 : ' To steer how a person walks, add a walking figure in the 3D preview (Figure: Add here).')}{' '}
         {seconds}s clip, {costText}.
       </p>
+      {moveWarning && (
+        <p className="error small" role="alert" title="The guide video comes from the shot's camera in the 3D preview">
+          ⚠ {moveWarning}
+        </p>
+      )}
       {sizeWarning && (
         <p className="error small" role="alert" title="Measured from the walking figure in the 3D preview">
           ⚠ {sizeWarning}
