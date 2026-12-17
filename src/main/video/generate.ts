@@ -4,6 +4,7 @@ import {
   GUIDE_FOLLOW_INFO,
   LTX_SIZES,
   LTX_SIZE_PX,
+  ltxFrameSide,
   REF_PHOTO,
   SEEDANCE_SERVICES,
   SEEDANCE_TIERS,
@@ -158,11 +159,13 @@ export class VideoService {
       })
       const { refs, first, last } = pick
       const notes: Record<string, string> = {}
-      const load = async (ref: string, name: string): Promise<MediaFile> => {
+      // Seedance's reference photos go at 1280 px. LTX's first and last frames become frames of the clip, so they
+      // go at the output size: shrinking them to 1280 left a 1080p clip with only 720p worth of starting detail.
+      const load = async (ref: string, name: string, side = 1280): Promise<MediaFile> => {
         const { kind, group, file } = splitRef(ref)
         const dir = kind === 'references' ? referencesDir : path.join(root, 'Photos', kind === 'characters' ? 'Characters' : 'Locations', path.basename(group))
         const data = await fs.readFile(path.join(dir, path.basename(file))).catch(() => null)
-        const small = data && this.deps.shrinkImage(data, 1280)
+        const small = data && this.deps.shrinkImage(data, side)
         if (!small) throw new Error(`Could not read the photo ${ref}. It may have been moved or deleted.`)
         if (kind !== 'references') {
           const key = `${kind === 'characters' ? 'Characters' : 'Locations'}/${group}`
@@ -172,8 +175,9 @@ export class VideoService {
       }
       const images: MediaFile[] = []
       for (const ref of refs) images.push(await load(ref, `${images.length + 1}.jpg`))
-      const firstFrame = model === 'ltx' && first ? await load(first, 'first.jpg') : undefined
-      const lastFrame = model === 'ltx' && last ? await load(last, 'last.jpg') : undefined
+      const frameSide = ltxFrameSide(s.ltxSize ?? '720p')
+      const firstFrame = model === 'ltx' && first ? await load(first, 'first.jpg', frameSide) : undefined
+      const lastFrame = model === 'ltx' && last ? await load(last, 'last.jpg', frameSide) : undefined
 
       let video: MediaFile | undefined
       if (!noGuide && !figureOnly) {

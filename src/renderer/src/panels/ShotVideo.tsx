@@ -461,12 +461,12 @@ function VideoSettings({ settings, onChange }: { settings: VideoSettingsView; on
           <select
             className="small"
             value={settings.ltxSize}
-            title="1080p shows much more detail full screen, but takes about 2.5 times as long on the GPU and costs more"
+            title="Bigger sizes hold more real detail for the 4K upscale. 1080p takes about 2.5 times the GPU time of 720p, and 1440p about 6 times"
             onChange={(e) => void save({ ltxSize: e.target.value as LtxSize }, 'Saved')}
           >
             {LTX_SIZES.map((z) => (
               <option key={z} value={z}>
-                {z === '1080p' ? '1080p (sharper, slower)' : '720p (fast)'}
+                {z === '1440p' ? '1440p (sharpest, slowest)' : z === '1080p' ? '1080p (sharper, slower)' : '720p (fast)'}
               </option>
             ))}
           </select>
