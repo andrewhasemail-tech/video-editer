@@ -4,9 +4,9 @@ Storyframe's LTX 2.5 worker for RunPod Serverless.
 Input (job["input"]), as sent by Storyframe (src/main/video/services.ts, ltxInput):
   prompt       str    what happens in the shot
   guide_video  str    base64 MP4: the shot's camera move rendered grey in Blender (H.264, 24 fps)
-  images       list   optional [{name, data(base64 JPEG)}]; the first one, if any, is used as a soft
-                      first-frame hint only when STORYFRAME_FIRST_FRAME_HINT=1 (off by default,
-                      since character and location photos are not framed like the shot)
+  first_frame  str    optional base64 JPEG: the clip starts from this picture (cropped to the
+                      output size), then follows the guide's camera move
+  first_frame_strength float  0 to 1, how closely frame 0 matches it (default 0.9)
   seconds      float  clip length, 1 to 10
   fps          int    24
   width,height int    output size, multiples of 64 (Storyframe sends 1280 x 704)
@@ -103,6 +103,25 @@ def key_error(text: str) -> str:
     return "\n".join(lines[-8:])[-900:]
 
 
+def fit_image(data: bytes, dst: str, width: int, height: int) -> None:
+    """Centre-crops the picture to the clip's aspect ratio and scales it to the clip's size."""
+    import cv2
+    import numpy as np
+
+    img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+    if img is None:
+        raise ValueError("The first-frame picture could not be read")
+    h, w = img.shape[:2]
+    target = width / height
+    if w / h > target:
+        nw = int(h * target)
+        img = img[:, (w - nw) // 2 : (w - nw) // 2 + nw]
+    else:
+        nh = int(w / target)
+        img = img[(h - nh) // 2 : (h - nh) // 2 + nh]
+    cv2.imwrite(dst, cv2.resize(img, (width, height), interpolation=cv2.INTER_AREA))
+
+
 def snap(v: int, m: int = 64) -> int:
     return max(m, int(round(v / m)) * m)
 
@@ -148,11 +167,11 @@ def handler(job):
         ]
         if QUANTIZATION and QUANTIZATION != "none":
             cmd += ["--quantization", QUANTIZATION]
-        images = inp.get("images") or []
-        if os.environ.get("STORYFRAME_FIRST_FRAME_HINT") == "1" and images:
-            first = os.path.join(tmp, "first.jpg")
-            Path(first).write_bytes(base64.b64decode(images[0]["data"]))
-            cmd += ["--image", first, "0", "0.5"]
+        if inp.get("first_frame"):
+            first = os.path.join(tmp, "first.png")
+            fit_image(base64.b64decode(inp["first_frame"]), first, width, height)
+            strength = min(1.0, max(0.0, float(inp.get("first_frame_strength") or 0.9)))
+            cmd += ["--image", first, "0", f"{strength:.2f}"]
 
         t = time.time()
         proc = subprocess.run(cmd, cwd="/opt/ltx2", capture_output=True, text=True)

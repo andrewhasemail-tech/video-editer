@@ -210,7 +210,8 @@ export function ltxInput(job: Pick<GenerateJob, 'prompt' | 'seconds' | 'video' |
     input: {
       prompt: job.prompt,
       guide_video: job.video.data.toString('base64'),
-      images: job.images.slice(0, 4).map((i) => ({ name: i.name, data: i.data.toString('base64') })),
+      // LTX starts the clip from the first ticked photo.
+      ...(job.images[0] ? { first_frame: job.images[0].data.toString('base64'), first_frame_strength: 0.9 } : {}),
       seconds: job.seconds,
       fps: 24,
       width: 1280,

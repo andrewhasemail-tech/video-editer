@@ -8,13 +8,16 @@ export type VideoModel = (typeof VIDEO_MODELS)[number]
 
 export const VIDEO_MODEL_INFO: Record<VideoModel, { name: string; service: string; maxImages: number; minSeconds: number; maxSeconds: number }> = {
   seedance: { name: 'Seedance 2.0', service: 'fal.ai', maxImages: 9, minSeconds: 4, maxSeconds: 15 },
-  ltx: { name: 'LTX 2.5', service: 'RunPod', maxImages: 4, minSeconds: 1, maxSeconds: 10 }
+  ltx: { name: 'LTX 2.5', service: 'RunPod', maxImages: 1, minSeconds: 1, maxSeconds: 10 }
 }
 
 export const isVideoModel = (v: unknown): v is VideoModel => (VIDEO_MODELS as readonly unknown[]).includes(v)
 
-/** A reference photo from the Photos panel, as "Characters/Mia/front.jpg" or "Locations/Court/wide.png". */
-export const REF_PHOTO = /^(Characters|Locations)\/[^/\\]+\/[^/\\]+\.(png|jpe?g|webp|gif)$/i
+/**
+ * A reference photo: from the Photos panel as "Characters/Mia/front.jpg" or "Locations/Court/wide.png",
+ * or one of the shot's own scene reference pictures as "References/court.png".
+ */
+export const REF_PHOTO = /^(?:(Characters|Locations)\/[^/\\]+|References)\/[^/\\]+\.(png|jpe?g|webp|gif)$/i
 
 export function parseRefPhotos(v: unknown): string[] | undefined {
   if (!Array.isArray(v)) return undefined
@@ -53,10 +56,13 @@ export function estimateCost(model: VideoModel, seconds: number): { low: number;
 
 export const money = (n: number): string => (n < 1 ? `${Math.max(1, Math.round(n * 100))}¢` : `$${n.toFixed(2)}`)
 
-/** "Characters/Mia/front.jpg" → { kind: 'characters', group: 'Mia', file: 'front.jpg' } */
-export function splitRef(ref: string): { kind: 'characters' | 'locations'; group: string; file: string } {
-  const [top, group, file] = ref.split('/')
-  return { kind: top.toLowerCase() === 'characters' ? 'characters' : 'locations', group, file }
+export type RefKind = 'characters' | 'locations' | 'references'
+
+/** "Characters/Mia/front.jpg" → { kind: 'characters', group: 'Mia', file: 'front.jpg' }; "References/a.png" → { kind: 'references', group: '', file: 'a.png' } */
+export function splitRef(ref: string): { kind: RefKind; group: string; file: string } {
+  const parts = ref.split('/')
+  if (parts[0].toLowerCase() === 'references') return { kind: 'references', group: '', file: parts[1] }
+  return { kind: parts[0].toLowerCase() === 'characters' ? 'characters' : 'locations', group: parts[1], file: parts[2] }
 }
 
 export interface PromptParts {
@@ -82,8 +88,8 @@ export function composePrompt({ prompt, model, refs, notes = {} }: PromptParts):
   const seen = new Set<string>()
   refs.forEach((r, i) => {
     const { kind, group } = splitRef(r)
-    const key = `${kind === 'characters' ? 'Characters' : 'Locations'}/${group}`
-    const what = kind === 'characters' ? `the character ${group}` : `the location ${group}`
+    const key = kind === 'references' ? '' : `${kind === 'characters' ? 'Characters' : 'Locations'}/${group}`
+    const what = kind === 'characters' ? `the character ${group}` : kind === 'locations' ? `the location ${group}` : 'a reference picture of the scene'
     let line = `@Image${i + 1} shows ${what}.`
     const note = (notes[key] ?? '').replace(/\s+/g, ' ').trim()
     if (note && !seen.has(key)) line += ` ${note.slice(0, 300)}`

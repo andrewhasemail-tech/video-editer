@@ -121,7 +121,8 @@ work on a headless Linux box. Under `xvfb-run`, add `--use-angle=swiftshader
 A shot (`src/shared/shots.ts`) has `id`, `description`, `type`, `lens` (mm), `move`, `length`
 (seconds), `status` (`draft`, `review` or `approved`), and optional `notes`, `quote` and
 `camera`, plus `prompt`, `videoModel` (`seedance` or `ltx`) and `refPhotos` (paths under `Photos/`
-such as `Characters/Mia/front.jpg`) for AI video. A shot's camera is `{ start, end?, path? }`. Each key is `{ pos: [x,y,z], target:
+such as `Characters/Mia/front.jpg`, or `References/<file>` for the scene's own reference pictures) for AI
+video. Seedance gets every ticked photo; LTX starts the clip from photo 1. A shot's camera is `{ start, end?, path? }`. Each key is `{ pos: [x,y,z], target:
 [x,y,z], lens }`. `path` is a move recorded by hand, sampled 24 times a second (`PATH_RATE`), at
 most 60 seconds long. Shot labels are the scene number plus a letter (4A, 4B…) and come from the
 shot's position in the list, not from storage.

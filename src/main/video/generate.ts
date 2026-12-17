@@ -21,7 +21,7 @@ export interface VideoDeps {
   readSettings(): Promise<StoredVideoSettings>
   writeSettings(s: StoredVideoSettings): Promise<void>
   /** The shot as saved, its label, and its scene's photo notes. */
-  shot(root: string, sceneId: string, shotId: string): Promise<{ shot: Shot; label: string }>
+  shot(root: string, sceneId: string, shotId: string): Promise<{ shot: Shot; label: string; referencesDir: string }>
   /** Renders the shot's quick guide video (the Export shot render) and returns the animation.mp4 path. */
   guideVideo(root: string, sceneId: string, shotId: string): Promise<string>
   /** A photo, shrunk to at most `max` px on its long side, as JPEG; null if it cannot be read. */
@@ -98,7 +98,7 @@ export class VideoService {
     this.running.set(shotId, ctrl)
     const status = (text: string): void => this.deps.progress({ sceneId, shotId, text })
     try {
-      const { shot, label } = await this.deps.shot(root, sceneId, shotId)
+      const { shot, label, referencesDir } = await this.deps.shot(root, sceneId, shotId)
       const model: VideoModel = shot.videoModel ?? 'seedance'
       const info = VIDEO_MODEL_INFO[model]
       if (!shot.prompt?.trim()) throw new Error('Write a prompt for this shot first')
@@ -112,11 +112,12 @@ export class VideoService {
       const notes: Record<string, string> = {}
       for (const ref of refs) {
         const { kind, group, file } = splitRef(ref)
-        const dir = path.join(root, 'Photos', kind === 'characters' ? 'Characters' : 'Locations', path.basename(group))
+        const dir = kind === 'references' ? referencesDir : path.join(root, 'Photos', kind === 'characters' ? 'Characters' : 'Locations', path.basename(group))
         const data = await fs.readFile(path.join(dir, path.basename(file))).catch(() => null)
         const small = data && this.deps.shrinkImage(data, 1280)
         if (!small) throw new Error(`Could not read the photo ${ref}. It may have been moved or deleted.`)
         images.push({ name: `${images.length + 1}.jpg`, mime: 'image/jpeg', data: small })
+        if (kind === 'references') continue
         const key = `${kind === 'characters' ? 'Characters' : 'Locations'}/${group}`
         if (!(key in notes)) notes[key] = (await fs.readFile(path.join(dir, 'notes.md'), 'utf8').catch(() => '')).slice(0, NOTE_LIMIT)
       }

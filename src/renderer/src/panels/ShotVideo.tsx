@@ -20,6 +20,7 @@ interface Props {
 /** The shot's AI video: prompt, model, reference photos and the Generate button. */
 export function ShotVideo({ root, sceneId, shot, edit, flush, onTake, busy }: Props): ReactNode {
   const [lib, setLib] = useState<PhotoLibrary | null>(null)
+  const [sceneRefs, setSceneRefs] = useState<{ file: string; url: string }[]>([])
   const [settings, setSettings] = useState<VideoSettingsView | null>(null)
   const [showSettings, setShowSettings] = useState(false)
   const [progress, setProgress] = useState<string | null>(null)
@@ -33,6 +34,9 @@ export function ShotVideo({ root, sceneId, shot, edit, flush, onTake, busy }: Pr
     window.storyframe.photosList(root).then(setLib, () => setLib({ locations: [], characters: [] }))
     window.storyframe.videoSettings().then(setSettings, () => undefined)
   }, [root])
+  useEffect(() => {
+    window.storyframe.listReferences(root, sceneId).then(setSceneRefs, () => setSceneRefs([]))
+  }, [root, sceneId])
   useEffect(
     () =>
       window.storyframe.onVideoProgress((p: VideoProgress) => {
@@ -69,7 +73,11 @@ export function ShotVideo({ root, sceneId, shot, edit, flush, onTake, busy }: Pr
   }
 
   const over = refs.length > info.maxImages
-  const groups = lib ? [...lib.characters.map((g) => ({ ...g, top: 'Characters' })), ...lib.locations.map((g) => ({ ...g, top: 'Locations' }))] : []
+  const groups = [
+    ...(sceneRefs.length ? [{ name: '', notes: '', photos: sceneRefs, top: 'References' }] : []),
+    ...(lib ? [...lib.characters.map((g) => ({ ...g, top: 'Characters' })), ...lib.locations.map((g) => ({ ...g, top: 'Locations' }))] : [])
+  ]
+  const refOf = (top: string, group: string, file: string): string => (top === 'References' ? `References/${file}` : `${top}/${group}/${file}`)
 
   return (
     <div className="shot-video">
@@ -120,7 +128,7 @@ export function ShotVideo({ root, sceneId, shot, edit, flush, onTake, busy }: Pr
       <p className="muted small">
         {model === 'seedance'
           ? 'Seedance follows the guide video’s camera and keeps faces and places close to the photos.'
-          : 'LTX follows the guide video’s camera and layout closely. It uses the prompt for faces and places; photos help less than with Seedance.'}{' '}
+          : 'LTX follows the guide video’s camera and layout closely. It starts the clip from photo 1, so pick a picture framed like the shot’s opening, such as the scene reference the set was built from. It can’t copy faces from several photos the way Seedance can.'}{' '}
         {seconds}s clip, {costText}.
       </p>
 
@@ -130,16 +138,18 @@ export function ShotVideo({ root, sceneId, shot, edit, flush, onTake, busy }: Pr
           ({refs.length} of up to {info.maxImages})
         </span>
       </div>
-      {lib && !groups.length && <p className="muted small">Add characters and locations in the Photos panel to send their pictures with the prompt.</p>}
+      {lib && !groups.length && (
+        <p className="muted small">Add characters and locations in the Photos panel, or reference pictures to this scene, to send them with the prompt.</p>
+      )}
       {groups.map((g) => (
         <div key={`${g.top}/${g.name}`} className="ref-group">
           <div className="muted small">
-            {g.top === 'Characters' ? 'Character' : 'Location'}: {g.name}
+            {g.top === 'References' ? 'This scene’s reference pictures' : `${g.top === 'Characters' ? 'Character' : 'Location'}: ${g.name}`}
           </div>
           <div className="ref-strip">
             {g.photos.length === 0 && <span className="muted small">No photos yet</span>}
             {g.photos.map((p) => {
-              const ref = `${g.top}/${g.name}/${p.file}`
+              const ref = refOf(g.top, g.name, p.file)
               const on = refs.includes(ref)
               const n = refs.indexOf(ref) + 1
               return (

@@ -55,6 +55,7 @@ describe('shot video fields', () => {
     expect(ltxFrames(5)).toBe(121)
     expect((ltxFrames(3.3) - 1) % 8).toBe(0)
     expect(parseRefPhotos('x')).toBeUndefined()
+    expect(parseRefPhotos(['References/court.png', 'References/../x.png', 'References/a/b.png'])).toEqual(['References/court.png'])
   })
 
   it('tells Seedance what each file is, and leaves LTX prompts alone', () => {
@@ -150,6 +151,9 @@ describe('LTX on RunPod', () => {
     expect(Buffer.from(input.guide_video, 'base64').toString()).toBe('guide')
     expect(input).toMatchObject({ prompt: job.prompt, seconds: 5, fps: 24, width: 1280, height: 704 })
     expect((net.calls[0].init!.headers as Record<string, string>).Authorization).toBe('Bearer rp')
+    // The first ticked photo becomes LTX's starting frame.
+    expect(Buffer.from(input.first_frame, 'base64').toString()).toBe('img')
+    expect(input.first_frame_strength).toBe(0.9)
   })
 
   it('reports a failed job with the worker error', async () => {
@@ -169,6 +173,8 @@ describe('VideoService', () => {
     await fs.mkdir(mia, { recursive: true })
     await fs.writeFile(path.join(mia, 'front.jpg'), 'photo')
     await fs.writeFile(path.join(mia, 'notes.md'), 'Red hoodie.')
+    await fs.mkdir(path.join(root, 'refs'))
+    await fs.writeFile(path.join(root, 'refs', 'court.png'), 'court')
     const guide = path.join(root, 'guide.mp4')
     await fs.writeFile(guide, 'guide')
     let stored: StoredVideoSettings = {}
@@ -201,9 +207,10 @@ describe('VideoService', () => {
           length: 6,
           prompt: 'Mia shoots.',
           camera: { start: { pos: [0, -5, 1.6], target: [0, 0, 1.6], lens: 35 } },
-          refPhotos: ['Characters/Mia/front.jpg']
+          refPhotos: ['Characters/Mia/front.jpg', 'References/court.png']
         },
-        label: '1A'
+        label: '1A',
+        referencesDir: path.join(root, 'refs')
       }),
       guideVideo: async () => guide,
       shrinkImage: (d) => Buffer.concat([Buffer.from('small:'), d]),
@@ -220,6 +227,8 @@ describe('VideoService', () => {
     expect(takes).toEqual([{ info: { shotId: 's1', label: '1A', engine: 'Seedance 2.0', prompt: 'Mia shoots.' }, data: clip.toString() }])
     expect(submitted.duration).toBe('6')
     expect(String(submitted.prompt)).toContain('@Image1 shows the character Mia. Red hoodie.')
+    expect(String(submitted.prompt)).toContain('@Image2 shows a reference picture of the scene.')
+    expect(submitted.image_urls).toEqual(['https://v3.fal.media/1.jpg', 'https://v3.fal.media/2.jpg'])
     expect(progress.at(-1)).toBe('')
     expect(await fs.readdir(path.join(root, 'tmp'))).toEqual([])
     // A copy of every clip and its prompt stays in Generated/, whatever happens to the take.

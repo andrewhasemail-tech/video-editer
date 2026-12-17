@@ -289,7 +289,7 @@ const video = new VideoService({
       const shots = await project.readShots(root, meta, sceneId)
       const i = shots.findIndex((s) => s.id === shotId)
       if (i < 0) throw new Error('That shot is no longer in the list')
-      return { shot: shots[i], label: shotLabel(project.sceneNumber(meta, sceneId), i) }
+      return { shot: shots[i], label: shotLabel(project.sceneNumber(meta, sceneId), i), referencesDir: referencesDir(root, sceneFileName(root, sceneId)) }
     }),
   guideVideo: async (root, sceneId, shotId) => {
     if (process.env.STORYFRAME_TEST_GUIDE_VIDEO) return process.env.STORYFRAME_TEST_GUIDE_VIDEO

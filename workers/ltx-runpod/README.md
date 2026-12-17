@@ -23,5 +23,4 @@ The first job after setting up downloads the models (10 to 20 minutes, billed as
 some data centres). After that a cold start loads them from the volume in a minute or two.
 
 Optional environment variables: `LTX_QUANTIZATION` (`fp8-cast` by default, `none` for full
-precision), `LTX_CONTROL_STRENGTH` and `LTX_LORA_STRENGTH` (both 1.0), and
-`STORYFRAME_FIRST_FRAME_HINT=1` to use the first photo as a soft first-frame hint.
+precision), `LTX_CONTROL_STRENGTH` and `LTX_LORA_STRENGTH` (both 1.0).
