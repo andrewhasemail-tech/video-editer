@@ -150,7 +150,7 @@ export function Workspace(): ReactNode {
         <label className="sr" htmlFor="layout">
           Layout
         </label>
-        <select id="layout" value={layoutName} onChange={(e) => choose(e.target.value)}>
+        <select id="layout" title="Switch the panel layout, or pick one you saved" value={layoutName} onChange={(e) => choose(e.target.value)}>
           <optgroup label="Presets">
             {PRESETS.map((p) => (
               <option key={p}>{p}</option>

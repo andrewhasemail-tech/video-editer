@@ -77,7 +77,8 @@ work on a headless Linux box. Under `xvfb-run`, add `--use-angle=swiftshader
 - **Style:** Prettier with `--print-width 160 --no-semi --single-quote --trailing-comma none`.
   Some older files are not fully formatted, so format only the files you touch.
 - **Interface text** is plain, short and in sentence case, written for a filmmaker, not a
-  developer. Every button has a `title` that says what it does.
+  developer. Every button and setting has a `title` that says what it does; `tooltip.ts` shows
+  titles as hover bubbles.
 - **The renderer never touches the disk or the network.** Add an IPC handler in `index.ts`, then
   expose it in `preload/index.ts` and type it in `shared/types.ts`.
 - **Camera coordinates** are Blender's everywhere they are stored: metres, Z up. The preview

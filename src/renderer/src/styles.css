@@ -348,3 +348,20 @@ input:not([type]), input[type='text'], select { background: var(--bg); border: 1
 .overlay-pick { display: inline-flex; align-items: center; gap: 4px; }
 .overlay-pick input[type='range'] { width: 70px; }
 .figure-tools { display: inline-flex; align-items: center; gap: 4px; }
+
+/* Hover bubbles (tooltip.ts) */
+.tip-bubble {
+  position: fixed;
+  z-index: 10000;
+  max-width: 320px;
+  padding: 6px 9px;
+  border-radius: 6px;
+  background: #1d2433;
+  color: #e8ecf4;
+  border: 1px solid #3a4560;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+  font-size: 12px;
+  line-height: 1.4;
+  pointer-events: none;
+  white-space: pre-line;
+}

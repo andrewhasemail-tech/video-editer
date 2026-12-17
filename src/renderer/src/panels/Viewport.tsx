@@ -695,7 +695,7 @@ export function ViewportPanel({ api, containerApi }: IDockviewPanelProps): React
         <span className="shot-chip" title={shot ? shot.description : 'Pick a shot in the shot list'}>
           {label ?? 'No shot picked'}
         </span>
-        <label className="lens">
+        <label className="lens" title="The camera's focal length. Lower is wider, higher is tighter">
           <span className="muted small">Lens</span>
           <input
             type="range"

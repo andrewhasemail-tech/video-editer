@@ -61,7 +61,8 @@ function Chat({ openSettings }: { openSettings(): void }): ReactNode {
         {!agent.messages.length && (
           <div className="chat-hello muted">
             <p>
-              Ask the agent to break the scene into shots, frame a shot, build a set from a reference picture, or tighten the writing. Its changes happen right away and show here.
+              Ask the agent to break the scene into shots, frame a shot, build a set from a reference picture, or tighten the writing. Its changes happen right
+              away and show here.
             </p>
             {!ready && (
               <p>
@@ -193,7 +194,13 @@ function Change({ p }: { p: Proposal | undefined }): ReactNode {
     <div className={`prop ${p.status}`}>
       {describe(p)}
       <p className={`small status-${p.status}`}>
-        {p.status === 'pending' ? 'Applying…' : p.status === 'accepted' ? `Done · ${time(p.at)}` : p.status === 'rejected' ? 'Not applied' : `Failed: ${p.error ?? ''}`}
+        {p.status === 'pending'
+          ? 'Applying…'
+          : p.status === 'accepted'
+            ? `Done · ${time(p.at)}`
+            : p.status === 'rejected'
+              ? 'Not applied'
+              : `Failed: ${p.error ?? ''}`}
       </p>
     </div>
   )
@@ -290,6 +297,7 @@ function Settings(): ReactNode {
         <span>Provider</span>
         <select
           value={p}
+          title="Which AI runs the built-in agent: your Claude sign-in through Claude Code, an API key from a provider, or a model on your own computer"
           onChange={(e) => {
             setModels([])
             setNote(null)
@@ -306,7 +314,12 @@ function Settings(): ReactNode {
       {p === 'local' && (
         <label className="field">
           <span>Server URL</span>
-          <input defaultValue={s.localURL} key={s.localURL} onBlur={(e) => e.target.value !== s.localURL && void update({ localURL: e.target.value.trim() })} />
+          <input
+            title="Address of your local OpenAI-compatible server, such as Ollama or LM Studio"
+            defaultValue={s.localURL}
+            key={s.localURL}
+            onBlur={(e) => e.target.value !== s.localURL && void update({ localURL: e.target.value.trim() })}
+          />
         </label>
       )}
       <label className="field">
@@ -314,6 +327,7 @@ function Settings(): ReactNode {
         <span className="row">
           <input
             list="agent-models"
+            title="Which model the agent uses. Click List models to see what this provider offers"
             defaultValue={model}
             key={`${p}:${model}`}
             placeholder={p === 'local' ? 'e.g. qwen3' : p === 'claudecode' ? 'default, opus, sonnet or a model id' : 'Pick or type a model id'}
@@ -324,7 +338,12 @@ function Settings(): ReactNode {
               })
             }
           />
-          <button className="btn small" onClick={() => void loadModels()} disabled={info.needsKey && !s.hasKey[p]}>
+          <button
+            className="btn small"
+            title="Fetch the models this provider offers"
+            onClick={() => void loadModels()}
+            disabled={info.needsKey && !s.hasKey[p]}
+          >
             List models
           </button>
         </span>
@@ -344,14 +363,15 @@ function Settings(): ReactNode {
               type="password"
               value={key}
               autoComplete="off"
+              title="Your API key for this provider. Stored encrypted on this computer and only sent to the provider"
               placeholder={s.hasKey[p] ? 'Saved. Type a new one to replace it' : 'Paste your key'}
               onChange={(e) => setKey(e.target.value)}
             />
-            <button className="btn small primary" disabled={!key.trim()} onClick={() => void saveKey(key.trim())}>
+            <button className="btn small primary" title="Save the key" disabled={!key.trim()} onClick={() => void saveKey(key.trim())}>
               Save
             </button>
             {s.hasKey[p] && (
-              <button className="btn small" onClick={() => void saveKey(null)}>
+              <button className="btn small" title="Forget the saved key" onClick={() => void saveKey(null)}>
                 Remove
               </button>
             )}
@@ -370,7 +390,7 @@ function Settings(): ReactNode {
         Claude Code, Claude Desktop, Cursor, Gemini CLI, Codex and other MCP clients can use the same tools through this local server. Only programs on this
         computer that have the token can connect.
       </p>
-      <label className="check">
+      <label className="check" title="Lets other AI apps on this computer (Claude Code, Cursor and others) use Storyframe's tools">
         <input type="checkbox" checked={s.mcpEnabled} onChange={(e) => void update({ mcpEnabled: e.target.checked })} />
         Run the MCP server {s.mcpEnabled && (s.mcpRunning ? <span className="ok">· running</span> : <span className="bad">· not running</span>)}
       </label>
@@ -384,6 +404,7 @@ function Settings(): ReactNode {
               <input
                 type="number"
                 className="port"
+                title="The port the MCP server listens on. Change it only if another program uses it"
                 defaultValue={s.mcpPort}
                 key={s.mcpPort}
                 min={1024}

@@ -371,6 +371,7 @@ function VideoSettings({ settings, onChange }: { settings: VideoSettingsView; on
               placeholder="aivideoapi.ai API key (sk-live-…)"
               value={avapi}
               onChange={(e) => setAvapi(e.target.value)}
+              title="Your aivideoapi.ai key, from aivideoapi.ai/api-keys. Stored encrypted on this computer"
               aria-label="aivideoapi.ai API key"
             />
             <button
@@ -398,7 +399,14 @@ function VideoSettings({ settings, onChange }: { settings: VideoSettingsView; on
         {settings.hasFalKey ? <span className="ok">key saved</span> : <span className="muted">no key</span>}
       </div>
       <div className="row">
-        <input type="password" placeholder="fal.ai API key" value={fal} onChange={(e) => setFal(e.target.value)} aria-label="fal.ai API key" />
+        <input
+          type="password"
+          placeholder="fal.ai API key"
+          value={fal}
+          onChange={(e) => setFal(e.target.value)}
+          aria-label="fal.ai API key"
+          title="Your fal.ai key. Runs Seedance on fal.ai, or stores the photos and guide aivideoapi.ai reads. Stored encrypted on this computer"
+        />
         <button
           className="btn small"
           disabled={!fal.trim()}
@@ -430,7 +438,12 @@ function VideoSettings({ settings, onChange }: { settings: VideoSettingsView; on
           </select>
         </label>
         <label className="small" style={{ display: 'inline-flex', flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-          <input type="checkbox" checked={settings.seedanceAudio} onChange={(e) => void save({ seedanceAudio: e.target.checked }, 'Saved')} />
+          <input
+            type="checkbox"
+            title="Ask Seedance to make sound with the clip (ambience, footsteps). Off keeps clips silent"
+            checked={settings.seedanceAudio}
+            onChange={(e) => void save({ seedanceAudio: e.target.checked }, 'Saved')}
+          />
           Generate sound
         </label>
       </div>
@@ -455,7 +468,14 @@ function VideoSettings({ settings, onChange }: { settings: VideoSettingsView; on
         </label>
       </div>
       <div className="row">
-        <input type="password" placeholder="RunPod API key" value={runpod} onChange={(e) => setRunpod(e.target.value)} aria-label="RunPod API key" />
+        <input
+          type="password"
+          placeholder="RunPod API key"
+          value={runpod}
+          onChange={(e) => setRunpod(e.target.value)}
+          aria-label="RunPod API key"
+          title="Your RunPod key, from Settings, API keys on runpod.io. Runs LTX and starts the 4K upscaler. Stored encrypted on this computer"
+        />
         <button
           className="btn small"
           disabled={!runpod.trim()}
@@ -475,6 +495,7 @@ function VideoSettings({ settings, onChange }: { settings: VideoSettingsView; on
           placeholder="LTX endpoint id, from the endpoint's page on runpod.io"
           value={endpoint}
           onChange={(e) => setEndpoint(e.target.value)}
+          title="The id of your LTX endpoint on RunPod Serverless, shown on the endpoint's page"
           aria-label="RunPod endpoint id"
         />
         <button

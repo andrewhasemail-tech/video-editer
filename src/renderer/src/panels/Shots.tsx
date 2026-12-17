@@ -179,39 +179,39 @@ export function ShotsPanel(_: IDockviewPanelProps): ReactNode {
                 <div className="shot-edit">
                   <label>
                     Description
-                    <textarea rows={2} value={s.description} autoFocus onChange={(e) => edit(s.id, { description: e.target.value })} />
+                    <textarea rows={2} title="What happens in the shot" value={s.description} autoFocus onChange={(e) => edit(s.id, { description: e.target.value })} />
                   </label>
                   <div className="grid2">
                     <label>
                       Type
-                      <select value={s.type} onChange={(e) => edit(s.id, { type: e.target.value })}>
+                      <select value={s.type} title="How wide the framing is, from establishing to extreme close-up" onChange={(e) => edit(s.id, { type: e.target.value })}>
                         {[...new Set([s.type, ...SHOT_TYPES])].map((t) => <option key={t}>{t}</option>)}
                       </select>
                     </label>
                     <label>
                       Move
-                      <select value={s.move} onChange={(e) => edit(s.id, { move: e.target.value })}>
+                      <select value={s.move} title="What the camera does. Any move but Static needs an end camera in the 3D preview" onChange={(e) => edit(s.id, { move: e.target.value })}>
                         {[...new Set([s.move, ...MOVES])].map((t) => <option key={t}>{t}</option>)}
                       </select>
                     </label>
                     <label>
                       Lens (mm)
-                      <input type="number" min={1} max={2000} value={s.lens} onChange={(e) => e.target.value && edit(s.id, { lens: Math.max(1, Number(e.target.value)) })} />
+                      <input type="number" title="Focal length in mm on a full-frame camera. Lower is wider, higher is tighter" min={1} max={2000} value={s.lens} onChange={(e) => e.target.value && edit(s.id, { lens: Math.max(1, Number(e.target.value)) })} />
                     </label>
                     <label>
                       Length (s)
-                      <input type="number" min={0} step={0.5} value={s.length} onChange={(e) => e.target.value && edit(s.id, { length: Math.max(0, Number(e.target.value)) })} />
+                      <input type="number" title="How long the shot runs, in seconds" min={0} step={0.5} value={s.length} onChange={(e) => e.target.value && edit(s.id, { length: Math.max(0, Number(e.target.value)) })} />
                     </label>
                     <label>
                       Status
-                      <select value={s.status} onChange={(e) => edit(s.id, { status: e.target.value as Shot['status'] })}>
+                      <select value={s.status} title="Where the shot is: draft, in review or approved" onChange={(e) => edit(s.id, { status: e.target.value as Shot['status'] })}>
                         {STATUSES.map((t) => <option key={t} value={t}>{STATUS_LABEL[t]}</option>)}
                       </select>
                     </label>
                   </div>
                   <label>
                     Notes
-                    <textarea rows={2} value={s.notes ?? ''} onChange={(e) => edit(s.id, { notes: e.target.value || undefined })} />
+                    <textarea rows={2} title="Your own notes for the shot" value={s.notes ?? ''} onChange={(e) => edit(s.id, { notes: e.target.value || undefined })} />
                   </label>
                   <ShotVideo
                     root={root}
@@ -264,7 +264,11 @@ export function ShotsPanel(_: IDockviewPanelProps): ReactNode {
                       >
                         Export shot
                       </button>
-                      <label className="check small" style={{ display: 'inline-flex', flexDirection: 'row', alignItems: 'center', gap: 4, whiteSpace: 'nowrap' }}>
+                      <label
+                        className="check small"
+                        title="Also save the last frame as a picture when exporting"
+                        style={{ display: 'inline-flex', flexDirection: 'row', alignItems: 'center', gap: 4, whiteSpace: 'nowrap' }}
+                      >
                         <input type="checkbox" checked={lastStill[s.id] ?? !!s.camera?.end} onChange={(e) => setLastStill((m) => ({ ...m, [s.id]: e.target.checked }))} />
                         Last frame too
                       </label>

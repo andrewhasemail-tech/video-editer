@@ -113,12 +113,18 @@ export function TakeUpscale({ root, sceneId, take, onTakes }: { root: string; sc
           {!setup.hasRunpodKey && <p className="muted small">Add your RunPod API key in Video settings so Storyframe can start and stop the GPU.</p>}
           <label className="small">
             RunPod pod id
-            <input value={podId} placeholder="e.g. 55jcqtu8tl1cej" onChange={(e) => setPodId(e.target.value)} />
+            <input
+              value={podId}
+              title="Your Upscale4K pod's id, shown on its page on runpod.io"
+              placeholder="e.g. 55jcqtu8tl1cej"
+              onChange={(e) => setPodId(e.target.value)}
+            />
           </label>
           <label className="small">
             Server password {setup.hasToken && <span className="muted">(saved)</span>}
             <input
               type="password"
+              title="The UPSCALE4K_TOKEN password set on the pod"
               value={password}
               placeholder={setup.hasToken ? 'Leave empty to keep it' : 'UPSCALE4K_TOKEN'}
               onChange={(e) => setPassword(e.target.value)}
@@ -126,7 +132,11 @@ export function TakeUpscale({ root, sceneId, take, onTakes }: { root: string; sc
           </label>
           <label className="small">
             Engine
-            <select value={setup.engine} onChange={(e) => void saveSetup(e.target.value as UpscaleEngine)}>
+            <select
+              value={setup.engine}
+              title="SeedVR2 adds the most real detail but is slower; Real-ESRGAN is faster and sharpens what is there"
+              onChange={(e) => void saveSetup(e.target.value as UpscaleEngine)}
+            >
               {(Object.keys(ENGINE_LABEL) as UpscaleEngine[]).map((k) => (
                 <option key={k} value={k}>
                   {ENGINE_LABEL[k]}
