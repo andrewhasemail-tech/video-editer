@@ -87,6 +87,22 @@ def edges_video(src: str, dst: str, width: int, height: int, fps: int, frames: i
     out.release()
 
 
+def clean_log(text: str) -> str:
+    """The pipeline's output without the nanobind "leaked" noise printed at interpreter exit."""
+    keep = [l for l in text.splitlines() if not (l.startswith("nanobind: leaked") or l.lstrip().startswith("- leaked "))]
+    return "\n".join(keep).strip()
+
+
+def key_error(text: str) -> str:
+    """The traceback's last frames and error line, short enough for Storyframe to show."""
+    lines = text.splitlines()
+    for i in range(len(lines) - 1, -1, -1):
+        if lines[i].startswith("Traceback"):
+            tb = lines[i:]
+            return "\n".join(tb[-8:])[-900:]
+    return "\n".join(lines[-8:])[-900:]
+
+
 def snap(v: int, m: int = 64) -> int:
     return max(m, int(round(v / m)) * m)
 
@@ -142,9 +158,9 @@ def handler(job):
         proc = subprocess.run(cmd, cwd="/opt/ltx2", capture_output=True, text=True)
         print(proc.stdout[-4000:], flush=True)
         if proc.returncode != 0 or not os.path.exists(out):
-            tail = (proc.stderr or proc.stdout or "")[-1500:]
-            print(tail, flush=True)
-            return {"error": f"LTX failed (exit {proc.returncode}): {tail[-600:]}"}
+            err = clean_log(proc.stderr or "") or clean_log(proc.stdout or "")
+            print(err[-6000:], flush=True)
+            return {"error": f"LTX failed (exit {proc.returncode}): {key_error(err)}"}
         print(f"Generated {frames} frames in {time.time() - t:.0f}s", flush=True)
         return {"video": base64.b64encode(Path(out).read_bytes()).decode(), "seed": seed, "seconds": frames / fps}
 

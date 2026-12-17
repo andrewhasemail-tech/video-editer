@@ -4,8 +4,8 @@
 FROM python:3.12-slim
 
 ENV DEBIAN_FRONTEND=noninteractive PYTHONUNBUFFERED=1 UV_LINK_MODE=copy UV_COMPILE_BYTECODE=1 \
-    HF_HUB_ENABLE_HF_TRANSFER=1 HF_HOME=/runpod-volume/hf-home
-RUN apt-get update && apt-get install -y --no-install-recommends git ffmpeg libgl1 libglib2.0-0 ca-certificates \
+    HF_XET_HIGH_PERFORMANCE=1 HF_HOME=/runpod-volume/hf-home
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential git ffmpeg libgl1 libglib2.0-0 ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=ghcr.io/astral-sh/uv:0.9.9 /uv /usr/local/bin/uv
 
