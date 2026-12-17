@@ -154,7 +154,8 @@ describe('4K upscale', () => {
     const actions: string[] = []
     const fetch: Fetch = async (url, init) => {
       if (url.startsWith('https://api.runpod.io/v2/pods')) return json({ title: 'Unauthorized', detail: 'Subject token is invalid or expired' }, 401)
-      if (url === 'https://api.runpod.io/graphql') {
+      if (url === 'https://api.runpod.io/graphql') return json({}, 401) // only ?api_key= works for this key
+      if (url === 'https://api.runpod.io/graphql?api_key=rp-key') {
         const { query, variables } = JSON.parse(String(init?.body)) as { query: string; variables: { id?: string } }
         if (query.includes('podResume')) {
           actions.push(`resume ${variables.id}`)

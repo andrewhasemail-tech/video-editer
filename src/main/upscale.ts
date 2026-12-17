@@ -251,12 +251,17 @@ export class UpscaleService {
   private api: 'v2' | 'graphql' = 'v2'
 
   private async graphql(key: string, query: string, variables: Record<string, unknown> = {}, signal?: AbortSignal): Promise<Record<string, unknown>> {
-    const res = await this.deps.fetch(RUNPOD_GRAPHQL, {
+    const body = JSON.stringify({ query, variables })
+    let res = await this.deps.fetch(RUNPOD_GRAPHQL, {
       method: 'POST',
       headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ query, variables }),
+      body,
       signal
     })
+    if (res.status === 401 || res.status === 403) {
+      // RunPod's GraphQL API documents the key as an api_key query parameter; some keys only work that way.
+      res = await this.deps.fetch(`${RUNPOD_GRAPHQL}?api_key=${encodeURIComponent(key)}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body, signal })
+    }
     if (!res.ok) throw await failure(res, 'RunPod')
     const j = (await res.json()) as { data?: Record<string, unknown>; errors?: { message?: string }[] }
     if (j.errors?.length)
