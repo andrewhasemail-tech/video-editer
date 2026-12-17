@@ -84,6 +84,8 @@ describe('shot video fields', () => {
     expect(clipSeconds('seedance', 2)).toBe(4)
     expect(clipSeconds('seedance', 30)).toBe(15)
     expect(clipSeconds('ltx', 30)).toBe(10)
+    expect(clipSeconds('ltx', 6.8)).toBe(6.8)
+    expect(clipSeconds('seedance', 6.8)).toBe(7)
     expect(ltxFrames(5)).toBe(121)
     expect((ltxFrames(3.3) - 1) % 8).toBe(0)
     expect(parseRefPhotos('x')).toBeUndefined()

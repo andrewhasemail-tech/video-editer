@@ -44,7 +44,9 @@ export function parseRefPhotos(v: unknown): string[] | undefined {
 /** Seconds of video the model is asked for: the shot's length, kept inside what the model accepts. */
 export function clipSeconds(model: VideoModel, length: number): number {
   const { minSeconds, maxSeconds } = VIDEO_MODEL_INFO[model]
-  const s = Math.round(Number.isFinite(length) ? length : 5)
+  const raw = Number.isFinite(length) ? length : 5
+  // Seedance takes whole seconds; LTX takes any length (it rounds to its own frame steps).
+  const s = model === 'seedance' ? Math.round(raw) : Math.round(raw * 10) / 10
   return Math.min(maxSeconds, Math.max(minSeconds, s))
 }
 
