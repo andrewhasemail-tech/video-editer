@@ -113,6 +113,8 @@ work on a headless Linux box. Under `xvfb-run`, add `--use-angle=swiftshader
   Photos/
     Locations/<name>/     the location bible: pictures and notes.md per location
     Characters/<name>/    reference pictures and notes.md per character
+  Generated/              every AI video clip as it came back (<time> <label> <model>.mp4) with a .json of
+                          its prompt, photos, model, seed and job id; kept even when its take is rejected
   Trash/                  deleted items, never hard-deleted
 ```
 

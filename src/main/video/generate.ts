@@ -128,14 +128,44 @@ export class VideoService {
       const prompt = composePrompt({ prompt: shot.prompt, model, refs, notes })
       const job = { prompt, video, images, seconds: clipSeconds(model, shot.length), signal: ctrl.signal, onStatus: status, pollMs: this.deps.pollMs }
 
-      const result =
-        model === 'seedance'
-          ? await generateSeedance(this.deps.fetch, job, { key: this.deps.decrypt(s.falKey!), tier: s.seedanceTier, audio: s.seedanceAudio })
-          : await generateLtx(this.deps.fetch, job, { key: this.deps.decrypt(s.runpodKey!), endpointId: s.runpodEndpoint! })
+      // Every clip is also kept in <Project>/Generated with its prompt, whatever happens to the take later.
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
+      const archive = path.join(root, 'Generated', `${stamp} ${label} ${model}`)
+      const record = {
+        shot: label,
+        shot_id: shotId,
+        model: info.name,
+        prompt: shot.prompt.trim(),
+        sent_prompt: prompt,
+        photos: refs,
+        seconds: job.seconds,
+        started_at: new Date().toISOString()
+      }
+      const keep = async (extra: Record<string, unknown>): Promise<void> => {
+        await fs.mkdir(path.dirname(archive), { recursive: true })
+        await fs.writeFile(`${archive}.json`, JSON.stringify({ ...record, ...extra }, null, 2))
+      }
+
+      let result: Awaited<ReturnType<typeof generateSeedance>>
+      try {
+        result =
+          model === 'seedance'
+            ? await generateSeedance(this.deps.fetch, job, { key: this.deps.decrypt(s.falKey!), tier: s.seedanceTier, audio: s.seedanceAudio })
+            : await generateLtx(this.deps.fetch, job, { key: this.deps.decrypt(s.runpodKey!), endpointId: s.runpodEndpoint! })
+      } catch (e) {
+        // A clip the service made but that could not be downloaded: keep its address so it can be fetched by hand.
+        const url = (e as { url?: string }).url
+        if (url) await keep({ error: e instanceof Error ? e.message : String(e), video_url: url }).catch(() => undefined)
+        throw url ? new Error(`${e instanceof Error ? e.message : String(e)}. Its address is saved in the project's Generated folder.`) : e
+      }
+
+      await fs.mkdir(path.dirname(archive), { recursive: true })
+      await fs.writeFile(`${archive}.mp4`, result.video)
+      await keep({ job_id: result.jobId, seed: result.seed ?? null, file: path.basename(`${archive}.mp4`) })
 
       const tmp = this.deps.tempFile('mp4')
       await fs.mkdir(path.dirname(tmp), { recursive: true })
-      await fs.writeFile(tmp, result.video)
+      await fs.copyFile(`${archive}.mp4`, tmp)
       status('Adding the clip to the takes')
       try {
         return await this.deps.addTake(root, sceneId, { shotId, label, engine: info.name, prompt: shot.prompt.trim() }, tmp)

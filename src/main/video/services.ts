@@ -74,11 +74,25 @@ async function failure(res: Response, what: string): Promise<Error> {
   return new Error(`${what} failed (HTTP ${res.status})${detail ? `: ${detail}` : ''}`)
 }
 
-async function download(fetch: Fetch, url: string, signal?: AbortSignal): Promise<Buffer> {
+/** Downloads the finished clip, trying again on network errors and busy servers: the clip is already paid for. */
+async function download(fetch: Fetch, url: string, signal?: AbortSignal, tries = 5): Promise<Buffer> {
   if (!/^https:\/\//.test(url)) throw new Error('The service returned a video address that is not https')
-  const res = await fetch(url, { signal })
-  if (!res.ok) throw await failure(res, 'Downloading the clip')
-  return Buffer.from(await res.arrayBuffer())
+  let last: unknown
+  for (let i = 0; i < tries; i++) {
+    if (i) await sleep(Math.min(30_000, 1000 * 2 ** i), signal)
+    try {
+      const res = await fetch(url, { signal })
+      if (res.ok) return Buffer.from(await res.arrayBuffer())
+      last = await failure(res, 'Downloading the clip')
+      if (res.status < 500 && res.status !== 408 && res.status !== 429) break
+    } catch (e) {
+      if (signal?.aborted) throw e
+      last = e
+    }
+  }
+  const err = last instanceof Error ? last : new Error(String(last))
+  ;(err as Error & { url?: string }).url = url
+  throw err
 }
 
 // ---------------------------------------------------------------- Seedance 2.0 on fal.ai

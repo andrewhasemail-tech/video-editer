@@ -222,6 +222,17 @@ describe('VideoService', () => {
     expect(String(submitted.prompt)).toContain('@Image1 shows the character Mia. Red hoodie.')
     expect(progress.at(-1)).toBe('')
     expect(await fs.readdir(path.join(root, 'tmp'))).toEqual([])
+    // A copy of every clip and its prompt stays in Generated/, whatever happens to the take.
+    const kept = (await fs.readdir(path.join(root, 'Generated'))).sort()
+    expect(kept).toHaveLength(2)
+    expect(kept[0]).toMatch(/1A seedance\.json$/)
+    expect((await fs.readFile(path.join(root, 'Generated', kept[1]))).equals(clip)).toBe(true)
+    expect(JSON.parse(await fs.readFile(path.join(root, 'Generated', kept[0]), 'utf8'))).toMatchObject({
+      shot: '1A',
+      model: 'Seedance 2.0',
+      prompt: 'Mia shoots.',
+      job_id: 'r'
+    })
     await fs.rm(root, { recursive: true, force: true })
   })
 })
