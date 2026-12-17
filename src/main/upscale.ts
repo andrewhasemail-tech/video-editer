@@ -19,6 +19,8 @@ export type Fetch = (url: string, init?: RequestInit) => Promise<Response>
 
 /** RunPod's pod API (the one Upscale4K.exe uses too); rest.runpod.io no longer exists. */
 export const RUNPOD_PODS = 'https://api.runpod.io/v2/pods'
+/** RunPod's older GraphQL API, used when the pod API refuses a key it takes. */
+export const RUNPOD_GRAPHQL = 'https://api.runpod.io/graphql'
 export const UPSCALE_ENGINES: readonly UpscaleEngine[] = ['seedvr2', 'realesrgan']
 
 /** Stored in settings.json under "upscale". The password is encrypted with safeStorage. */
@@ -89,7 +91,7 @@ async function failure(res: Response, what: string): Promise<Error> {
   if (res.status === 401 || res.status === 403)
     return new Error(
       what === 'RunPod'
-        ? 'RunPod did not accept the API key for starting pods. In Video settings, use a RunPod key with Read / Write access (a restricted serverless-only key can run LTX but not start the upscale pod).'
+        ? `RunPod refused the API key (${res.status}${detail ? `: ${detail.slice(0, 200)}` : ''}). In Video settings, use a RunPod key with Read / Write access.`
         : `${what}: the server password was not accepted`
     )
   return new Error(`${what} answered ${res.status}${detail ? `: ${detail.slice(0, 300)}` : ''}`)
@@ -207,9 +209,7 @@ export class UpscaleService {
     const r = await this.resolved()
     const key = await this.deps.runpodKey()
     if (!key) return this.conn()
-    const res = await this.deps.fetch(RUNPOD_PODS, { headers: { Authorization: `Bearer ${key}` }, signal })
-    if (!res.ok) throw await failure(res, 'RunPod')
-    const pods = podList(await res.json())
+    const pods = await this.listPods(key, signal)
     const isWorker = (p: RunPodPod): boolean => !!p.env?.UPSCALE4K_TOKEN || /^upscale4k/i.test(p.name ?? '')
     const live = pods.filter((p) => String(p.status ?? '').toUpperCase() !== 'TERMINATED')
     const saved = live.find((p) => p.id === r.podId)
@@ -247,28 +247,88 @@ export class UpscaleService {
     }
   }
 
-  private async podStatus(c: Conn): Promise<string> {
-    const res = await this.deps.fetch(`${RUNPOD_PODS}/${c.podId}`, { headers: { Authorization: `Bearer ${c.key}` } })
-    if (res.status === 404) throw new Error(`RunPod has no pod ${c.podId}. Check the pod id in the 4K upscale settings.`)
+  /** Which RunPod API answers this key: the pod API, or else GraphQL (some keys only work there). */
+  private api: 'v2' | 'graphql' = 'v2'
+
+  private async graphql(key: string, query: string, variables: Record<string, unknown> = {}, signal?: AbortSignal): Promise<Record<string, unknown>> {
+    const res = await this.deps.fetch(RUNPOD_GRAPHQL, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query, variables }),
+      signal
+    })
     if (!res.ok) throw await failure(res, 'RunPod')
-    const j = (await res.json()) as { desiredStatus?: string; status?: string }
-    return String(j.status ?? j.desiredStatus ?? 'unknown').toUpperCase()
+    const j = (await res.json()) as { data?: Record<string, unknown>; errors?: { message?: string }[] }
+    if (j.errors?.length)
+      throw new Error(
+        `RunPod: ${j.errors
+          .map((e) => e.message)
+          .join('; ')
+          .slice(0, 400)}`
+      )
+    return j.data ?? {}
+  }
+
+  private async listPods(key: string, signal?: AbortSignal): Promise<RunPodPod[]> {
+    if (this.api === 'v2') {
+      const res = await this.deps.fetch(RUNPOD_PODS, { headers: { Authorization: `Bearer ${key}` }, signal })
+      if (res.ok) return podList(await res.json())
+      if (![401, 403, 404].includes(res.status)) throw await failure(res, 'RunPod')
+      const v2Error = await failure(res, 'RunPod')
+      try {
+        const pods = await this.graphqlPods(key, signal)
+        this.api = 'graphql'
+        return pods
+      } catch (e) {
+        if (signal?.aborted) throw e
+        throw v2Error.message.length ? new Error(`${v2Error.message} (also tried RunPod's GraphQL API: ${e instanceof Error ? e.message : e})`) : e
+      }
+    }
+    return this.graphqlPods(key, signal)
+  }
+
+  private async graphqlPods(key: string, signal?: AbortSignal): Promise<RunPodPod[]> {
+    type GqlPod = { id: string; name?: string; desiredStatus?: string; env?: unknown }
+    let d: Record<string, unknown>
+    try {
+      d = await this.graphql(key, 'query { myself { pods { id name desiredStatus env } } }', {}, signal)
+    } catch (e) {
+      if (!/env/i.test(String(e))) throw e
+      d = await this.graphql(key, 'query { myself { pods { id name desiredStatus } } }', {}, signal)
+    }
+    const me = d.myself as { pods?: GqlPod[] } | null
+    if (!me) throw new Error('RunPod did not accept the API key')
+    return podList(me.pods ?? [])
+  }
+
+  private async podStatus(c: Conn): Promise<string> {
+    const pods = await this.listPods(c.key!)
+    const p = pods.find((x) => x.id === c.podId)
+    if (!p) throw new Error(`RunPod has no pod ${c.podId}. Check the pod id in the 4K upscale settings.`)
+    return String(p.status ?? 'unknown').toUpperCase()
   }
 
   private async podAction(c: Conn, action: 'start' | 'stop'): Promise<void> {
+    const noGpu = (err: Error): Error =>
+      action === 'start' && /not enough free GPUs|no.*GPU/i.test(err.message)
+        ? new Error('RunPod has no free GPU on the machine this pod lives on right now. Try again later, or make a new pod where GPUs are free.')
+        : err
+    if (this.api === 'graphql') {
+      try {
+        if (action === 'start')
+          await this.graphql(c.key!, 'mutation($id: String!) { podResume(input: { podId: $id, gpuCount: 1 }) { id desiredStatus } }', { id: c.podId })
+        else await this.graphql(c.key!, 'mutation($id: String!) { podStop(input: { podId: $id }) { id desiredStatus } }', { id: c.podId })
+      } catch (e) {
+        throw noGpu(e instanceof Error ? e : new Error(String(e)))
+      }
+      return
+    }
     const res = await this.deps.fetch(`${RUNPOD_PODS}/${c.podId}/action`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${c.key}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ action })
     })
-    if (!res.ok) {
-      const err = await failure(res, 'RunPod')
-      if (action === 'start' && /not enough free GPUs|no.*GPU/i.test(err.message))
-        throw new Error(
-          'RunPod has no free GPU on the machine this pod lives on right now. Try again later, or make a new pod where GPUs are free and put its id in the 4K settings.'
-        )
-      throw err
-    }
+    if (!res.ok) throw noGpu(await failure(res, 'RunPod'))
   }
 
   /** Makes sure the worker answers, starting the pod first when it is stopped. */

@@ -148,6 +148,43 @@ describe('4K upscale', () => {
     expect(stored().token).toBeUndefined() // the password stays on the pod
   })
 
+  it("falls back to RunPod's GraphQL API when the pod API refuses the key", async () => {
+    const base = fakePod()
+    let running = false
+    const actions: string[] = []
+    const fetch: Fetch = async (url, init) => {
+      if (url.startsWith('https://api.runpod.io/v2/pods')) return json({ title: 'Unauthorized', detail: 'Subject token is invalid or expired' }, 401)
+      if (url === 'https://api.runpod.io/graphql') {
+        const { query, variables } = JSON.parse(String(init?.body)) as { query: string; variables: { id?: string } }
+        if (query.includes('podResume')) {
+          actions.push(`resume ${variables.id}`)
+          running = true
+          await base.fetch('https://api.runpod.io/v2/pods/abcdefghij12/action', {
+            method: 'POST',
+            headers: { Authorization: 'Bearer rp-key' },
+            body: JSON.stringify({ action: 'start' })
+          })
+          return json({ data: { podResume: { id: variables.id, desiredStatus: 'RUNNING' } } })
+        }
+        if (query.includes('podStop')) {
+          actions.push(`stop ${variables.id}`)
+          running = false
+          return json({ data: { podStop: { id: variables.id, desiredStatus: 'EXITED' } } })
+        }
+        return json({
+          data: {
+            myself: { pods: [{ id: 'abcdefghij12', name: 'upscale4k', desiredStatus: running ? 'RUNNING' : 'EXITED', env: ['UPSCALE4K_TOKEN=s3cret'] }] }
+          }
+        })
+      }
+      return base.fetch(url, init)
+    }
+    const { svc, dir, src } = await setup(fetch, { engine: 'realesrgan' })
+    await svc.upscale(src, path.join(dir, 'out.mp4'), 'k', 'scene1')
+    await new Promise((r) => setTimeout(r, 20))
+    expect(actions).toEqual(['resume abcdefghij12', 'stop abcdefghij12'])
+  })
+
   it('reads the tray app settings file only when it is set to RunPod', async () => {
     const appData = await fs.mkdtemp(path.join(os.tmpdir(), 'sf-appdata-'))
     await fs.mkdir(path.join(appData, 'Upscale4K'))

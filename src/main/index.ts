@@ -325,7 +325,9 @@ const upscaler = new UpscaleService({
   runpodKey: async () => {
     const k = (await readSettings()).video?.runpodKey
     if (!k) return null
-    return k.startsWith('plain:') ? Buffer.from(k.slice(6), 'base64').toString('utf8') : safeStorage.decryptString(Buffer.from(k, 'base64'))
+    // A key pasted with a space or line break is refused by RunPod, so drop any whitespace.
+    const key = (k.startsWith('plain:') ? Buffer.from(k.slice(6), 'base64').toString('utf8') : safeStorage.decryptString(Buffer.from(k, 'base64'))).replace(/\s+/g, '')
+    return key || null
   },
   trayAppSettings: () => readTrayAppSettings(process.env.APPDATA),
   progress: (p) => sendAll('upscaleProgress', p),
