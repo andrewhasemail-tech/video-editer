@@ -404,4 +404,40 @@ describe('VideoService', () => {
     })
     await fs.rm(root, { recursive: true, force: true })
   })
+
+  it('makes an LTX clip with no guide: no camera, no render, no guide video', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'sf-video-'))
+    await fs.mkdir(path.join(root, 'refs'))
+    await fs.writeFile(path.join(root, 'refs', 'court.png'), 'court')
+    let input: Record<string, unknown> = {}
+    const net = fakeNet([
+      [/\/run$/, (_u, init) => ((input = JSON.parse(String(init!.body)).input), json({ id: 'j' }))],
+      [/\/status\/j$/, () => json({ status: 'COMPLETED', output: { video: clip.toString('base64'), seed: 1 } })]
+    ])
+    const svc = new VideoService({
+      fetch: net.fetch,
+      encrypt: (t) => t,
+      decrypt: (b) => b,
+      readSettings: async () => ({ runpodKey: 'rp', runpodEndpoint: 'abc12345xyz' }),
+      writeSettings: async () => undefined,
+      shot: async () => ({
+        shot: { ...newShot('s1'), prompt: 'Slow push in.', videoModel: 'ltx', guideFollow: 'none', firstFrame: 'References/court.png' },
+        label: '1A',
+        referencesDir: path.join(root, 'refs')
+      }),
+      guideVideo: async () => {
+        throw new Error('should not render a guide')
+      },
+      shrinkImage: (d) => d,
+      addTake: async () => undefined,
+      tempFile: (ext) => path.join(root, 'tmp', `clip.${ext}`),
+      progress: () => undefined,
+      pollMs: 0
+    })
+    await svc.generate(root, 'sc', 's1')
+    expect(input.guide_video).toBeUndefined()
+    expect(input.guide_strength).toBeUndefined()
+    expect(Buffer.from(String(input.first_frame), 'base64').toString()).toBe('court')
+    await fs.rm(root, { recursive: true, force: true })
+  })
 })

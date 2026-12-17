@@ -124,7 +124,8 @@ export class VideoService {
       const model: VideoModel = shot.videoModel ?? 'seedance'
       const info = VIDEO_MODEL_INFO[model]
       if (!shot.prompt?.trim()) throw new Error('Write a prompt for this shot first')
-      if (!shot.camera) throw new Error("Set the shot's camera in the 3D preview first; it becomes the guide video")
+      const noGuide = model === 'ltx' && shot.guideFollow === 'none'
+      if (!shot.camera && !noGuide) throw new Error("Set the shot's camera in the 3D preview first; it becomes the guide video")
       const s = await this.deps.readSettings()
       const engine = model === 'seedance' ? SEEDANCE_TIER_NAME[s.seedanceTier ?? 'standard'] : info.name
       const viaAivideoapi = model === 'seedance' && s.seedanceService === 'aivideoapi'
@@ -162,10 +163,13 @@ export class VideoService {
       const firstFrame = model === 'ltx' && first ? await load(first, 'first.jpg') : undefined
       const lastFrame = model === 'ltx' && last ? await load(last, 'last.jpg') : undefined
 
-      status('Rendering the guide video in Blender')
-      const guidePath = await this.deps.guideVideo(root, sceneId, shotId)
-      if (ctrl.signal.aborted) throw new Error('Cancelled')
-      const video: MediaFile = { name: `${label}_guide.mp4`, mime: 'video/mp4', data: await fs.readFile(guidePath) }
+      let video: MediaFile | undefined
+      if (!noGuide) {
+        status('Rendering the guide video in Blender')
+        const guidePath = await this.deps.guideVideo(root, sceneId, shotId)
+        if (ctrl.signal.aborted) throw new Error('Cancelled')
+        video = { name: `${label}_guide.mp4`, mime: 'video/mp4', data: await fs.readFile(guidePath) }
+      }
       const prompt = composePrompt({ prompt: shot.prompt, model, refs, notes, first, last })
       const guideStrength = model === 'ltx' ? GUIDE_FOLLOW_INFO[shot.guideFollow ?? 'layout'].strength : undefined
       const job = {

@@ -63,6 +63,7 @@ export function ShotVideo({ root, sceneId, shot, edit, flush, onTake, busy }: Pr
   )
 
   const viaAivideoapi = settings?.seedanceService === 'aivideoapi'
+  const noGuide = model === 'ltx' && shot.guideFollow === 'none'
   const ready =
     model === 'seedance' ? settings?.hasFalKey && (!viaAivideoapi || settings?.hasAivideoapiKey) : settings?.hasRunpodKey && !!settings?.runpodEndpoint
   const modelName = model === 'seedance' ? SEEDANCE_TIER_NAME[settings?.seedanceTier ?? 'standard'] : info.name
@@ -279,9 +280,9 @@ export function ShotVideo({ root, sceneId, shot, edit, flush, onTake, busy }: Pr
         ) : (
           <button
             className="btn small primary"
-            disabled={busy || !shot.camera || !shot.prompt?.trim() || !ready}
+            disabled={busy || (!shot.camera && !noGuide) || !shot.prompt?.trim() || !ready}
             title={
-              !shot.camera
+              !shot.camera && !noGuide
                 ? 'Set the camera in the 3D preview first; its move becomes the guide video'
                 : !shot.prompt?.trim()
                   ? 'Write a prompt first'

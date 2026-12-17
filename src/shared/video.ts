@@ -12,7 +12,7 @@ export const VIDEO_MODEL_INFO: Record<VideoModel, { name: string; service: strin
 }
 
 /** How closely LTX copies the guide video: its shapes and camera, or mostly its camera. */
-export const GUIDE_FOLLOW = ['layout', 'loose', 'camera'] as const
+export const GUIDE_FOLLOW = ['layout', 'loose', 'camera', 'none'] as const
 export type GuideFollow = (typeof GUIDE_FOLLOW)[number]
 export const GUIDE_FOLLOW_INFO: Record<GuideFollow, { name: string; strength: number; help: string }> = {
   layout: { name: 'Shapes and camera', strength: 1, help: 'Builds real things wherever the grey set has shapes. Best when the set matches the photos.' },
@@ -21,6 +21,11 @@ export const GUIDE_FOLLOW_INFO: Record<GuideFollow, { name: string; strength: nu
     name: 'Camera move only',
     strength: 0.35,
     help: 'Mostly copies the camera move. The grey shapes barely show; the scene comes from the first frame and prompt.'
+  },
+  none: {
+    name: 'No guide (photo and prompt)',
+    strength: 0,
+    help: 'Ignores the Blender set. The clip comes from the first frame and the prompt alone, so describe the camera move in the prompt. No camera or render needed.'
   }
 }
 export const isGuideFollow = (v: unknown): v is GuideFollow => (GUIDE_FOLLOW as readonly unknown[]).includes(v)

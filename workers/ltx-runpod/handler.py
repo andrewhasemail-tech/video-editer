@@ -3,7 +3,8 @@ Storyframe's LTX 2.5 worker for RunPod Serverless.
 
 Input (job["input"]), as sent by Storyframe (src/main/video/services.ts, ltxInput):
   prompt       str    what happens in the shot
-  guide_video  str    base64 MP4: the shot's camera move rendered grey in Blender (H.264, 24 fps)
+  guide_video  str    optional base64 MP4: the shot's camera move rendered grey in Blender (H.264,
+                      24 fps). Without it the clip is made from the first frame and prompt alone
   first_frame  str    optional base64 JPEG: the clip starts from this picture (cropped to the
                       output size), then follows the guide's camera move
   first_frame_strength float  0 to 1, how closely frame 0 matches it (default 0.9)
@@ -145,8 +146,8 @@ def handler(job):
     prompt = str(inp.get("prompt") or "").strip()
     if not prompt:
         return {"error": "No prompt"}
-    if not inp.get("guide_video"):
-        return {"error": "No guide video"}
+    # Without a guide video the clip comes from the first frame and prompt alone (DistilledPipeline).
+    use_guide = bool(inp.get("guide_video"))
     fps = int(inp.get("fps") or 24)
     seconds = min(10.0, max(1.0, float(inp.get("seconds") or 5)))
     frames = max(9, round(seconds * fps / 8) * 8 + 1)
@@ -163,18 +164,21 @@ def handler(job):
         guide = os.path.join(tmp, "guide.mp4")
         control = os.path.join(tmp, "control.mp4")
         out = os.path.join(tmp, "out.mp4")
-        Path(guide).write_bytes(base64.b64decode(inp["guide_video"]))
-        edges_video(guide, control, width, height, fps, frames)
+        if use_guide:
+            Path(guide).write_bytes(base64.b64decode(inp["guide_video"]))
+            edges_video(guide, control, width, height, fps, frames)
 
         cmd = [
-            sys.executable, "-m", "ltx_pipelines.ic_lora",
+            sys.executable, "-m", "ltx_pipelines.ic_lora" if use_guide else "ltx_pipelines.distilled",
             "--transformer-path", models["transformer"],
             "--text-encoder-path", models["text_encoder"],
             "--video-vae-path", models["video_vae"],
             "--audio-vae-path", models["audio_vae"],
             "--spatial-upsampler-path", models["upsampler"],
-            "--lora", models["control_lora"], LORA_STRENGTH,
-            "--video-conditioning", control, control_strength,
+        ]
+        if use_guide:
+            cmd += ["--lora", models["control_lora"], LORA_STRENGTH, "--video-conditioning", control, control_strength]
+        cmd += [
             "--prompt", prompt,
             "--num-frames", str(frames),
             "--frame-rate", str(fps),

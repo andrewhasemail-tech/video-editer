@@ -21,8 +21,8 @@ export interface MediaFile {
 
 export interface GenerateJob {
   prompt: string
-  /** The Blender guide render: the shot's camera move, H.264 at 24 fps. */
-  video: MediaFile
+  /** The Blender guide render: the shot's camera move, H.264 at 24 fps. LTX can go without one. */
+  video?: MediaFile
   images: MediaFile[]
   /** LTX only: the picture the clip starts on, and the one it ends on. */
   firstFrame?: MediaFile
@@ -159,6 +159,7 @@ export async function generateSeedance(fetch: Fetch, job: GenerateJob, opts: See
   const { signal, onStatus } = job
   const auth = { Authorization: `Key ${opts.key}` }
   onStatus?.('Uploading the guide video')
+  if (!job.video) throw new Error('Seedance needs the guide video')
   const videoUrl = await falUpload(fetch, opts.key, job.video, signal)
   const imageUrls: string[] = []
   for (const [i, img] of job.images.entries()) {
@@ -253,6 +254,7 @@ export async function generateSeedanceAivideoapi(fetch: Fetch, job: GenerateJob,
   const { signal, onStatus } = job
   const auth = { Authorization: `Bearer ${opts.key}` }
   onStatus?.('Uploading the guide video')
+  if (!job.video) throw new Error('Seedance needs the guide video')
   const videoUrl = await falUpload(fetch, opts.falKey, job.video, signal)
   const imageUrls: string[] = []
   for (const [i, img] of job.images.entries()) {
@@ -312,11 +314,11 @@ export function ltxInput(
   return {
     input: {
       prompt: job.prompt,
-      guide_video: job.video.data.toString('base64'),
+      ...(job.video ? { guide_video: job.video.data.toString('base64') } : {}),
       // LTX starts the clip on the first frame and can end it on the last.
       ...(job.firstFrame ? { first_frame: job.firstFrame.data.toString('base64'), first_frame_strength: 0.9 } : {}),
       ...(job.lastFrame ? { last_frame: job.lastFrame.data.toString('base64'), last_frame_strength: 0.9 } : {}),
-      ...(job.guideStrength !== undefined ? { guide_strength: job.guideStrength } : {}),
+      ...(job.video && job.guideStrength !== undefined ? { guide_strength: job.guideStrength } : {}),
       seconds: job.seconds,
       fps: 24,
       width: 1280,
