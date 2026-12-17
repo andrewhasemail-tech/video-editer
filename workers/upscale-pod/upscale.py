@@ -26,11 +26,17 @@ from pathlib import Path
 ROOT = Path(os.environ.get("UPSCALE4K_ROOT", "/workspace/upscale4k"))
 MODELS = ROOT / "models"
 SEEDVR2_DIR = Path(os.environ.get("SEEDVR2_DIR", str(ROOT / "seedvr2")))
-SEEDVR2_MODEL = os.environ.get("SEEDVR2_MODEL", "seedvr2_ema_3b_fp16.safetensors")
+# 7B rather than 3B: the 3B model redraws small faces in motion (smeared features, warped eyes).
+# It fits a 48 GB card with the offloading below, falling back to block swapping if needed.
+SEEDVR2_MODEL = os.environ.get("SEEDVR2_MODEL", "seedvr2_ema_7b_fp16.safetensors")
 SEEDVR2_BATCH = int(os.environ.get("SEEDVR2_BATCH", "9"))  # falls back to smaller batches on out of memory
 SEEDVR2_TILE = int(os.environ.get("SEEDVR2_TILE", "1024"))
 SEEDVR2_CHUNK = int(os.environ.get("SEEDVR2_CHUNK", "0"))  # frames per chunk, 0 = whole clip at once
 SEEDVR2_EXTRA = os.environ.get("SEEDVR2_EXTRA", "")
+# Share of the plain (lanczos) enlargement of the original mixed back into the AI result, 0 to 1.
+# Generative upscalers invent texture and sometimes reshape faces; mixing some of the original
+# back in keeps shapes true to the source while keeping most of the added sharpness.
+FIDELITY = min(1.0, max(0.0, float(os.environ.get("UPSCALE4K_FIDELITY", "0.25"))))
 
 BOXES = {"4k": (3840, 2160), "1440p": (2560, 1440), "1080p": (1920, 1080)}
 
@@ -204,12 +210,25 @@ def run(src: Path, out: Path, work: Path, engine: str, preset: str, target: str,
         run_esrgan(src, out, info, w, h, fmt, model, progress, log)
 
 
+def fidelity_filter(w: int, h: int, fps: str, fidelity: float) -> str:
+    """filter_complex for input 0 (upscaled frames) and input 1 (the source), output [v]: the upscaled
+    frames with `fidelity` of the source's plain lanczos enlargement mixed in."""
+    def fit(i: int) -> str:
+        # Frame-number timestamps, so frame n of the result always meets frame n of the source.
+        return f"[{i}:v]scale={w}:{h}:flags=lanczos,setsar=1,format=gbrp,setpts=N/({fps})/TB"
+    if fidelity <= 0:
+        return fit(0) + "[v]"
+    return f"{fit(0)}[ai];{fit(1)}[orig];[ai][orig]blend=all_mode=normal:all_opacity={1 - fidelity:.3f}:shortest=1[v]"
+
+
 def mux_frames(frames_glob: str, src: Path, out: Path, info: dict, w: int, h: int, fmt: str, progress, log) -> None:
     progress(0.92, "encoding")
     total = info["frames"]
+    log.write(f"Mixing {FIDELITY:.0%} of the original back in (UPSCALE4K_FIDELITY)\n")
     cmd = ["ffmpeg", "-y", "-v", "error", "-stats_period", "2", "-progress", "pipe:1", "-framerate", info["fps_str"],
-           "-pattern_type", "glob", "-i", frames_glob, "-i", str(src), "-map", "0:v", "-map", "1:a?",
-           "-vf", f"scale={w}:{h}:flags=lanczos,setsar=1"] + encode_args(fmt) + ["-r", info["fps_str"], str(out)]
+           "-pattern_type", "glob", "-i", frames_glob, "-i", str(src),
+           "-filter_complex", fidelity_filter(w, h, info["fps_str"], FIDELITY), "-map", "[v]", "-map", "1:a?",
+           ] + encode_args(fmt) + ["-r", info["fps_str"], str(out)]
 
     def on_line(line: str) -> None:
         m = re.match(r"frame=(\d+)", line)
@@ -434,6 +453,9 @@ def run_esrgan(src: Path, out: Path, info: dict, w: int, h: int, fmt: str, key: 
                 y = upscale_tiled(model, x, tile)
                 if (y.shape[3], y.shape[2]) != (w, h):
                     y = F.interpolate(y.float(), size=(h, w), mode="bicubic", antialias=True, align_corners=False)
+                if FIDELITY > 0 and key != "anime":
+                    plain = F.interpolate(x.float(), size=(h, w), mode="bicubic", align_corners=False)
+                    y = y.float() * (1 - FIDELITY) + plain * FIDELITY
                 y = (y.clamp(0, 1) * 255.0).round().to(torch.uint8)[0].permute(1, 2, 0).contiguous().cpu().numpy()
                 enc.stdin.write(y.tobytes())  # type: ignore[union-attr]
                 n += 1
