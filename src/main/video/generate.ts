@@ -1,6 +1,6 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
-import { REF_PHOTO, VIDEO_MODEL_INFO, clipSeconds, composePrompt, shotPhotos, splitRef, type VideoModel } from '../../shared/video'
+import { GUIDE_FOLLOW_INFO, REF_PHOTO, VIDEO_MODEL_INFO, clipSeconds, composePrompt, shotPhotos, splitRef, type VideoModel } from '../../shared/video'
 import type { Shot } from '../../shared/shots'
 import type { VideoProgress, VideoSettingsView } from '../../shared/types'
 import { generateLtx, generateSeedance, ltxHealth, type Fetch, type MediaFile, type SeedanceTier } from './services'
@@ -137,12 +137,14 @@ export class VideoService {
       if (ctrl.signal.aborted) throw new Error('Cancelled')
       const video: MediaFile = { name: `${label}_guide.mp4`, mime: 'video/mp4', data: await fs.readFile(guidePath) }
       const prompt = composePrompt({ prompt: shot.prompt, model, refs, notes, first, last })
+      const guideStrength = model === 'ltx' ? GUIDE_FOLLOW_INFO[shot.guideFollow ?? 'layout'].strength : undefined
       const job = {
         prompt,
         video,
         images,
         firstFrame,
         lastFrame,
+        guideStrength,
         seconds: clipSeconds(model, shot.length),
         signal: ctrl.signal,
         onStatus: status,
@@ -161,6 +163,7 @@ export class VideoService {
         photos: refs,
         first_frame: first ?? null,
         last_frame: last ?? null,
+        ...(model === 'ltx' ? { guide_follow: shot.guideFollow ?? 'layout', guide_strength: guideStrength } : {}),
         seconds: job.seconds,
         started_at: new Date().toISOString()
       }

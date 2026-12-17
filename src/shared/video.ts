@@ -11,6 +11,20 @@ export const VIDEO_MODEL_INFO: Record<VideoModel, { name: string; service: strin
   ltx: { name: 'LTX 2.5', service: 'RunPod', maxImages: 1, minSeconds: 1, maxSeconds: 10 }
 }
 
+/** How closely LTX copies the guide video: its shapes and camera, or mostly its camera. */
+export const GUIDE_FOLLOW = ['layout', 'loose', 'camera'] as const
+export type GuideFollow = (typeof GUIDE_FOLLOW)[number]
+export const GUIDE_FOLLOW_INFO: Record<GuideFollow, { name: string; strength: number; help: string }> = {
+  layout: { name: 'Shapes and camera', strength: 1, help: 'Builds real things wherever the grey set has shapes. Best when the set matches the photos.' },
+  loose: { name: 'Loosely', strength: 0.6, help: 'Keeps the camera move and the rough layout, but lets the photos and prompt decide what things are.' },
+  camera: {
+    name: 'Camera move only',
+    strength: 0.35,
+    help: 'Mostly copies the camera move. The grey shapes barely show; the scene comes from the first frame and prompt.'
+  }
+}
+export const isGuideFollow = (v: unknown): v is GuideFollow => (GUIDE_FOLLOW as readonly unknown[]).includes(v)
+
 export const isVideoModel = (v: unknown): v is VideoModel => (VIDEO_MODELS as readonly unknown[]).includes(v)
 
 /**

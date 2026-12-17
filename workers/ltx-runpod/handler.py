@@ -10,6 +10,9 @@ Input (job["input"]), as sent by Storyframe (src/main/video/services.ts, ltxInpu
   last_frame   str    optional base64 JPEG: the clip ends on this picture (a keyframe on the
                       last frame)
   last_frame_strength  float  0 to 1 (default 0.9)
+  guide_strength float  optional, 0.1 to 1: how strongly the guide's shapes steer the clip
+                      (default LTX_CONTROL_STRENGTH, 1.0). Lower keeps the camera move but lets the
+                      first frame and prompt decide what the shapes are
   seconds      float  clip length, 1 to 10
   fps          int    24
   width,height int    output size (Storyframe sends 1280 x 720). LTX's two-stage pipeline needs
@@ -150,6 +153,9 @@ def handler(job):
     out_w = even(int(inp.get("width") or 1280))
     out_h = even(int(inp.get("height") or 720))
     width, height = snap(out_w), snap(out_h)
+    control_strength = CONTROL_STRENGTH
+    if inp.get("guide_strength") is not None:
+        control_strength = f"{min(1.0, max(0.1, float(inp['guide_strength']))):.2f}"
     seed = int(inp.get("seed") if inp.get("seed") is not None else random.randint(0, 2**31 - 1))
 
     models = ensure_models()
@@ -168,7 +174,7 @@ def handler(job):
             "--audio-vae-path", models["audio_vae"],
             "--spatial-upsampler-path", models["upsampler"],
             "--lora", models["control_lora"], LORA_STRENGTH,
-            "--video-conditioning", control, CONTROL_STRENGTH,
+            "--video-conditioning", control, control_strength,
             "--prompt", prompt,
             "--num-frames", str(frames),
             "--frame-rate", str(fps),

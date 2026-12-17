@@ -57,6 +57,9 @@ describe('shot video fields', () => {
     const [bad] = parseShotFile(JSON.stringify({ shots: [{ id: 'b', firstFrame: '../x.png', lastFrame: 7 }] })).shots
     expect(bad.firstFrame).toBeUndefined()
     expect(bad.lastFrame).toBeUndefined()
+    const [g] = parseShotFile(serializeShotFile([{ ...newShot('g'), guideFollow: 'camera' }])).shots
+    expect(g.guideFollow).toBe('camera')
+    expect(parseShotFile(JSON.stringify({ shots: [{ id: 'h', guideFollow: 'walls' }] })).shots[0].guideFollow).toBeUndefined()
   })
 
   it('orders the photos with the first frame first and the last frame last', () => {
@@ -285,7 +288,7 @@ describe('VideoService', () => {
     await fs.mkdir(path.join(root, 'refs'))
     await fs.writeFile(path.join(root, 'refs', 'court.png'), 'court')
     await fs.writeFile(path.join(root, 'guide.mp4'), 'guide')
-    let input: Record<string, string> = {}
+    let input: Record<string, any> = {} // eslint-disable-line @typescript-eslint/no-explicit-any
     const net = fakeNet([
       [/\/run$/, (_u, init) => ((input = JSON.parse(String(init!.body)).input), json({ id: 'j' }))],
       [/\/status\/j$/, () => json({ status: 'COMPLETED', output: { video: clip.toString('base64'), seed: 1 } })]
@@ -304,7 +307,8 @@ describe('VideoService', () => {
           camera: { start: { pos: [0, -5, 1.6], target: [0, 0, 1.6], lens: 35 } },
           refPhotos: ['Characters/Mia/end.jpg'],
           firstFrame: 'References/court.png',
-          lastFrame: 'Characters/Mia/end.jpg'
+          lastFrame: 'Characters/Mia/end.jpg',
+          guideFollow: 'camera'
         },
         label: '1A',
         referencesDir: path.join(root, 'refs')
@@ -319,6 +323,7 @@ describe('VideoService', () => {
     await svc.generate(root, 'sc', 's1')
     expect(Buffer.from(input.first_frame, 'base64').toString()).toBe('court')
     expect(Buffer.from(input.last_frame, 'base64').toString()).toBe('end')
+    expect(input.guide_strength).toBe(0.35)
     const record = (await fs.readdir(path.join(root, 'Generated'))).find((f) => f.endsWith('.json'))!
     expect(JSON.parse(await fs.readFile(path.join(root, 'Generated', record), 'utf8'))).toMatchObject({
       first_frame: 'References/court.png',

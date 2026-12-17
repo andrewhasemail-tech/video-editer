@@ -1,7 +1,19 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import type { Shot } from '../../../shared/shots'
 import type { PhotoLibrary, Take, VideoProgress, VideoSettingsView } from '../../../shared/types'
-import { VIDEO_MODELS, VIDEO_MODEL_INFO, clipSeconds, estimateCost, money, shotPhotos, starterPrompt, type VideoModel } from '../../../shared/video'
+import {
+  GUIDE_FOLLOW,
+  GUIDE_FOLLOW_INFO,
+  VIDEO_MODELS,
+  VIDEO_MODEL_INFO,
+  clipSeconds,
+  estimateCost,
+  money,
+  shotPhotos,
+  starterPrompt,
+  type GuideFollow,
+  type VideoModel
+} from '../../../shared/video'
 
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e)).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 
@@ -163,11 +175,29 @@ export function ShotVideo({ root, sceneId, shot, edit, flush, onTake, busy }: Pr
             ))}
           </select>
         </label>
+        {model === 'ltx' && (
+          <label className="small" style={{ display: 'inline-flex', flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+            Follow the guide
+            <select
+              className="small"
+              value={shot.guideFollow ?? 'layout'}
+              title={GUIDE_FOLLOW_INFO[shot.guideFollow ?? 'layout'].help}
+              onChange={(e) => edit({ guideFollow: e.target.value === 'layout' ? undefined : (e.target.value as GuideFollow) })}
+            >
+              {GUIDE_FOLLOW.map((g) => (
+                <option key={g} value={g} title={GUIDE_FOLLOW_INFO[g].help}>
+                  {GUIDE_FOLLOW_INFO[g].name}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
       </div>
       <p className="muted small">
         {model === 'seedance'
           ? 'Seedance follows the guide video’s camera and keeps faces and places close to the photos.'
-          : 'LTX follows the guide video’s camera and layout closely. It starts the clip on the first frame (or ticked photo 1), so pick a picture framed like the shot’s opening, such as the scene reference the set was built from. It can’t copy faces from several photos the way Seedance can.'}{' '}
+          : 'LTX follows the guide video’s camera move. It starts the clip on the first frame (or ticked photo 1), so pick a picture framed like the shot’s opening, such as the scene reference the set was built from. It can’t copy faces from several photos the way Seedance can. ' +
+            GUIDE_FOLLOW_INFO[shot.guideFollow ?? 'layout'].help}{' '}
         {seconds}s clip, {costText}.
       </p>
 

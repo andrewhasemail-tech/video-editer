@@ -1,5 +1,5 @@
 import { parseShotCamera, type ShotCamera } from './camera'
-import { isVideoModel, parseRefPhotos, type VideoModel } from './video'
+import { isGuideFollow, isVideoModel, parseRefPhotos, type GuideFollow, type VideoModel } from './video'
 
 /** Shot list model, stored per scene in Scenes/<NN Title>/shots.json. Pure helpers only. */
 
@@ -43,6 +43,8 @@ export interface Shot {
   videoModel?: VideoModel
   /** Photos from the Photos panel sent with the prompt, as "Characters/Mia/front.jpg". */
   refPhotos?: string[]
+  /** LTX only: how closely the clip copies the guide video's shapes. */
+  guideFollow?: GuideFollow
   /** A photo the clip starts on, as "Characters/Mia/front.jpg" or "References/court.png". */
   firstFrame?: string
   /** A photo the clip ends on. */
@@ -99,6 +101,7 @@ export function parseShotFile(text: string): ShotFile {
       if (isVideoModel(s.videoModel)) shot.videoModel = s.videoModel
       const refs = parseRefPhotos(s.refPhotos)
       if (refs) shot.refPhotos = refs
+      if (isGuideFollow(s.guideFollow)) shot.guideFollow = s.guideFollow
       const first = parseRefPhotos([s.firstFrame])?.[0]
       if (first) shot.firstFrame = first
       const last = parseRefPhotos([s.lastFrame])?.[0]
