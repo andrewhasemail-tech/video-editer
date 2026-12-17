@@ -2,7 +2,7 @@ import type { IDockviewPanelProps } from 'dockview-react'
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { findNode, listScenes } from '../../../shared/binder'
 import { MAX_PATH, PATH_RATE, roundKey, type CamKey, type ShotCamera, type Vec3 } from '../../../shared/camera'
-import { WALKER_HEIGHT, type Walker } from '../../../shared/walker'
+import { MIN_FIGURE_PX, WALKER_HEIGHT, walkerScreenSize, type Walker } from '../../../shared/walker'
 import { shotLabel } from '../../../shared/shots'
 import type { BlenderStatus } from '../../../shared/types'
 import { SPEEDS, Stage, type NudgeAction } from '../preview/stage'
@@ -463,6 +463,9 @@ export function ViewportPanel({ api, containerApi }: IDockviewPanelProps): React
   const cam = shot?.camera
   // The move plays (and can be scrubbed) when the camera moves or a figure walks.
   const animated = !!cam && (!!cam.end || !!shot?.walker)
+  // How tall the figure gets in a 1080p frame at its smallest: AI video loses legs under about MIN_FIGURE_PX.
+  const figureSize = shot?.walker && cam ? walkerScreenSize(shot.walker, cam) : null
+  const figurePx = figureSize ? Math.round(figureSize.min * 1080) : null
 
   // On-screen camera buttons: hold to keep moving.
   const nudgeTimer = useRef<number | undefined>(undefined)
@@ -814,6 +817,14 @@ export function ViewportPanel({ api, containerApi }: IDockviewPanelProps): React
                 <button className="btn small" title="Take the walking figure out of this shot" onClick={() => setWalker(() => undefined)}>
                   Remove
                 </button>
+                {cam && (
+                  <span
+                    className={`small ${figurePx === null || figurePx < MIN_FIGURE_PX ? 'error' : 'muted'}`}
+                    title={`How tall the figure is at its smallest in a 1080p frame. AI video needs about ${MIN_FIGURE_PX} px to keep legs apart`}
+                  >
+                    {figurePx === null ? '⚠ out of view' : figurePx < MIN_FIGURE_PX ? `⚠ ${figurePx} px tall, too small` : `${figurePx} px tall`}
+                  </span>
+                )}
               </>
             )}
           </span>

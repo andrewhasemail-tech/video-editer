@@ -63,3 +63,20 @@ describe('walking figure', () => {
     expect(JSON.stringify(frames).length).toBeLessThan(30000)
   })
 })
+
+describe('figure size warning', () => {
+  it('warns when the person is under 120 px at the output height, and says when', async () => {
+    const { figureSizeWarning, walkerScreenSize } = await import('../src/shared/walker')
+    const near = { start: { pos: [0, -4, 1] as [number, number, number], target: [0, 0, 0.9] as [number, number, number], lens: 35 } }
+    const far = { start: { pos: [0, -80, 1] as [number, number, number], target: [0, 0, 0.9] as [number, number, number], lens: 35 } }
+    const still = { from: [0, 0, 0] as [number, number, number], to: [0, 0, 0] as [number, number, number], height: 1.7 }
+    // 35 mm at 4 m: the frame is about 2.3 m tall, so 1.7 m is about three quarters of it.
+    expect(walkerScreenSize(still, near)!.min).toBeGreaterThan(0.6)
+    expect(figureSizeWarning(still, near, 1080, 4)).toBeNull()
+    const msg = figureSizeWarning(still, far, 1080, 4)!
+    expect(msg).toMatch(/only \d+ px tall at the start \(at 1080p\)/)
+    // Walking away from the camera: smallest at the end.
+    expect(figureSizeWarning({ ...still, to: [0, 60, 0] }, near, 1080, 4)).toMatch(/at the end/)
+    expect(figureSizeWarning(still, { start: { pos: [0, 10, 1], target: [0, 20, 1], lens: 35 } }, 1080, 4)).toMatch(/never in view/)
+  })
+})

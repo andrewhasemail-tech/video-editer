@@ -214,3 +214,44 @@ export function walkerFrames(w: Walker, cam: ShotCamera, seconds: number, fps = 
   }
   return out
 }
+
+/** LTX reads its guide at half size in 32 px blocks (research on leg artifacts): a person shorter than this (output pixels) loses their legs. */
+export const MIN_FIGURE_PX = 120
+
+/**
+ * How tall the figure stands in the frame through the shot, as a share of the frame's height
+ * (head to feet): the smallest and largest, and when (0 to 1) it is smallest. Null if it is never in view.
+ */
+export function walkerScreenSize(w: Walker, cam: ShotCamera, steps = 24): { min: number; max: number; at: number } | null {
+  let min = Infinity
+  let max = 0
+  let at = 0
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps
+    const key = keyAt(cam, t)
+    const pts = walkerPose(w, t)
+      .map((p) => project(key, p))
+      .filter((q): q is [number, number] => !!q)
+    const inView = pts.some(([x, y]) => x >= 0 && x <= 1 && y >= 0 && y <= 1)
+    if (pts.length < POSE_POINTS || !inView) continue
+    const ys = pts.map((q) => q[1])
+    // The points run from the ankles to the eyes, about 0.91 of the full height.
+    const h = (Math.max(...ys) - Math.min(...ys)) / 0.91
+    if (h < min) {
+      min = h
+      at = t
+    }
+    max = Math.max(max, h)
+  }
+  return max > 0 ? { min, max, at } : null
+}
+
+/** A plain warning when the figure is too small for LTX to draw legs at this output height, or null. */
+export function figureSizeWarning(w: Walker, cam: ShotCamera, outputHeight: number, seconds: number): string | null {
+  const s = walkerScreenSize(w, cam)
+  if (!s) return 'The walking figure is never in view of the camera.'
+  const px = Math.round(s.min * outputHeight)
+  if (px >= MIN_FIGURE_PX) return null
+  const when = s.at <= 0.02 ? 'at the start' : s.at >= 0.98 ? 'at the end' : `at ${Math.round(s.at * seconds * 10) / 10}s`
+  return `The person is only ${px} px tall ${when} (at ${outputHeight}p). AI video needs about ${MIN_FIGURE_PX} px to keep legs apart, so walking may look wrong. Frame tighter or bring them closer to the camera.`
+}
