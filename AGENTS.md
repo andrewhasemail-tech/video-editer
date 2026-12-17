@@ -1,6 +1,8 @@
 # Storyframe: guide for AI agents
 
-Storyframe is a desktop app for film pre-production. Its flow is: write a scene, plan its shots,
+Story Creator (called Storyframe in the code) is a desktop app for film pre-production. Its
+visible name is Story Creator; the package name, `window.storyframe`, the `storyframe` userData
+folder (settings and encrypted keys) and the Windows app id keep the old name so nothing is lost. Its flow is: write a scene, plan its shots,
 block the cameras in a 3D set (three.js preview mirrored to Blender), then export each shot as a
 folder an AI video generator can load.
 

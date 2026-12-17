@@ -146,7 +146,7 @@ async function renderFrameFor(root: string, sceneId: string, rawKey: CamKey, siz
   const key = parseKey(rawKey)
   if (!key) throw new Error('That camera position is not valid')
   const b = await getBridge()
-  if (!b) throw new Error('Blender is not installed, or Storyframe cannot find it')
+  if (!b) throw new Error('Blender is not installed, or Story Creator cannot find it')
   const blend = await serial(root, async () => setPath(root, sceneId))
   const out = cacheFile('png')
   const render = (engine?: string): Promise<{ engine: string }> =>
@@ -244,9 +244,9 @@ const hub = new AgentHub({
   writeSettings: async (a) => writeSettings({ ...(await readSettings()), agent: a }),
   buildSet: async (root, sceneId, set) => {
     const b = await getBridge()
-    if (!b) throw new Error('Blender is not installed, or Storyframe cannot find it')
+    if (!b) throw new Error('Blender is not installed, or Story Creator cannot find it')
     const blend = await serial(root, async () => setPath(root, sceneId))
-    // Only model files Storyframe downloaded itself are opened in Blender.
+    // Only model files Story Creator downloaded itself are opened in Blender.
     const spec = set as { objects?: { shape?: string; file?: string; model?: string }[] }
     for (const o of spec.objects ?? []) {
       if (o.shape !== 'model') continue
@@ -260,7 +260,7 @@ const hub = new AgentHub({
   },
   runBlenderPython: async (root, sceneId, code, models) => {
     const b = await getBridge()
-    if (!b) throw new Error('Blender is not installed, or Storyframe cannot find it')
+    if (!b) throw new Error('Blender is not installed, or Story Creator cannot find it')
     const blend = await serial(root, async () => setPath(root, sceneId))
     return b.request<{ output: string; error?: string }>('run_python', { blend, starter: STARTER_SET, code, models }, 900_000)
   },
@@ -492,7 +492,7 @@ function registerIpc(): void {
     let dir = root
     if (!dir) {
       const win = BrowserWindow.fromWebContents(e.sender)!
-      const res = await dialog.showOpenDialog(win, { title: 'Open a Storyframe project folder', properties: ['openDirectory'] })
+      const res = await dialog.showOpenDialog(win, { title: 'Open a Story Creator project folder', properties: ['openDirectory'] })
       if (res.canceled) return null
       dir = res.filePaths[0]
     }
@@ -623,7 +623,7 @@ function registerIpc(): void {
   /** Mirrors the shot cameras into Blender and renders one shot's move to a temporary .mp4, which `use` then files. */
   async function renderShotMove<T>(root: string, sceneId: string, shotId: string, q: TakeQuality | 'quick', use: (r: { file: string; engine: string; label: string; camera: ShotCamera }) => Promise<T>): Promise<T> {
     const b = await getBridge()
-    if (!b) throw new Error('Blender is not installed, or Storyframe cannot find it')
+    if (!b) throw new Error('Blender is not installed, or Story Creator cannot find it')
     // Mirror the cameras first, so the render uses the shot's latest keys.
     const { blend, label, camera } = await serial(root, async () => {
       const meta = metaFor(root)
@@ -785,7 +785,7 @@ function createWindow(): void {
     minWidth: 960,
     minHeight: 600,
     backgroundColor: '#16171A',
-    title: 'Storyframe',
+    title: 'Story Creator',
     icon: path.join(__dirname, '../../resources/icon.png'),
     webPreferences: {
       preload: path.join(__dirname, '../preload/index.js'),
@@ -802,7 +802,7 @@ function createWindow(): void {
         action: 'allow',
         overrideBrowserWindowOptions: {
           backgroundColor: '#16171A',
-          title: 'Storyframe',
+          title: 'Story Creator',
           icon: path.join(__dirname, '../../resources/icon.png'),
           autoHideMenuBar: true,
           webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false }
@@ -854,7 +854,7 @@ function serveRenderer(): void {
   })
 }
 
-// Groups the taskbar button under Storyframe's own icon on Windows.
+// Groups the taskbar button under Story Creator's own icon on Windows.
 if (process.platform === 'win32') app.setAppUserModelId('com.storyframe.app')
 
 // One copy at a time: a second launch focuses the open window, so two copies never edit the same project.

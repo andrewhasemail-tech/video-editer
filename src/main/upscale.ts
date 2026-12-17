@@ -4,10 +4,10 @@
  *
  * The pod is started through RunPod's REST API with the RunPod key from Video settings, and the
  * worker is reached at https://<pod id>-8000.proxy.runpod.net with its server password. When the
- * last upscale Storyframe started is done, the pod is stopped again if Storyframe started it and
+ * last upscale Story Creator started is done, the pod is stopped again if Story Creator started it and
  * the worker has nothing else queued (the worker also stops itself after 30 idle minutes).
  *
- * Pod id and password come from Storyframe's own settings, or else from the Upscale4K tray app's
+ * Pod id and password come from Story Creator's own settings, or else from the Upscale4K tray app's
  * settings on the same computer (%APPDATA%\Upscale4K\settings.json), so setting up one sets up both.
  */
 
@@ -43,7 +43,7 @@ export interface UpscaleDeps {
   pollMs?: number
   /** How long to wait for a stopped pod to come up, in ms. */
   startTimeoutMs?: number
-  /** How long the pod may sit idle after the last upscale before Storyframe stops it, in ms. */
+  /** How long the pod may sit idle after the last upscale before Story Creator stops it, in ms. */
   idleStopMs?: number
 }
 
@@ -183,7 +183,7 @@ export class UpscaleService {
   /** Makes sure the worker answers, starting the pod first when it is stopped. */
   private async ensureUp(c: Conn, status: (t: string) => void, signal: AbortSignal): Promise<void> {
     if (await this.health(c, signal)) return
-    if (!c.key) throw new Error('The upscale server is not running. Add your RunPod API key in Video settings so Storyframe can start it.')
+    if (!c.key) throw new Error('The upscale server is not running. Add your RunPod API key in Video settings so Story Creator can start it.')
     const st = await this.podStatus(c)
     if (!['RUNNING', 'STARTING', 'PROVISIONING'].includes(st)) {
       status('Starting the GPU')

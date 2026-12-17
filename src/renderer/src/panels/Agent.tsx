@@ -390,7 +390,7 @@ function Settings(): ReactNode {
         Claude Code, Claude Desktop, Cursor, Gemini CLI, Codex and other MCP clients can use the same tools through this local server. Only programs on this
         computer that have the token can connect.
       </p>
-      <label className="check" title="Lets other AI apps on this computer (Claude Code, Cursor and others) use Storyframe's tools">
+      <label className="check" title="Lets other AI apps on this computer (Claude Code, Cursor and others) use Story Creator's tools">
         <input type="checkbox" checked={s.mcpEnabled} onChange={(e) => void update({ mcpEnabled: e.target.checked })} />
         Run the MCP server {s.mcpEnabled && (s.mcpRunning ? <span className="ok">· running</span> : <span className="bad">· not running</span>)}
       </label>
@@ -484,7 +484,7 @@ function ClaudeSignIn(): ReactNode {
     <div className="field">
       <span>Claude sign-in</span>
       <p className="small muted claude-note">
-        Uses the Claude Code program on this computer and your own claude.ai plan. No API key. Claude can use only Storyframe&apos;s tools here, not your files
+        Uses the Claude Code program on this computer and your own claude.ai plan. No API key. Claude can use only Story Creator&apos;s tools here, not your files
         or the web.
       </p>
       <span className="row">

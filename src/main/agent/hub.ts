@@ -251,7 +251,7 @@ export class AgentHub {
     const bin = findClaude()
     if (!bin) throw new Error('Claude Code is not installed on this computer. Install it, or pick another provider in the agent settings.')
     if (!this.mcp.running) await this.startMcp()
-    if (!this.mcp.running) throw new Error(`Storyframe's tool server is not running: ${this.mcpError}`)
+    if (!this.mcp.running) throw new Error(`Story Creator's tool server is not running: ${this.mcpError}`)
     const source = model === 'default' ? 'Claude' : `Claude (${model})`
     const token = randomBytes(24).toString('base64url')
     const reply: ChatMessage = { role: 'assistant', parts: [] }

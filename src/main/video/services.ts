@@ -139,7 +139,7 @@ export interface SeedanceOptions {
   key: string
   tier?: SeedanceTier
   resolution?: '480p' | '720p' | '1080p'
-  /** Seedance can add sound; Storyframe leaves it off by default. */
+  /** Seedance can add sound; Story Creator leaves it off by default. */
   audio?: boolean
 }
 

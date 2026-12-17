@@ -23,7 +23,7 @@ import type { VideoProgress, VideoSettingsView } from '../../shared/types'
 import { generateLtx, generateSeedance, generateSeedanceAivideoapi, ltxHealth, type Fetch, type MediaFile } from './services'
 import { walkerFrames } from '../../shared/walker'
 
-/** What Storyframe keeps in settings.json under "video". Keys are encrypted with safeStorage. */
+/** What Story Creator keeps in settings.json under "video". Keys are encrypted with safeStorage. */
 export interface StoredVideoSettings {
   falKey?: string
   aivideoapiKey?: string

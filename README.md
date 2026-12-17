@@ -1,4 +1,4 @@
-# Storyframe
+# Story Creator
 
 A desktop app for taking a scene from prose to approved camera clips: write it, break it into
 shots, block the shots in a Blender environment, and file the approved takes by scene. Any AI
