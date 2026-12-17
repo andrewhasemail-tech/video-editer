@@ -18,11 +18,15 @@ function fakePod(opts: { running?: boolean; fail?: boolean } = {}) {
     const method = init?.method ?? 'GET'
     calls.push(`${method} ${url.replace(/\?.*/, '')}`)
     const auth = new Headers(init?.headers).get('authorization')
-    if (url.startsWith('https://rest.runpod.io/v1/pods/abcdefghij12')) {
+    if (url.startsWith('https://api.runpod.io/v2/pods/abcdefghij12')) {
       if (auth !== 'Bearer rp-key') return json({ error: 'bad key' }, 401)
-      if (url.endsWith('/start')) running = true
-      if (url.endsWith('/stop')) running = false
-      return json({ id: 'abcdefghij12', desiredStatus: running ? 'RUNNING' : 'EXITED' })
+      if (url.endsWith('/action')) {
+        const action = JSON.parse(String(init?.body)).action
+        calls.push(`action ${action}`)
+        if (action === 'start') running = true
+        if (action === 'stop') running = false
+      }
+      return json({ id: 'abcdefghij12', status: running ? 'RUNNING' : 'EXITED' })
     }
     if (!url.startsWith(POD)) return new Response('not found', { status: 404 })
     if (!running) return new Response('pod not running', { status: 502 })
@@ -94,12 +98,12 @@ describe('4K upscale', () => {
     const dest = path.join(dir, '4B_take2_4k.mp4')
     await svc.upscale(src, dest, '4B_take2.mp4', 'scene1')
     expect(await fs.readFile(dest, 'utf8')).toBe('4K VIDEO')
-    expect(pod.calls).toContain('POST https://rest.runpod.io/v1/pods/abcdefghij12/start')
+    expect(pod.calls).toContain('action start')
     expect(pod.jobs.size).toBe(0) // the job was deleted on the worker
     expect(progress.some((p) => /Upscaling with Real-ESRGAN, 33%/.test(p.text))).toBe(true)
     expect(progress.at(-1)?.text).toBe('')
     await new Promise((r) => setTimeout(r, 20))
-    expect(pod.calls).toContain('POST https://rest.runpod.io/v1/pods/abcdefghij12/stop')
+    expect(pod.calls).toContain('action stop')
     expect(pod.isRunning()).toBe(false)
   })
 
@@ -108,7 +112,7 @@ describe('4K upscale', () => {
     const { svc, dir, src } = await setup(pod.fetch, { podId: 'abcdefghij12', token: 'enc:s3cret', engine: 'realesrgan' })
     await svc.upscale(src, path.join(dir, 'out.mp4'), 'k', 'scene1')
     await new Promise((r) => setTimeout(r, 20))
-    expect(pod.calls.some((c) => c.includes('/start') || c.includes('/stop'))).toBe(false)
+    expect(pod.calls.some((c) => c.startsWith('action'))).toBe(false)
   })
 
   it('uses the Upscale4K app settings when Storyframe has none, and reports failures', async () => {

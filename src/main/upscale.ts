@@ -17,7 +17,8 @@ import type { UpscaleEngine, UpscaleProgress, UpscaleSettingsView } from '../sha
 
 export type Fetch = (url: string, init?: RequestInit) => Promise<Response>
 
-export const RUNPOD_REST = 'https://rest.runpod.io/v1'
+/** RunPod's pod API (the one Upscale4K.exe uses too); rest.runpod.io no longer exists. */
+export const RUNPOD_PODS = 'https://api.runpod.io/v2/pods'
 export const UPSCALE_ENGINES: readonly UpscaleEngine[] = ['seedvr2', 'realesrgan']
 
 /** Stored in settings.json under "upscale". The password is encrypted with safeStorage. */
@@ -169,15 +170,25 @@ export class UpscaleService {
   }
 
   private async podStatus(c: Conn): Promise<string> {
-    const res = await this.deps.fetch(`${RUNPOD_REST}/pods/${c.podId}`, { headers: { Authorization: `Bearer ${c.key}` } })
+    const res = await this.deps.fetch(`${RUNPOD_PODS}/${c.podId}`, { headers: { Authorization: `Bearer ${c.key}` } })
+    if (res.status === 404) throw new Error(`RunPod has no pod ${c.podId}. Check the pod id in the 4K upscale settings.`)
     if (!res.ok) throw await failure(res, 'RunPod')
     const j = (await res.json()) as { desiredStatus?: string; status?: string }
-    return String(j.desiredStatus ?? j.status ?? 'unknown').toUpperCase()
+    return String(j.status ?? j.desiredStatus ?? 'unknown').toUpperCase()
   }
 
   private async podAction(c: Conn, action: 'start' | 'stop'): Promise<void> {
-    const res = await this.deps.fetch(`${RUNPOD_REST}/pods/${c.podId}/${action}`, { method: 'POST', headers: { Authorization: `Bearer ${c.key}` } })
-    if (!res.ok) throw await failure(res, 'RunPod')
+    const res = await this.deps.fetch(`${RUNPOD_PODS}/${c.podId}/action`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${c.key}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action })
+    })
+    if (!res.ok) {
+      const err = await failure(res, 'RunPod')
+      if (action === 'start' && /not enough free GPUs|no.*GPU/i.test(err.message))
+        throw new Error("RunPod has no free GPU on the machine this pod lives on right now. Try again later, or make a new pod where GPUs are free and put its id in the 4K settings.")
+      throw err
+    }
   }
 
   /** Makes sure the worker answers, starting the pod first when it is stopped. */

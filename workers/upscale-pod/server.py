@@ -343,7 +343,10 @@ def stop_pod() -> None:
         import urllib.request
 
         req = urllib.request.Request(
-            f"https://rest.runpod.io/v1/pods/{pod}/stop", method="POST", headers={"Authorization": f"Bearer {key}"}
+            f"https://api.runpod.io/v2/pods/{pod}/action",
+            method="POST",
+            data=json.dumps({"action": "stop"}).encode(),
+            headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
         )
         try:
             urllib.request.urlopen(req, timeout=30).read()
