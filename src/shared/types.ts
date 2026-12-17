@@ -1,6 +1,7 @@
 import type { AgentSettings, AgentState, Proposal, ProviderId } from './agent'
 import type { CamKey } from './camera'
 import type { Shot } from './shots'
+import type { SeedanceService, SeedanceTier } from './video'
 
 export type NodeKind = 'folder' | 'scene'
 
@@ -82,9 +83,11 @@ export interface VideoProgress {
 /** Video service settings as the window sees them: never the keys themselves. */
 export interface VideoSettingsView {
   hasFalKey: boolean
+  hasAivideoapiKey: boolean
   hasRunpodKey: boolean
   runpodEndpoint: string
-  seedanceTier: 'standard' | 'fast'
+  seedanceService: SeedanceService
+  seedanceTier: SeedanceTier
   seedanceAudio: boolean
 }
 
@@ -129,12 +132,21 @@ export interface StoryframeApi {
   onAgentState(cb: (s: AgentState) => void): () => void
   onAgentError(cb: (msg: string) => void): () => void
   agentSettings(): Promise<AgentSettings & { mcpError: string }>
-  agentUpdateSettings(patch: Partial<Pick<AgentSettings, 'provider' | 'models' | 'localURL' | 'autoApplyBlender' | 'blenderScripts' | 'cameraMode' | 'mcpEnabled' | 'mcpPort'>> & { newToken?: boolean }): Promise<AgentSettings & { mcpError: string }>
+  agentUpdateSettings(
+    patch: Partial<
+      Pick<AgentSettings, 'provider' | 'models' | 'localURL' | 'autoApplyBlender' | 'blenderScripts' | 'cameraMode' | 'mcpEnabled' | 'mcpPort'>
+    > & { newToken?: boolean }
+  ): Promise<AgentSettings & { mcpError: string }>
   /** Stores the key encrypted by the system keychain; null removes it. */
   agentSetKey(provider: ProviderId, key: string | null): Promise<void>
   agentModels(provider: ProviderId): Promise<string[]>
   /** Renders the shot into Scenes/<scene>/Shots/<label>/: animation.mp4, first_frame.png, last_frame.png (optional) and shot.json. */
-  exportShot(root: string, sceneId: string, shotId: string, opts: { lastStill: boolean; quality?: ExportQuality }): Promise<{ folder: string; files: string[]; locked?: string[] }>
+  exportShot(
+    root: string,
+    sceneId: string,
+    shotId: string,
+    opts: { lastStill: boolean; quality?: ExportQuality }
+  ): Promise<{ folder: string; files: string[]; locked?: string[] }>
   revealExport(root: string, sceneId: string, label: string): Promise<void>
   /** Whether Claude Code is installed here and signed in to the user's claude.ai account. */
   claudeStatus(): Promise<{ status: 'missing' | 'signed_out' | 'ready'; detail: string }>
@@ -169,7 +181,15 @@ export interface StoryframeApi {
   // AI video: a shot's prompt, guide render and photos sent to Seedance (fal.ai) or LTX (RunPod)
   videoSettings(): Promise<VideoSettingsView>
   /** A key given as null is removed; keys are stored encrypted and never come back. */
-  videoUpdateSettings(patch: { falKey?: string | null; runpodKey?: string | null; runpodEndpoint?: string; seedanceTier?: 'standard' | 'fast'; seedanceAudio?: boolean }): Promise<VideoSettingsView>
+  videoUpdateSettings(patch: {
+    falKey?: string | null
+    aivideoapiKey?: string | null
+    runpodKey?: string | null
+    runpodEndpoint?: string
+    seedanceService?: SeedanceService
+    seedanceTier?: SeedanceTier
+    seedanceAudio?: boolean
+  }): Promise<VideoSettingsView>
   /** Asks the LTX endpoint whether it answers; returns a short status line. */
   videoCheckLtx(): Promise<string>
   /** Makes the shot's clip with its model and files it as the shot's next take. */

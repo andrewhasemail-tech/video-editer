@@ -25,6 +25,13 @@ export const GUIDE_FOLLOW_INFO: Record<GuideFollow, { name: string; strength: nu
 }
 export const isGuideFollow = (v: unknown): v is GuideFollow => (GUIDE_FOLLOW as readonly unknown[]).includes(v)
 
+/** Where Seedance runs: fal.ai, or aivideoapi.ai with the files stored on fal.ai (aivideoapi only takes web addresses). */
+export const SEEDANCE_SERVICES = ['fal', 'aivideoapi'] as const
+export type SeedanceService = (typeof SEEDANCE_SERVICES)[number]
+export const SEEDANCE_TIERS = ['standard', 'fast', 'v2.5'] as const
+export type SeedanceTier = (typeof SEEDANCE_TIERS)[number]
+export const SEEDANCE_TIER_NAME: Record<SeedanceTier, string> = { standard: 'Seedance 2.0', fast: 'Seedance 2.0 Fast', 'v2.5': 'Seedance 2.5' }
+
 export const isVideoModel = (v: unknown): v is VideoModel => (VIDEO_MODELS as readonly unknown[]).includes(v)
 
 /**
@@ -60,9 +67,21 @@ export function ltxFrames(seconds: number, fps = 24): number {
  * bills per "video token" (width × height × fps × seconds / 1024), at a lower rate when a reference
  * video is sent. LTX on RunPod bills GPU seconds; about 90 s of an 80 GB GPU per clip, plus start-up.
  */
-export function estimateCost(model: VideoModel, seconds: number): { low: number; high: number } {
+export function estimateCost(
+  model: VideoModel,
+  seconds: number,
+  seedance: { service?: SeedanceService; tier?: SeedanceTier } = {}
+): { low: number; high: number } {
   if (model === 'seedance') {
-    const tokens = (1280 * 720 * 24 * seconds) / 1024
+    // Both services bill the reference video's length as well as the clip's: the guide is as long as the clip.
+    const billed = seconds * 2
+    if (seedance.service === 'aivideoapi') {
+      // Credits per second at 720p with a video reference; 1 credit = $0.005.
+      const credits = seedance.tier === 'fast' ? 20 : seedance.tier === 'v2.5' ? 38.78 : 25
+      const c = billed * credits * 0.005
+      return { low: c, high: c }
+    }
+    const tokens = (1280 * 720 * 24 * billed) / 1024
     const c = (tokens / 1000) * 0.0086016
     return { low: c, high: c }
   }

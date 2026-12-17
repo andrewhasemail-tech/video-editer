@@ -4,6 +4,8 @@ import type { PhotoLibrary, Take, VideoProgress, VideoSettingsView } from '../..
 import {
   GUIDE_FOLLOW,
   GUIDE_FOLLOW_INFO,
+  SEEDANCE_TIERS,
+  SEEDANCE_TIER_NAME,
   VIDEO_MODELS,
   VIDEO_MODEL_INFO,
   clipSeconds,
@@ -12,6 +14,8 @@ import {
   shotPhotos,
   starterPrompt,
   type GuideFollow,
+  type SeedanceService,
+  type SeedanceTier,
   type VideoModel
 } from '../../../shared/video'
 
@@ -58,9 +62,13 @@ export function ShotVideo({ root, sceneId, shot, edit, flush, onTake, busy }: Pr
     [shot.id]
   )
 
-  const ready = model === 'seedance' ? settings?.hasFalKey : settings?.hasRunpodKey && !!settings?.runpodEndpoint
+  const viaAivideoapi = settings?.seedanceService === 'aivideoapi'
+  const ready =
+    model === 'seedance' ? settings?.hasFalKey && (!viaAivideoapi || settings?.hasAivideoapiKey) : settings?.hasRunpodKey && !!settings?.runpodEndpoint
+  const modelName = model === 'seedance' ? SEEDANCE_TIER_NAME[settings?.seedanceTier ?? 'standard'] : info.name
+  const serviceName = model === 'seedance' && viaAivideoapi ? 'aivideoapi.ai' : info.service
   const seconds = clipSeconds(model, shot.length)
-  const cost = estimateCost(model, seconds)
+  const cost = estimateCost(model, seconds, { service: settings?.seedanceService, tier: settings?.seedanceTier })
   const costText = cost.low === cost.high ? `about ${money(cost.low)}` : `about ${money(cost.low)} to ${money(cost.high)}`
 
   const toggle = (ref: string): void => {
@@ -75,7 +83,7 @@ export function ShotVideo({ root, sceneId, shot, edit, flush, onTake, busy }: Pr
     try {
       await flush()
       const take = await window.storyframe.videoGenerate(root, sceneId, shot.id)
-      setDone(`${info.name} clip added to the takes as ${take.file}`)
+      setDone(`${modelName} clip added to the takes as ${take.file}`)
       onTake(take)
     } catch (e) {
       setError(errText(e))
@@ -170,7 +178,9 @@ export function ShotVideo({ root, sceneId, shot, edit, flush, onTake, busy }: Pr
           >
             {VIDEO_MODELS.map((m) => (
               <option key={m} value={m}>
-                {VIDEO_MODEL_INFO[m].name} ({VIDEO_MODEL_INFO[m].service})
+                {m === 'seedance'
+                  ? `${SEEDANCE_TIER_NAME[settings?.seedanceTier ?? 'standard']} (${viaAivideoapi ? 'aivideoapi.ai' : 'fal.ai'})`
+                  : `${VIDEO_MODEL_INFO[m].name} (${VIDEO_MODEL_INFO[m].service})`}
               </option>
             ))}
           </select>
@@ -276,17 +286,17 @@ export function ShotVideo({ root, sceneId, shot, edit, flush, onTake, busy }: Pr
                 : !shot.prompt?.trim()
                   ? 'Write a prompt first'
                   : !ready
-                    ? `Add your ${info.service} details in Video settings first`
-                    : `Render the guide video, send it with the prompt and photos to ${info.name}, and add the clip to the takes (${costText})`
+                    ? `Add your ${serviceName} details in Video settings first`
+                    : `Render the guide video, send it with the prompt and photos to ${modelName}, and add the clip to the takes (${costText})`
             }
             onClick={() => void generate()}
           >
-            Generate with {info.name}
+            Generate with {modelName}
           </button>
         )}
         {!ready && settings && (
           <button className="link small" onClick={() => setShowSettings(true)}>
-            Set up {info.service}
+            Set up {serviceName}
           </button>
         )}
       </div>
@@ -298,6 +308,7 @@ export function ShotVideo({ root, sceneId, shot, edit, flush, onTake, busy }: Pr
 
 function VideoSettings({ settings, onChange }: { settings: VideoSettingsView; onChange: (s: VideoSettingsView) => void }): ReactNode {
   const [fal, setFal] = useState('')
+  const [avapi, setAvapi] = useState('')
   const [runpod, setRunpod] = useState('')
   const [endpoint, setEndpoint] = useState(settings.runpodEndpoint)
   const [msg, setMsg] = useState<string | null>(null)
@@ -312,8 +323,55 @@ function VideoSettings({ settings, onChange }: { settings: VideoSettingsView; on
   return (
     <div className="video-settings">
       <p className="muted small">Keys are stored encrypted on this computer and only sent to their own service.</p>
+      <div className="row">
+        <strong className="small">Seedance</strong>
+        <select
+          className="small"
+          value={settings.seedanceService}
+          aria-label="Seedance service"
+          title="Which service runs Seedance. aivideoapi.ai is cheaper per clip, and reads the files from your fal.ai storage."
+          onChange={(e) => void save({ seedanceService: e.target.value as SeedanceService }, 'Saved')}
+        >
+          <option value="fal">fal.ai</option>
+          <option value="aivideoapi">aivideoapi.ai (files stored on fal.ai)</option>
+        </select>
+      </div>
+      {settings.seedanceService === 'aivideoapi' && (
+        <>
+          <div className="small">
+            aivideoapi.ai key · {settings.hasAivideoapiKey ? <span className="ok">key saved</span> : <span className="muted">no key</span>}
+          </div>
+          <div className="row">
+            <input
+              type="password"
+              placeholder="aivideoapi.ai API key (sk-live-…)"
+              value={avapi}
+              onChange={(e) => setAvapi(e.target.value)}
+              aria-label="aivideoapi.ai API key"
+            />
+            <button
+              className="btn small"
+              disabled={!avapi.trim()}
+              title="Save the aivideoapi.ai key"
+              onClick={() => void save({ aivideoapiKey: avapi }, 'aivideoapi.ai key saved').then(() => setAvapi(''))}
+            >
+              Save
+            </button>
+            {settings.hasAivideoapiKey && (
+              <button
+                className="btn small danger"
+                title="Forget the aivideoapi.ai key"
+                onClick={() => void save({ aivideoapiKey: null }, 'aivideoapi.ai key removed')}
+              >
+                Remove
+              </button>
+            )}
+          </div>
+        </>
+      )}
       <div className="small">
-        <strong>Seedance 2.0 on fal.ai</strong> · {settings.hasFalKey ? <span className="ok">key saved</span> : <span className="muted">no key</span>}
+        fal.ai key{settings.seedanceService === 'aivideoapi' ? ' (only stores the files)' : ''} ·{' '}
+        {settings.hasFalKey ? <span className="ok">key saved</span> : <span className="muted">no key</span>}
       </div>
       <div className="row">
         <input type="password" placeholder="fal.ai API key" value={fal} onChange={(e) => setFal(e.target.value)} aria-label="fal.ai API key" />
@@ -333,15 +391,18 @@ function VideoSettings({ settings, onChange }: { settings: VideoSettingsView; on
       </div>
       <div className="row">
         <label className="small" style={{ display: 'inline-flex', flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-          Speed
+          Version
           <select
             className="small"
             value={settings.seedanceTier}
-            title="Fast is cheaper and quicker, with a little less detail"
-            onChange={(e) => void save({ seedanceTier: e.target.value as 'standard' | 'fast' }, 'Saved')}
+            title="2.0 Fast is cheaper and quicker, with a little less detail. 2.5 is newer and costs more."
+            onChange={(e) => void save({ seedanceTier: e.target.value as SeedanceTier }, 'Saved')}
           >
-            <option value="standard">Standard</option>
-            <option value="fast">Fast</option>
+            {SEEDANCE_TIERS.map((t) => (
+              <option key={t} value={t}>
+                {SEEDANCE_TIER_NAME[t]}
+              </option>
+            ))}
           </select>
         </label>
         <label className="small" style={{ display: 'inline-flex', flexDirection: 'row', alignItems: 'center', gap: 4 }}>

@@ -3,8 +3,8 @@ import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { parseShotFile, serializeShotFile, newShot } from '../src/shared/shots'
-import { clipSeconds, composePrompt, ltxFrames, parseRefPhotos, shotPhotos, starterPrompt } from '../src/shared/video'
-import { cleanEndpointId, generateLtx, generateSeedance, type Fetch } from '../src/main/video/services'
+import { clipSeconds, composePrompt, estimateCost, ltxFrames, parseRefPhotos, shotPhotos, starterPrompt } from '../src/shared/video'
+import { cleanEndpointId, generateLtx, generateSeedance, generateSeedanceAivideoapi, type Fetch } from '../src/main/video/services'
 import { VideoService, type StoredVideoSettings } from '../src/main/video/generate'
 
 /** A stand-in for the network: each handler matches a method and URL and returns a Response. */
@@ -166,6 +166,77 @@ describe('Seedance on fal.ai', () => {
     const failing = fakeNet(routes(() => json({ status: 'IN_PROGRESS', error: 'Content policy: real person' })))
     await expect(generateSeedance(failing.fetch, job, { key: 'k' })).rejects.toThrow(/Content policy/)
     expect(failing.calls.some((c) => c.method === 'PUT' && c.url.endsWith('/cancel'))).toBe(true)
+  })
+})
+
+describe('Seedance on aivideoapi.ai', () => {
+  const upload: [RegExp, (url: string, init?: RequestInit) => Response][] = [
+    [
+      /^POST https:\/\/rest\.fal\.ai\/storage\/upload\/initiate/,
+      (_u, init) =>
+        json({
+          upload_url: `https://up.example/${JSON.parse(String(init!.body)).file_name}`,
+          file_url: `https://v3.fal.media/${JSON.parse(String(init!.body)).file_name}`
+        })
+    ],
+    [/^PUT https:\/\/up\.example\//, () => new Response('', { status: 200 })]
+  ]
+
+  it('stores the files on fal.ai, runs the job on aivideoapi.ai and downloads the clip', async () => {
+    let n = 0
+    const net = fakeNet([
+      ...upload,
+      [/^POST https:\/\/api\.aivideoapi\.ai\/v1\/videos\/generations$/, () => json({ code: 200, msg: 'success', data: { taskId: 't1' } })],
+      [
+        /^GET https:\/\/api\.aivideoapi\.ai\/v1\/tasks\/t1$/,
+        () =>
+          json({
+            code: 200,
+            data: ++n < 3 ? { status: 'processing' } : { status: 'completed', output: { urls: ['https://cdn.example/out.mp4'], metadata: { seed: 9 } } }
+          })
+      ],
+      [/^GET https:\/\/cdn\.example\/out\.mp4$/, () => new Response(new Uint8Array(clip))]
+    ])
+    const r = await generateSeedanceAivideoapi(net.fetch, job, { key: 'sk-live-av', falKey: 'fal-k', tier: 'fast' })
+    expect(r.video.equals(clip)).toBe(true)
+    expect(r).toMatchObject({ jobId: 't1', seed: 9 })
+    const submit = net.calls.find((c) => c.url.endsWith('/v1/videos/generations'))!
+    expect(JSON.parse(String(submit.init!.body))).toEqual({
+      model: 'doubao-seedance-2.0-fast',
+      input: {
+        prompt: job.prompt,
+        generation_type: 'omni_reference',
+        video_urls: ['https://v3.fal.media/g.mp4'],
+        image_urls: ['https://v3.fal.media/1.jpg'],
+        duration: 5,
+        resolution: '720p',
+        aspect_ratio: '16:9',
+        generate_audio: false
+      }
+    })
+    // Each key goes only to its own service.
+    for (const c of net.calls) {
+      const h = JSON.stringify(c.init?.headers ?? {})
+      if (!c.url.startsWith('https://api.aivideoapi.ai/')) expect(h).not.toContain('sk-live-av')
+      if (!/^https:\/\/rest\.fal\.ai\//.test(c.url)) expect(h).not.toContain('fal-k')
+    }
+  })
+
+  it('explains a failed job and a refused key', async () => {
+    const failing = fakeNet([
+      ...upload,
+      [/generations$/, () => json({ code: 200, data: { taskId: 't2' } })],
+      [/tasks\/t2$/, () => json({ data: { status: 'failed', error: { code: 'upstream_error', message: 'Image contains a public figure' } } })]
+    ])
+    await expect(generateSeedanceAivideoapi(failing.fetch, job, { key: 'k', falKey: 'f' })).rejects.toThrow(/public figure.*refunds/)
+    const refused = fakeNet([...upload, [/generations$/, () => json({ error: { code: 'invalid_api_key', message: 'Invalid API key' } }, 401)]])
+    await expect(generateSeedanceAivideoapi(refused.fetch, job, { key: 'k', falKey: 'f' })).rejects.toThrow(/API key was refused.*Invalid API key/)
+  })
+
+  it('counts the guide video in Seedance costs', () => {
+    expect(estimateCost('seedance', 10, { service: 'aivideoapi' }).low).toBeCloseTo(2.5)
+    expect(estimateCost('seedance', 10, { service: 'aivideoapi', tier: 'fast' }).low).toBeCloseTo(2)
+    expect(estimateCost('seedance', 10).low).toBeCloseTo(3.72, 1)
   })
 })
 

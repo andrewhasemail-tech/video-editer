@@ -1,13 +1,29 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
-import { GUIDE_FOLLOW_INFO, REF_PHOTO, VIDEO_MODEL_INFO, clipSeconds, composePrompt, shotPhotos, splitRef, type VideoModel } from '../../shared/video'
+import {
+  GUIDE_FOLLOW_INFO,
+  REF_PHOTO,
+  SEEDANCE_SERVICES,
+  SEEDANCE_TIERS,
+  SEEDANCE_TIER_NAME,
+  VIDEO_MODEL_INFO,
+  clipSeconds,
+  composePrompt,
+  shotPhotos,
+  splitRef,
+  type SeedanceService,
+  type SeedanceTier,
+  type VideoModel
+} from '../../shared/video'
 import type { Shot } from '../../shared/shots'
 import type { VideoProgress, VideoSettingsView } from '../../shared/types'
-import { generateLtx, generateSeedance, ltxHealth, type Fetch, type MediaFile, type SeedanceTier } from './services'
+import { generateLtx, generateSeedance, generateSeedanceAivideoapi, ltxHealth, type Fetch, type MediaFile } from './services'
 
 /** What Storyframe keeps in settings.json under "video". Keys are encrypted with safeStorage. */
 export interface StoredVideoSettings {
   falKey?: string
+  aivideoapiKey?: string
+  seedanceService?: SeedanceService
   runpodKey?: string
   runpodEndpoint?: string
   seedanceTier?: SeedanceTier
@@ -46,8 +62,10 @@ export class VideoService {
     const s = await this.deps.readSettings()
     return {
       hasFalKey: !!s.falKey,
+      hasAivideoapiKey: !!s.aivideoapiKey,
       hasRunpodKey: !!s.runpodKey,
       runpodEndpoint: s.runpodEndpoint ?? '',
+      seedanceService: s.seedanceService ?? 'fal',
       seedanceTier: s.seedanceTier ?? 'standard',
       seedanceAudio: !!s.seedanceAudio
     }
@@ -55,21 +73,25 @@ export class VideoService {
 
   async update(patch: {
     falKey?: string | null
+    aivideoapiKey?: string | null
     runpodKey?: string | null
     runpodEndpoint?: string
+    seedanceService?: SeedanceService
     seedanceTier?: SeedanceTier
     seedanceAudio?: boolean
   }): Promise<VideoSettingsView> {
     const s = { ...(await this.deps.readSettings()) }
-    const setKey = (field: 'falKey' | 'runpodKey', v: string | null | undefined): void => {
+    const setKey = (field: 'falKey' | 'aivideoapiKey' | 'runpodKey', v: string | null | undefined): void => {
       if (v === undefined) return
       if (v && v.trim()) s[field] = this.deps.encrypt(v.trim())
       else delete s[field]
     }
     setKey('falKey', patch.falKey)
     setKey('runpodKey', patch.runpodKey)
+    setKey('aivideoapiKey', patch.aivideoapiKey)
+    if ((SEEDANCE_SERVICES as readonly unknown[]).includes(patch.seedanceService)) s.seedanceService = patch.seedanceService
     if (typeof patch.runpodEndpoint === 'string') s.runpodEndpoint = patch.runpodEndpoint.trim().slice(0, 200)
-    if (patch.seedanceTier === 'standard' || patch.seedanceTier === 'fast') s.seedanceTier = patch.seedanceTier
+    if ((SEEDANCE_TIERS as readonly unknown[]).includes(patch.seedanceTier)) s.seedanceTier = patch.seedanceTier
     if (typeof patch.seedanceAudio === 'boolean') s.seedanceAudio = patch.seedanceAudio
     await this.deps.writeSettings(s)
     return this.settings()
@@ -104,7 +126,15 @@ export class VideoService {
       if (!shot.prompt?.trim()) throw new Error('Write a prompt for this shot first')
       if (!shot.camera) throw new Error("Set the shot's camera in the 3D preview first; it becomes the guide video")
       const s = await this.deps.readSettings()
-      if (model === 'seedance' && !s.falKey) throw new Error('Add your fal.ai API key in Video settings first')
+      const engine = model === 'seedance' ? SEEDANCE_TIER_NAME[s.seedanceTier ?? 'standard'] : info.name
+      const viaAivideoapi = model === 'seedance' && s.seedanceService === 'aivideoapi'
+      if (model === 'seedance' && !s.falKey)
+        throw new Error(
+          viaAivideoapi
+            ? 'Add your fal.ai API key in Video settings first: it stores the files aivideoapi.ai reads'
+            : 'Add your fal.ai API key in Video settings first'
+        )
+      if (viaAivideoapi && !s.aivideoapiKey) throw new Error('Add your aivideoapi.ai API key in Video settings first')
       if (model === 'ltx' && (!s.runpodKey || !s.runpodEndpoint)) throw new Error('Add your RunPod API key and LTX endpoint id in Video settings first')
 
       const ok = (r?: string): string | undefined => (r && REF_PHOTO.test(r) ? r : undefined)
@@ -157,7 +187,8 @@ export class VideoService {
       const record = {
         shot: label,
         shot_id: shotId,
-        model: info.name,
+        model: engine,
+        ...(model === 'seedance' ? { service: viaAivideoapi ? 'aivideoapi.ai' : 'fal.ai' } : {}),
         prompt: shot.prompt.trim(),
         sent_prompt: prompt,
         photos: refs,
@@ -176,7 +207,14 @@ export class VideoService {
       try {
         result =
           model === 'seedance'
-            ? await generateSeedance(this.deps.fetch, job, { key: this.deps.decrypt(s.falKey!), tier: s.seedanceTier, audio: s.seedanceAudio })
+            ? viaAivideoapi
+              ? await generateSeedanceAivideoapi(this.deps.fetch, job, {
+                  key: this.deps.decrypt(s.aivideoapiKey!),
+                  falKey: this.deps.decrypt(s.falKey!),
+                  tier: s.seedanceTier,
+                  audio: s.seedanceAudio
+                })
+              : await generateSeedance(this.deps.fetch, job, { key: this.deps.decrypt(s.falKey!), tier: s.seedanceTier, audio: s.seedanceAudio })
             : await generateLtx(this.deps.fetch, job, { key: this.deps.decrypt(s.runpodKey!), endpointId: s.runpodEndpoint! })
       } catch (e) {
         // A clip the service made but that could not be downloaded: keep its address so it can be fetched by hand.
@@ -194,7 +232,7 @@ export class VideoService {
       await fs.copyFile(`${archive}.mp4`, tmp)
       status('Adding the clip to the takes')
       try {
-        return await this.deps.addTake(root, sceneId, { shotId, label, engine: info.name, prompt: shot.prompt.trim() }, tmp)
+        return await this.deps.addTake(root, sceneId, { shotId, label, engine, prompt: shot.prompt.trim() }, tmp)
       } finally {
         await fs.rm(tmp, { force: true }).catch(() => undefined)
       }

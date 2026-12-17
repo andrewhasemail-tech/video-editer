@@ -9,6 +9,8 @@
  * Both take a `fetch` so tests can stand in for the services. Keys are only ever sent in headers.
  */
 
+import type { SeedanceTier } from '../../shared/video'
+
 export type Fetch = (url: string, init?: RequestInit) => Promise<Response>
 
 export interface MediaFile {
@@ -66,7 +68,8 @@ async function failure(res: Response, what: string): Promise<Error> {
     try {
       const j = JSON.parse(text) as { detail?: unknown; error?: unknown; message?: unknown }
       const d = j.detail ?? j.error ?? j.message
-      detail = typeof d === 'string' ? d : JSON.stringify(d)
+      const m = d && typeof d === 'object' && 'message' in d ? (d as { message?: unknown }).message : undefined
+      detail = typeof d === 'string' ? d : typeof m === 'string' ? m : JSON.stringify(d)
     } catch {
       detail = text
     }
@@ -104,11 +107,12 @@ async function download(fetch: Fetch, url: string, signal?: AbortSignal, tries =
 
 export const FAL_REST = 'https://rest.fal.ai'
 export const FAL_QUEUE = 'https://queue.fal.run'
-export const SEEDANCE_ENDPOINTS = {
+export const SEEDANCE_ENDPOINTS: Record<SeedanceTier, string> = {
   standard: 'bytedance/seedance-2.0/reference-to-video',
-  fast: 'bytedance/seedance-2.0/fast/reference-to-video'
-} as const
-export type SeedanceTier = keyof typeof SEEDANCE_ENDPOINTS
+  fast: 'bytedance/seedance-2.0/fast/reference-to-video',
+  'v2.5': 'bytedance/seedance-2.5/reference-to-video'
+}
+export type { SeedanceTier }
 
 /** Uploads one file to fal's storage and returns its public https address. */
 export async function falUpload(fetch: Fetch, key: string, file: MediaFile, signal?: AbortSignal): Promise<string> {
@@ -197,6 +201,97 @@ export async function generateSeedance(fetch: Fetch, job: GenerateJob, opts: See
   if (!out.video?.url) throw new Error(`Seedance returned no video${out.detail ? `: ${JSON.stringify(out.detail).slice(0, 300)}` : ''}`)
   onStatus?.('Downloading the clip')
   return { video: await download(fetch, out.video.url, signal), jobId: queued.request_id, seed: out.seed }
+}
+
+// ---------------------------------------------------------------- Seedance on aivideoapi.ai
+
+export const AIVIDEOAPI = 'https://api.aivideoapi.ai'
+export const AIVIDEOAPI_MODELS: Record<SeedanceTier, string> = {
+  standard: 'doubao-seedance-2.0',
+  fast: 'doubao-seedance-2.0-fast',
+  'v2.5': 'doubao-seedance-2.5'
+}
+
+export interface AivideoapiOptions {
+  key: string
+  /** aivideoapi.ai only takes web addresses, so the files go to fal.ai's storage first. */
+  falKey: string
+  tier?: SeedanceTier
+  audio?: boolean
+}
+
+export function aivideoapiInput(
+  job: Pick<GenerateJob, 'prompt' | 'seconds'>,
+  videoUrl: string,
+  imageUrls: string[],
+  opts: Pick<AivideoapiOptions, 'tier' | 'audio'>
+): Record<string, unknown> {
+  return {
+    model: AIVIDEOAPI_MODELS[opts.tier ?? 'standard'],
+    input: {
+      prompt: job.prompt,
+      generation_type: 'omni_reference',
+      video_urls: [videoUrl],
+      ...(imageUrls.length ? { image_urls: imageUrls.slice(0, 9) } : {}),
+      duration: Math.min(15, Math.max(4, Math.round(job.seconds))),
+      resolution: '720p',
+      aspect_ratio: '16:9',
+      generate_audio: !!opts.audio
+    }
+  }
+}
+
+interface AivideoapiTask {
+  taskId?: string
+  task_id?: string
+  status?: string
+  output?: { urls?: string[]; metadata?: { seed?: number } } | null
+  error?: { code?: string; message?: string } | string | null
+}
+
+export async function generateSeedanceAivideoapi(fetch: Fetch, job: GenerateJob, opts: AivideoapiOptions): Promise<GenerateResult> {
+  const { signal, onStatus } = job
+  const auth = { Authorization: `Bearer ${opts.key}` }
+  onStatus?.('Uploading the guide video')
+  const videoUrl = await falUpload(fetch, opts.falKey, job.video, signal)
+  const imageUrls: string[] = []
+  for (const [i, img] of job.images.entries()) {
+    onStatus?.(`Uploading photo ${i + 1} of ${job.images.length}`)
+    imageUrls.push(await falUpload(fetch, opts.falKey, img, signal))
+  }
+  onStatus?.('Sending to Seedance')
+  const sub = await fetch(`${AIVIDEOAPI}/v1/videos/generations`, {
+    method: 'POST',
+    headers: { ...auth, 'Content-Type': 'application/json' },
+    body: JSON.stringify(aivideoapiInput(job, videoUrl, imageUrls, opts)),
+    signal
+  })
+  if (!sub.ok) throw await failure(sub, 'Seedance on aivideoapi.ai')
+  const created = (await sub.json()) as { code?: number; msg?: string; data?: AivideoapiTask } & AivideoapiTask
+  const taskId = created.data?.taskId ?? created.data?.task_id ?? created.taskId ?? created.task_id
+  if (!taskId) throw new Error(`aivideoapi.ai did not accept the job${created.msg ? `: ${created.msg}` : ''}`)
+  const deadline = Date.now() + (job.timeoutMs ?? 30 * 60_000)
+  let task: AivideoapiTask
+  for (;;) {
+    await sleep(job.pollMs ?? 5000, signal)
+    const st = await fetch(`${AIVIDEOAPI}/v1/tasks/${encodeURIComponent(taskId)}`, { headers: auth, signal })
+    if (!st.ok) throw await failure(st, 'Checking on Seedance')
+    const body = (await st.json()) as { data?: AivideoapiTask } & AivideoapiTask
+    task = body.data ?? body
+    const status = (task.status ?? '').toLowerCase()
+    if (status === 'completed' || status === 'succeeded' || status === 'success') break
+    if (status === 'failed' || status === 'error' || status === 'cancelled') {
+      const e = task.error
+      const why = typeof e === 'string' ? e : e?.message || e?.code || 'no reason given'
+      throw new Error(`Seedance could not make the clip: ${String(why).slice(0, 400)}. aivideoapi.ai refunds failed jobs.`)
+    }
+    onStatus?.(status === 'pending' ? 'In queue' : 'Generating')
+    if (Date.now() > deadline) throw new Error('Seedance took too long. Check the job on aivideoapi.ai before trying again.')
+  }
+  const url = task.output?.urls?.[0]
+  if (!url) throw new Error('Seedance finished but returned no video (it may have been blocked by the content filter)')
+  onStatus?.('Downloading the clip')
+  return { video: await download(fetch, url, signal), jobId: taskId, seed: task.output?.metadata?.seed }
 }
 
 // ---------------------------------------------------------------- LTX 2.5 on RunPod

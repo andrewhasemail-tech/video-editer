@@ -36,7 +36,7 @@ npm test             # vitest
 powershell -ExecutionPolicy Bypass -File scripts\desktop-shortcut.ps1   # Windows desktop shortcut
 ```
 
-Expected test results are 66 passed and 2 skipped on Linux, and 65 passed and 3 skipped on
+Expected test results are 69 passed and 2 skipped on Linux, and 68 passed and 3 skipped on
 Windows, where the fake-claude script test is skipped.
 
 The Blender tests run only when `STORYFRAME_TEST_BPY_PYTHON` points at a Python that has the
@@ -61,7 +61,7 @@ work on a headless Linux box. Under `xvfb-run`, add `--use-angle=swiftshader
 | `src/main/agent/llm.ts` | Anthropic, OpenAI, Google and local (OpenAI-compatible) API providers |
 | `src/main/polyhaven.ts` | Poly Haven's free models for agent-built sets: search, and glTF downloads cached in `userData/polyhaven` |
 | `src/main/photos.ts`, `panels/Photos.tsx` | Photos panel: the location bible and a folder per character, each with pictures and `notes.md` |
-| `src/main/video/`, `src/shared/video.ts`, `panels/ShotVideo.tsx` | AI video per shot: prompt, model (Seedance 2.0 on fal.ai or LTX 2.5 on the user's RunPod endpoint), photo picks, and the Generate button. The Quick export render is the guide video; the clip is filed as a take. Keys live encrypted under `video` in settings.json |
+| `src/main/video/`, `src/shared/video.ts`, `panels/ShotVideo.tsx` | AI video per shot: prompt, model (Seedance 2.0/2.5 on fal.ai, or on aivideoapi.ai with the files stored on fal.ai because aivideoapi only takes URLs; or LTX 2.5 on the user's RunPod endpoint), photo picks, and the Generate button. The Quick export render is the guide video; the clip is filed as a take. Keys live encrypted under `video` in settings.json |
 | `workers/ltx-runpod/` | The LTX 2.5 RunPod Serverless worker (Dockerfile, `handler.py`, setup README) |
 | `src/main/phone.ts`, `resources/phone/index.html` | Phone camera: HTTPS page on port 47322, QR code, WebSocket |
 | `src/preload/index.ts` | `window.storyframe`, the only bridge from the interface to main. Types are in `src/shared/types.ts` |
