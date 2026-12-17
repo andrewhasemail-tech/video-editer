@@ -86,7 +86,12 @@ async function failure(res: Response, what: string): Promise<Error> {
   } catch {
     /* no body */
   }
-  if (res.status === 401 || res.status === 403) return new Error(`${what}: the ${what === 'RunPod' ? 'RunPod API key' : 'server password'} was not accepted`)
+  if (res.status === 401 || res.status === 403)
+    return new Error(
+      what === 'RunPod'
+        ? 'RunPod did not accept the API key for starting pods. In Video settings, use a RunPod key with Read / Write access (a restricted serverless-only key can run LTX but not start the upscale pod).'
+        : `${what}: the server password was not accepted`
+    )
   return new Error(`${what} answered ${res.status}${detail ? `: ${detail.slice(0, 300)}` : ''}`)
 }
 
