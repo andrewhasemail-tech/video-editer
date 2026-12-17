@@ -8,6 +8,18 @@ described at the top of `server.py`; it is the one Upscale4K.exe's client expect
 It runs on a **pod**, not Serverless, because Upscale4K.exe starts and stops a pod through RunPod's
 API and talks to it at `https://<pod id>-8000.proxy.runpod.net`. A stopped pod costs only its disk.
 
+## Story Creator rents its own pod
+
+Story Creator's **Upscale to 4K** needs no setup beyond a RunPod key with pod access in Video
+settings (All, or Restricted with Pods read/write). Each time, it rents a fresh `upscale4k-auto`
+pod on the first free 48 GB GPU (L40S, RTX 6000 Ada, L40, A6000, A40), with a one-off password,
+and deletes it five minutes after the last upscale. The pod also deletes itself after 20 idle
+minutes, and RunPod stops it after 4 hours whatever happens. The first upscale of a session waits
+for the setup below (about 5 to 10 minutes) because nothing is kept between sessions: a stopped
+pod can only restart on its own machine, whose GPU is often taken.
+
+## A fixed pod for Upscale4K.exe
+
 ## Set up on runpod.io
 
 1. **Pods → Deploy**, a 48 GB GPU (L40S is fastest for the price; A40 or RTX A6000 are cheaper).
@@ -33,6 +45,7 @@ API and talks to it at `https://<pod id>-8000.proxy.runpod.net`. A stopped pod c
 | --- | --- | --- |
 | `UPSCALE4K_TOKEN` | (required) | Bearer token every request must carry |
 | `UPSCALE4K_IDLE_STOP_MINUTES` | 30 | The pod stops itself after this long with nothing to do (0 = never) |
+| `UPSCALE4K_IDLE_ACTION` | `stop` | `terminate` deletes the pod instead of stopping it (Story Creator's rented pods) |
 | `UPSCALE4K_KEEP_HOURS` | 24 | Finished jobs nobody collected are deleted after this |
 | `SEEDVR2_MODEL` | `seedvr2_ema_3b_fp16.safetensors` | Or `seedvr2_ema_7b_fp16.safetensors` on an 80 GB GPU for the best quality |
 | `SEEDVR2_BATCH` | 9 | Frames SeedVR2 looks at together (4n+1). On running out of GPU memory a job retries with batch 5, then with part of the model in system RAM |

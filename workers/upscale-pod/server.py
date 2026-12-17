@@ -47,6 +47,8 @@ ROOT = Path(os.environ.get("UPSCALE4K_ROOT", "/workspace/upscale4k"))
 JOBS = ROOT / "jobs"
 TOKEN = os.environ.get("UPSCALE4K_TOKEN", "")
 IDLE_STOP_MINUTES = float(os.environ.get("UPSCALE4K_IDLE_STOP_MINUTES", "30"))
+# "stop" keeps the pod for Upscale4K.exe to start again; "terminate" deletes it (pods Story Creator rents)
+IDLE_ACTION = "terminate" if os.environ.get("UPSCALE4K_IDLE_ACTION") == "terminate" else "stop"
 KEEP_HOURS = float(os.environ.get("UPSCALE4K_KEEP_HOURS", "24"))
 
 ENGINES = {"seedvr2", "realesrgan", "anime"}
@@ -323,35 +325,39 @@ def housekeeping_loop() -> None:
             touch()
             continue
         if IDLE_STOP_MINUTES > 0 and now - last_activity > IDLE_STOP_MINUTES * 60:
-            print(f"Idle for {IDLE_STOP_MINUTES:g} minutes, stopping this pod", flush=True)
+            print(f"Idle for {IDLE_STOP_MINUTES:g} minutes, {IDLE_ACTION} this pod", flush=True)
             stop_pod()
             touch()  # try again later if stopping failed
 
 
 def stop_pod() -> None:
+    """Stops (or, with UPSCALE4K_IDLE_ACTION=terminate, deletes) this pod with the pod's own RunPod key."""
     pod = os.environ.get("RUNPOD_POD_ID")
     if not pod:
         print("Not on RunPod (no RUNPOD_POD_ID), so not stopping anything", flush=True)
         return
     if shutil.which("runpodctl"):
-        r = subprocess.run(["runpodctl", "stop", "pod", pod], capture_output=True, text=True)
+        args = ["runpodctl", "remove", "pod", pod] if IDLE_ACTION == "terminate" else ["runpodctl", "stop", "pod", pod]
+        r = subprocess.run(args, capture_output=True, text=True)
         print(r.stdout, r.stderr, flush=True)
         if r.returncode == 0:
             return
     key = os.environ.get("RUNPOD_API_KEY")
-    if key:
-        import urllib.request
+    if not key:
+        print("No RUNPOD_API_KEY in this pod, so it cannot stop itself", flush=True)
+        return
+    import urllib.request
 
-        req = urllib.request.Request(
-            f"https://api.runpod.io/v2/pods/{pod}/action",
-            method="POST",
-            data=json.dumps({"action": "stop"}).encode(),
-            headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
-        )
-        try:
-            urllib.request.urlopen(req, timeout=30).read()
-        except Exception as e:
-            print(f"Could not stop the pod: {e}", flush=True)
+    req = urllib.request.Request(
+        f"https://api.runpod.io/v2/pods/{pod}/action",
+        method="POST",
+        data=json.dumps({"action": IDLE_ACTION}).encode(),
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+    )
+    try:
+        urllib.request.urlopen(req, timeout=30).read()
+    except Exception as e:
+        print(f"Could not {IDLE_ACTION} the pod: {e}", flush=True)
 
 
 @app.on_event("startup")

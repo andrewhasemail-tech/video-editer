@@ -11,6 +11,7 @@
  * settings on the same computer (%APPDATA%\Upscale4K\settings.json), so setting up one sets up both.
  */
 
+import { randomBytes } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import type { UpscaleEngine, UpscaleProgress, UpscaleSettingsView } from '../shared/types'
@@ -98,6 +99,8 @@ async function failure(res: Response, what: string): Promise<Error> {
 }
 
 interface Conn {
+  /** A pod Story Creator rented for this and deletes when done. */
+  auto?: boolean
   podId: string
   token: string
   key: string | null
@@ -139,6 +142,36 @@ function normalEnv(env: unknown): Record<string, string> | undefined {
 }
 
 const workerUrl = (podId: string): string => `https://${podId}-8000.proxy.runpod.net`
+
+/** Name of the pods Story Creator rents for upscaling and deletes again afterwards. */
+export const AUTO_POD_NAME = 'upscale4k-auto'
+/** 48 GB cards SeedVR2 fits on at 4K, best first. RunPod's own GPU type ids. */
+export const AUTO_POD_GPUS = ['NVIDIA L40S', 'NVIDIA RTX 6000 Ada Generation', 'NVIDIA L40', 'NVIDIA RTX A6000', 'NVIDIA A40']
+/** Branch of the repo whose workers/upscale-pod a rented pod runs. */
+export const WORKER_BRANCH = 'claude/project-thread-rezg6h'
+const START_SH = `https://raw.githubusercontent.com/andrewhasemail-tech/video-editer/${WORKER_BRANCH}/workers/upscale-pod/start.sh`
+
+/** The request that rents a pod for the upscale worker (POST /v2/pods). */
+export function autoPodRequest(gpuId: string, token: string, now = Date.now()): Record<string, unknown> {
+  return {
+    name: AUTO_POD_NAME,
+    image: 'python:3.12-slim-bookworm',
+    gpu: { id: gpuId, count: 1 },
+    cloud: 'SECURE',
+    disk: 80,
+    ports: ['8000/http'],
+    env: {
+      UPSCALE4K_TOKEN: token,
+      UPSCALE4K_BRANCH: WORKER_BRANCH,
+      UPSCALE4K_ROOT: '/root/upscale4k',
+      UPSCALE4K_IDLE_ACTION: 'terminate',
+      UPSCALE4K_IDLE_STOP_MINUTES: '20'
+    },
+    cmd: ['bash', '-c', `python3 -c "import urllib.request as u; open('/start.sh','wb').write(u.urlopen('${START_SH}').read())" && bash /start.sh`],
+    // A safety net: even if everything else fails, RunPod stops it after 4 hours (a stopped pod without a volume costs nothing).
+    stopAt: new Date(now + 4 * 3600_000).toISOString()
+  }
+}
 
 interface WorkerJob {
   id: string
@@ -199,39 +232,52 @@ export class UpscaleService {
     return { podId: r.podId, token: r.token, key: await this.deps.runpodKey(), base: workerUrl(r.podId) }
   }
 
+  /** Passwords of the pods this app rented, by pod id. */
+  private autoTokens = new Map<string, string>()
+  private autoConns = new Map<string, Conn>()
+
   /**
-   * Finds the upscale server through the RunPod API, so a pod that was recreated (new id) is still
-   * found: the saved pod if it still exists, otherwise the account's pod that runs this worker (its
-   * environment has UPSCALE4K_TOKEN, or it is named upscale4k). The password comes from settings,
-   * or else from that pod's own UPSCALE4K_TOKEN. Without a RunPod key, it uses the saved pod as is.
+   * Finds or rents the upscale server. With a RunPod key: an upscale4k-auto pod that is already
+   * up, or else a fresh pod on the first free 48 GB GPU (AUTO_POD_GPUS), deleted again when the
+   * upscales are done. A stopped pod can only restart on its own machine, whose GPU is often taken,
+   * so nothing is kept between sessions. Without a RunPod key, the saved pod (or Upscale4K's) is used.
    */
-  async locate(signal?: AbortSignal): Promise<Conn & { status?: string }> {
-    const r = await this.resolved()
+  async locate(status: (t: string) => void = () => undefined, signal?: AbortSignal): Promise<Conn> {
     const key = await this.deps.runpodKey()
     if (!key) return this.conn()
     const pods = await this.listPods(key, signal)
-    const isWorker = (p: RunPodPod): boolean => !!p.env?.UPSCALE4K_TOKEN || /^upscale4k/i.test(p.name ?? '')
-    const live = pods.filter((p) => String(p.status ?? '').toUpperCase() !== 'TERMINATED')
-    const saved = live.find((p) => p.id === r.podId)
-    const rank = (p: RunPodPod): number => (String(p.status).toUpperCase() === 'RUNNING' ? 0 : 1)
-    const found =
-      saved && (isWorker(saved) || !live.some(isWorker))
-        ? saved
-        : live.filter(isWorker).sort((a, b) => rank(a) - rank(b) || String(b.createdAt ?? '').localeCompare(String(a.createdAt ?? '')))[0]
-    if (!found) {
-      throw new Error(
-        r.podId
-          ? `Your RunPod account has no pod ${r.podId} and no other upscale4k pod. Make one (see workers/upscale-pod/README.md) and press Upscale to 4K again.`
-          : 'Your RunPod account has no upscale4k pod yet. Make one (see workers/upscale-pod/README.md) and press Upscale to 4K again.'
-      )
+    const up = pods.find((p) => p.name === AUTO_POD_NAME && ['RUNNING', 'STARTING', 'PROVISIONING'].includes(String(p.status ?? '').toUpperCase()))
+    const upToken = up ? this.autoTokens.get(up.id) || up.env?.UPSCALE4K_TOKEN : undefined
+    if (up && upToken) return this.remember({ auto: true, podId: up.id, token: upToken, key, base: workerUrl(up.id) })
+    status('Renting a GPU on RunPod')
+    const token = randomBytes(20).toString('hex')
+    const tried: string[] = []
+    for (const gpu of AUTO_POD_GPUS) {
+      const res = await this.deps.fetch(RUNPOD_PODS, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(autoPodRequest(gpu, token)),
+        signal
+      })
+      if (res.ok) {
+        const pod = (await res.json()) as { id?: string }
+        if (!pod.id) throw new Error('RunPod did not say which pod it made')
+        this.autoTokens.set(pod.id, token)
+        return this.remember({ auto: true, podId: pod.id, token, key, base: workerUrl(pod.id) })
+      }
+      const err = await failure(res, 'RunPod')
+      if (res.status === 401 || res.status === 403) throw err
+      tried.push(`${gpu.replace(/^NVIDIA /, '')}: ${err.message.replace(/^RunPod answered /, '').slice(0, 120)}`)
     }
-    const token = (r.podId === found.id || !r.podId ? r.token : '') || found.env?.UPSCALE4K_TOKEN || r.token
-    if (!token) throw new Error(`Found the upscale pod ${found.id}, but not its server password. Add it in the 4K upscale settings.`)
-    if (found.id !== r.podId) {
-      const s = { ...(await this.deps.readSettings()), podId: found.id }
-      await this.deps.writeSettings(s)
+    throw new Error(`No 48 GB GPU is free on RunPod right now. Try again in a few minutes.\n${tried.join('\n')}`)
+  }
+
+  private remember(c: Conn): Conn {
+    if (c.auto) {
+      this.autoConns.set(c.podId, c)
+      this.startedPods.add(c.podId)
     }
-    return { podId: found.id, token, key, base: workerUrl(found.id), status: String(found.status ?? '').toUpperCase() }
+    return c
   }
 
   private async health(c: Conn, signal?: AbortSignal): Promise<{ ok: boolean; queued?: number; busy?: boolean; gpu?: string } | null> {
@@ -260,7 +306,12 @@ export class UpscaleService {
     })
     if (res.status === 401 || res.status === 403) {
       // RunPod's GraphQL API documents the key as an api_key query parameter; some keys only work that way.
-      res = await this.deps.fetch(`${RUNPOD_GRAPHQL}?api_key=${encodeURIComponent(key)}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body, signal })
+      res = await this.deps.fetch(`${RUNPOD_GRAPHQL}?api_key=${encodeURIComponent(key)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body,
+        signal
+      })
     }
     if (!res.ok) throw await failure(res, 'RunPod')
     const j = (await res.json()) as { data?: Record<string, unknown>; errors?: { message?: string }[] }
@@ -313,7 +364,7 @@ export class UpscaleService {
     return String(p.status ?? 'unknown').toUpperCase()
   }
 
-  private async podAction(c: Conn, action: 'start' | 'stop'): Promise<void> {
+  private async podAction(c: Conn, action: 'start' | 'stop' | 'terminate'): Promise<void> {
     const noGpu = (err: Error): Error =>
       action === 'start' && /not enough free GPUs|no.*GPU/i.test(err.message)
         ? new Error('RunPod has no free GPU on the machine this pod lives on right now. Try again later, or make a new pod where GPUs are free.')
@@ -322,7 +373,9 @@ export class UpscaleService {
       try {
         if (action === 'start')
           await this.graphql(c.key!, 'mutation($id: String!) { podResume(input: { podId: $id, gpuCount: 1 }) { id desiredStatus } }', { id: c.podId })
-        else await this.graphql(c.key!, 'mutation($id: String!) { podStop(input: { podId: $id }) { id desiredStatus } }', { id: c.podId })
+        else if (action === 'stop')
+          await this.graphql(c.key!, 'mutation($id: String!) { podStop(input: { podId: $id }) { id desiredStatus } }', { id: c.podId })
+        else await this.graphql(c.key!, 'mutation($id: String!) { podTerminate(input: { podId: $id }) }', { id: c.podId })
       } catch (e) {
         throw noGpu(e instanceof Error ? e : new Error(String(e)))
       }
@@ -339,6 +392,7 @@ export class UpscaleService {
   /** Makes sure the worker answers, starting the pod first when it is stopped. */
   private async ensureUp(c: Conn, status: (t: string) => void, signal: AbortSignal): Promise<void> {
     if (await this.health(c, signal)) return
+    if (c.auto) return this.waitUp(c, status, signal, 'Setting up the GPU (the first few minutes install the upscaler and download its models)')
     if (!c.key) throw new Error('The upscale server is not running. Add your RunPod API key in Video settings so Story Creator can start it.')
     const st = await this.podStatus(c)
     if (!['RUNNING', 'STARTING', 'PROVISIONING'].includes(st)) {
@@ -346,14 +400,24 @@ export class UpscaleService {
       await this.podAction(c, 'start')
       this.startedPods.add(c.podId)
     }
-    const deadline = Date.now() + (this.deps.startTimeoutMs ?? 15 * 60_000)
+    return this.waitUp(c, status, signal, 'Starting the GPU')
+  }
+
+  private async waitUp(c: Conn, status: (t: string) => void, signal: AbortSignal, label: string): Promise<void> {
+    const deadline = Date.now() + (this.deps.startTimeoutMs ?? 25 * 60_000)
     const t0 = Date.now()
+    let checks = 0
     while (Date.now() < deadline) {
       await sleep(this.deps.pollMs ?? 5000, signal)
       if (await this.health(c, signal)) return
-      status(`Starting the GPU (${Math.round((Date.now() - t0) / 1000)} s)`)
+      const mins = Math.floor((Date.now() - t0) / 60_000)
+      status(`${label}, ${mins ? `${mins} min` : `${Math.round((Date.now() - t0) / 1000)} s`}`)
+      if (c.auto && c.key && ++checks % 12 === 0) {
+        const st = await this.podStatus(c).catch(() => 'UNKNOWN')
+        if (['EXITED', 'TERMINATED', 'ERROR'].includes(st)) throw new Error(`The rented GPU stopped while setting up (${st.toLowerCase()}). Try again.`)
+      }
     }
-    throw new Error('The GPU did not come up in time. Check the pod on runpod.io; RunPod may have no free GPU of that kind right now.')
+    throw new Error('The GPU did not come up in time. Check the pod on runpod.io.')
   }
 
   /** Upscales `src` and saves the 4K copy as `dest`. `key` names the job for progress and cancel. */
@@ -369,7 +433,7 @@ export class UpscaleService {
     let jobId: string | null = null
     try {
       status('Locating the upscale server')
-      c = await this.locate(signal)
+      c = await this.locate(status, signal)
       const engine = opts.engine ?? (await this.resolved()).engine
       status('Checking the GPU')
       await this.ensureUp(c, status, signal)
@@ -443,6 +507,7 @@ export class UpscaleService {
     if (this.stopTimer) clearTimeout(this.stopTimer)
     this.cancel()
     if (!this.startedPods.size) return
+    for (const c of [...this.autoConns.values()]) await this.stopIfIdle(c).catch(() => undefined)
     const c = await this.conn().catch(() => null)
     if (c && this.startedPods.has(c.podId)) await this.stopIfIdle(c).catch(() => undefined)
   }
@@ -452,8 +517,10 @@ export class UpscaleService {
     if (this.running.size > 0 || !c.key || !this.startedPods.has(c.podId)) return
     const h = await this.health(c)
     if (h && (h.busy || (h.queued ?? 0) > 0)) return
-    await this.podAction(c, 'stop')
+    await this.podAction(c, c.auto ? 'terminate' : 'stop')
     this.startedPods.delete(c.podId)
+    this.autoConns.delete(c.podId)
+    this.autoTokens.delete(c.podId)
   }
 }
 

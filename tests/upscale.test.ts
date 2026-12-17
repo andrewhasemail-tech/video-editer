@@ -2,62 +2,92 @@ import { describe, expect, it } from 'vitest'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { UpscaleService, cleanPodId, readTrayAppSettings, upscaledName, type Fetch, type StoredUpscaleSettings } from '../src/main/upscale'
+import {
+  AUTO_POD_NAME,
+  UpscaleService,
+  autoPodRequest,
+  cleanPodId,
+  readTrayAppSettings,
+  upscaledName,
+  type Fetch,
+  type StoredUpscaleSettings
+} from '../src/main/upscale'
 import type { UpscaleProgress } from '../src/shared/types'
 
 const json = (v: unknown, status = 200): Response => new Response(JSON.stringify(v), { status, headers: { 'Content-Type': 'application/json' } })
-const POD = 'https://abcdefghij12-8000.proxy.runpod.net'
 
-/** A fake RunPod REST API plus a fake Upscale4K worker on the pod. */
-function fakePod(opts: { running?: boolean; fail?: boolean } = {}) {
-  let running = !!opts.running
-  let healthChecks = 0
+interface FakePod {
+  id: string
+  name: string
+  status: string
+  env: Record<string, string>
+  gpu: string
+  healthChecks: number
+}
+
+/** A fake RunPod pod API plus fake Upscale4K workers on its pods. */
+function fakeRunPod(opts: { busyGpus?: string[]; fail?: boolean; pods?: FakePod[]; key?: string } = {}) {
+  const pods: FakePod[] = opts.pods ?? []
   const calls: string[] = []
-  const jobs = new Map<string, { polls: number; body: number }>()
+  const jobs = new Map<string, { polls: number }>()
+  let n = 0
   const fetch: Fetch = async (url, init) => {
     const method = init?.method ?? 'GET'
     calls.push(`${method} ${url.replace(/\?.*/, '')}`)
     const auth = new Headers(init?.headers).get('authorization')
-    if (url === 'https://api.runpod.io/v2/pods') {
-      if (auth !== 'Bearer rp-key') return json({ error: 'bad key' }, 401)
-      return json([
-        { id: 'zzzother0001', name: 'ltx-dev', status: 'RUNNING', env: {} },
-        { id: 'abcdefghij12', name: 'upscale4k', status: running ? 'RUNNING' : 'EXITED', env: { UPSCALE4K_TOKEN: 's3cret' }, createdAt: '2026-12-17T08:00:00Z' }
-      ])
-    }
-    if (url.startsWith('https://api.runpod.io/v2/pods/abcdefghij12')) {
-      if (auth !== 'Bearer rp-key') return json({ error: 'bad key' }, 401)
-      if (url.endsWith('/action')) {
-        const action = JSON.parse(String(init?.body)).action
-        calls.push(`action ${action}`)
-        if (action === 'start') running = true
-        if (action === 'stop') running = false
+    if (url.startsWith('https://api.runpod.io/v2/pods')) {
+      if (auth !== `Bearer ${opts.key ?? 'rp-key'}`) return json({ detail: 'this token does not grant pods:read' }, 403)
+      if (url === 'https://api.runpod.io/v2/pods' && method === 'GET') return json(pods.map(({ healthChecks: _, gpu: __, ...p }) => p))
+      if (url === 'https://api.runpod.io/v2/pods' && method === 'POST') {
+        const body = JSON.parse(String(init?.body)) as ReturnType<typeof autoPodRequest> & { gpu: { id: string }; env: Record<string, string> }
+        if (opts.busyGpus?.includes(body.gpu.id)) return json({ detail: 'There are no longer any instances available with the requested specifications' }, 409)
+        const pod = {
+          id: `autopod${String(++n).padStart(5, '0')}`,
+          name: String(body.name),
+          status: 'PROVISIONING',
+          env: body.env,
+          gpu: body.gpu.id,
+          healthChecks: 0
+        }
+        pods.push(pod)
+        calls.push(`created on ${body.gpu.id}`)
+        return json({ id: pod.id, status: 'PROVISIONING' }, 201)
       }
-      return json({ id: 'abcdefghij12', status: running ? 'RUNNING' : 'EXITED' })
+      const m = /\/pods\/(\w+)\/action$/.exec(url)
+      if (m) {
+        const pod = pods.find((p) => p.id === m[1])
+        if (!pod) return json({ detail: 'not found' }, 404)
+        const action = JSON.parse(String(init?.body)).action as string
+        calls.push(`${action} ${pod.id}`)
+        pod.status = action === 'start' ? 'RUNNING' : action === 'stop' ? 'EXITED' : 'TERMINATED'
+        return action === 'terminate' ? new Response(null, { status: 204 }) : json({ id: pod.id, status: pod.status })
+      }
+      return json({ detail: 'not found' }, 404)
     }
-    if (!url.startsWith(POD)) return new Response('not found', { status: 404 })
-    if (!running) return new Response('pod not running', { status: 502 })
-    if (auth !== 'Bearer s3cret') return json({ detail: 'Wrong server password' }, 401)
+    const host = /^https:\/\/(\w+)-8000\.proxy\.runpod\.net/.exec(url)
+    const pod = host && pods.find((p) => p.id === host[1])
+    if (!pod || pod.status === 'EXITED' || pod.status === 'TERMINATED') return new Response('no such pod', { status: 502 })
+    if (auth !== `Bearer ${pod.env.UPSCALE4K_TOKEN}`) return json({ detail: 'Wrong server password' }, 401)
     const u = new URL(url)
     if (u.pathname === '/health') {
-      healthChecks++
-      return healthChecks < 2 && !opts.running ? new Response('starting', { status: 502 }) : json({ ok: true, gpu: 'L40S', queued: 0, busy: false })
+      if (++pod.healthChecks < 3 && pod.status !== 'RUNNING') return new Response('starting', { status: 502 })
+      pod.status = 'RUNNING'
+      return json({ ok: true, gpu: pod.gpu, queued: 0, busy: false })
     }
     if (method === 'POST' && u.pathname === '/jobs') {
       expect(u.searchParams.get('target')).toBe('4k')
-      expect(u.searchParams.get('engine')).toBe('realesrgan')
-      jobs.set('j1', { polls: 0, body: (init?.body as Uint8Array).byteLength })
+      jobs.set('j1', { polls: 0 })
       return json({ id: 'j1', state: 'queued' })
     }
-    const m = /^\/jobs\/(\w+)(\/result)?$/.exec(u.pathname)
-    if (m) {
-      const j = jobs.get(m[1])
+    const jm = /^\/jobs\/(\w+)(\/result)?$/.exec(u.pathname)
+    if (jm) {
+      const j = jobs.get(jm[1])
       if (!j) return json({ detail: 'No such job' }, 404)
       if (method === 'DELETE') {
-        jobs.delete(m[1])
+        jobs.delete(jm[1])
         return json({ ok: true })
       }
-      if (m[2]) return new Response(Buffer.from('4K VIDEO'), { status: 200 })
+      if (jm[2]) return new Response(Buffer.from('4K VIDEO'), { status: 200 })
       j.polls++
       if (opts.fail) return json({ id: 'j1', state: 'failed', error: 'CUDA out of memory' })
       return json(
@@ -66,10 +96,10 @@ function fakePod(opts: { running?: boolean; fail?: boolean } = {}) {
     }
     return new Response('not found', { status: 404 })
   }
-  return { fetch, calls, jobs, isRunning: () => running }
+  return { fetch, calls, jobs, pods }
 }
 
-async function setup(fetch: Fetch, settings: StoredUpscaleSettings, tray: { podId?: string; token?: string } = {}) {
+async function setup(fetch: Fetch, settings: StoredUpscaleSettings, opts: { tray?: { podId?: string; token?: string }; key?: string | null } = {}) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'sf-up-'))
   const src = path.join(dir, '4B_take2.mp4')
   await fs.writeFile(src, 'small video')
@@ -82,8 +112,8 @@ async function setup(fetch: Fetch, settings: StoredUpscaleSettings, tray: { podI
     decrypt: (b) => b.replace(/^enc:/, ''),
     readSettings: async () => stored,
     writeSettings: async (s) => void (stored = s),
-    runpodKey: async () => 'rp-key',
-    trayAppSettings: async () => tray,
+    runpodKey: async () => (opts.key === undefined ? 'rp-key' : opts.key),
+    trayAppSettings: async () => opts.tray ?? {},
     progress: (p) => progress.push(p),
     tempFile: (ext) => path.join(dir, `tmp${n++}.${ext}`),
     pollMs: 0,
@@ -92,6 +122,8 @@ async function setup(fetch: Fetch, settings: StoredUpscaleSettings, tray: { podI
   return { svc, dir, src, progress, stored: () => stored }
 }
 
+const settle = (): Promise<void> => new Promise((r) => setTimeout(r, 20))
+
 describe('4K upscale', () => {
   it('names the 4K copy after the take, and cleans pod ids', () => {
     expect(upscaledName('4B_take2.mp4')).toBe('4B_take2_4k.mp4')
@@ -99,91 +131,71 @@ describe('4K upscale', () => {
     expect(cleanPodId('55JCQTU8TL1CEJ')).toBe('55jcqtu8tl1cej')
   })
 
-  it('starts a stopped pod, upscales, saves the copy, and stops the pod it started', async () => {
-    const pod = fakePod()
-    const { svc, dir, src, progress } = await setup(pod.fetch, { podId: 'abcdefghij12', token: 'enc:s3cret', engine: 'realesrgan' })
+  it('asks RunPod for a pod that runs the worker, deletes itself when idle and never outlives 4 hours', () => {
+    const r = autoPodRequest('NVIDIA L40S', 'pw', Date.parse('2026-12-17T10:00:00Z')) as { env: Record<string, string>; stopAt: string; ports: string[] }
+    expect(r).toMatchObject({ name: AUTO_POD_NAME, gpu: { id: 'NVIDIA L40S', count: 1 }, cloud: 'SECURE' })
+    expect(r.env).toMatchObject({ UPSCALE4K_TOKEN: 'pw', UPSCALE4K_IDLE_ACTION: 'terminate' })
+    expect(r.ports).toEqual(['8000/http'])
+    expect(r.stopAt).toBe('2026-12-17T14:00:00.000Z')
+  })
+
+  it('rents a pod on the first free 48 GB GPU, upscales, saves the copy, then deletes the pod', async () => {
+    const rp = fakeRunPod({ busyGpus: ['NVIDIA L40S'] })
+    const { svc, dir, src, progress } = await setup(rp.fetch, { engine: 'realesrgan' })
     const dest = path.join(dir, '4B_take2_4k.mp4')
     await svc.upscale(src, dest, '4B_take2.mp4', 'scene1')
     expect(await fs.readFile(dest, 'utf8')).toBe('4K VIDEO')
-    expect(pod.calls).toContain('action start')
-    expect(pod.jobs.size).toBe(0) // the job was deleted on the worker
+    expect(rp.calls).toContain('created on NVIDIA RTX 6000 Ada Generation')
+    expect(rp.jobs.size).toBe(0)
+    expect(progress.map((p) => p.text)).toContain('Renting a GPU on RunPod')
+    expect(progress.some((p) => /^Setting up the GPU/.test(p.text))).toBe(true)
     expect(progress.some((p) => /Upscaling with Real-ESRGAN, 33%/.test(p.text))).toBe(true)
-    expect(progress.at(-1)?.text).toBe('')
-    await new Promise((r) => setTimeout(r, 20))
-    expect(pod.calls).toContain('action stop')
-    expect(pod.isRunning()).toBe(false)
+    await settle()
+    expect(rp.calls).toContain('terminate autopod00001')
+    expect(rp.pods[0].status).toBe('TERMINATED')
   })
 
-  it('leaves a pod running that it did not start', async () => {
-    const pod = fakePod({ running: true })
-    const { svc, dir, src } = await setup(pod.fetch, { podId: 'abcdefghij12', token: 'enc:s3cret', engine: 'realesrgan' })
+  it('reuses a rented pod that is already up instead of renting another, and deletes it when done', async () => {
+    const rp = fakeRunPod({
+      pods: [{ id: 'autopod77777', name: AUTO_POD_NAME, status: 'RUNNING', env: { UPSCALE4K_TOKEN: 'pw7' }, gpu: 'NVIDIA L40S', healthChecks: 5 }]
+    })
+    const { svc, dir, src } = await setup(rp.fetch, { engine: 'realesrgan' })
     await svc.upscale(src, path.join(dir, 'out.mp4'), 'k', 'scene1')
-    await new Promise((r) => setTimeout(r, 20))
-    expect(pod.calls.some((c) => c.startsWith('action'))).toBe(false)
+    expect(rp.calls.some((c) => c.startsWith('created'))).toBe(false)
+    await settle()
+    expect(rp.calls).toContain('terminate autopod77777') // a leftover rented pod is deleted too, so it stops billing
   })
 
-  it('uses the Upscale4K app settings when Storyframe has none, and reports failures', async () => {
-    const pod = fakePod({ running: true, fail: true })
-    const { svc, dir, src } = await setup(pod.fetch, { engine: 'realesrgan' }, { podId: 'abcdefghij12', token: 's3cret' })
-    expect(await svc.settings()).toMatchObject({ podId: 'abcdefghij12', hasToken: true, fromTrayApp: true })
-    await expect(svc.upscale(src, path.join(dir, 'out.mp4'), 'k', 'scene1')).rejects.toThrow(/CUDA out of memory/)
-    expect(pod.jobs.size).toBe(0)
+  it('says so when no 48 GB GPU is free anywhere', async () => {
+    const rp = fakeRunPod({ busyGpus: ['NVIDIA L40S', 'NVIDIA RTX 6000 Ada Generation', 'NVIDIA L40', 'NVIDIA RTX A6000', 'NVIDIA A40'] })
+    const { svc, dir, src } = await setup(rp.fetch, {})
+    await expect(svc.upscale(src, path.join(dir, 'out.mp4'), 'k', 'scene1')).rejects.toThrow(/No 48 GB GPU is free/)
   })
 
-  it('says when the password is wrong, and stores a new one encrypted', async () => {
-    const pod = fakePod({ running: true })
-    const { svc, dir, src, stored } = await setup(pod.fetch, { podId: 'abcdefghij12', token: 'enc:nope' })
-    await expect(svc.upscale(src, path.join(dir, 'out.mp4'), 'k', 'scene1')).rejects.toThrow(/server password/)
+  it('passes on a key without pod access, and failures from the worker', async () => {
+    const rp = fakeRunPod({ key: 'other' })
+    const { svc, dir, src } = await setup(rp.fetch, {})
+    await expect(svc.upscale(src, path.join(dir, 'out.mp4'), 'k', 'scene1')).rejects.toThrow(/pods:read/)
+    const rp2 = fakeRunPod({ fail: true })
+    const b = await setup(rp2.fetch, { engine: 'realesrgan' })
+    await expect(b.svc.upscale(b.src, path.join(b.dir, 'out.mp4'), 'k', 'scene1')).rejects.toThrow(/CUDA out of memory/)
+    expect(rp2.jobs.size).toBe(0)
+    await settle()
+    expect(rp2.pods[0].status).toBe('TERMINATED')
+  })
+
+  it('without a RunPod key, uses the saved pod or the Upscale4K app settings, and stores a new password encrypted', async () => {
+    const rp = fakeRunPod({
+      pods: [{ id: 'abcdefghij12', name: 'upscale4k', status: 'RUNNING', env: { UPSCALE4K_TOKEN: 's3cret' }, gpu: 'NVIDIA L40S', healthChecks: 5 }]
+    })
+    const { svc, dir, src, stored } = await setup(rp.fetch, { engine: 'realesrgan' }, { key: null, tray: { podId: 'abcdefghij12', token: 's3cret' } })
+    expect(await svc.settings()).toMatchObject({ podId: 'abcdefghij12', hasToken: true, fromTrayApp: true, hasRunpodKey: false })
+    await svc.upscale(src, path.join(dir, 'out.mp4'), 'k', 'scene1')
+    expect(rp.calls.some((c) => c.includes('api.runpod.io'))).toBe(false)
     const view = await svc.update({ token: 'new', podId: 'https://abcdefghij12-8000.proxy.runpod.net', engine: 'seedvr2' })
     expect(stored()).toEqual({ podId: 'abcdefghij12', token: 'enc:new', engine: 'seedvr2' })
     expect(view).toMatchObject({ podId: 'abcdefghij12', hasToken: true, fromTrayApp: false, engine: 'seedvr2' })
-  })
-
-  it('finds a recreated pod and its password through the RunPod API, and remembers the new id', async () => {
-    const pod = fakePod({ running: true })
-    const { svc, dir, src, stored, progress } = await setup(pod.fetch, { podId: 'oldpoddeleted1', engine: 'realesrgan' })
-    await svc.upscale(src, path.join(dir, 'out.mp4'), 'k', 'scene1')
-    expect(progress[0].text).toBe('Locating the upscale server')
-    expect(stored().podId).toBe('abcdefghij12')
-    expect(stored().token).toBeUndefined() // the password stays on the pod
-  })
-
-  it("falls back to RunPod's GraphQL API when the pod API refuses the key", async () => {
-    const base = fakePod()
-    let running = false
-    const actions: string[] = []
-    const fetch: Fetch = async (url, init) => {
-      if (url.startsWith('https://api.runpod.io/v2/pods')) return json({ title: 'Unauthorized', detail: 'Subject token is invalid or expired' }, 401)
-      if (url === 'https://api.runpod.io/graphql') return json({}, 401) // only ?api_key= works for this key
-      if (url === 'https://api.runpod.io/graphql?api_key=rp-key') {
-        const { query, variables } = JSON.parse(String(init?.body)) as { query: string; variables: { id?: string } }
-        if (query.includes('podResume')) {
-          actions.push(`resume ${variables.id}`)
-          running = true
-          await base.fetch('https://api.runpod.io/v2/pods/abcdefghij12/action', {
-            method: 'POST',
-            headers: { Authorization: 'Bearer rp-key' },
-            body: JSON.stringify({ action: 'start' })
-          })
-          return json({ data: { podResume: { id: variables.id, desiredStatus: 'RUNNING' } } })
-        }
-        if (query.includes('podStop')) {
-          actions.push(`stop ${variables.id}`)
-          running = false
-          return json({ data: { podStop: { id: variables.id, desiredStatus: 'EXITED' } } })
-        }
-        return json({
-          data: {
-            myself: { pods: [{ id: 'abcdefghij12', name: 'upscale4k', desiredStatus: running ? 'RUNNING' : 'EXITED', env: ['UPSCALE4K_TOKEN=s3cret'] }] }
-          }
-        })
-      }
-      return base.fetch(url, init)
-    }
-    const { svc, dir, src } = await setup(fetch, { engine: 'realesrgan' })
-    await svc.upscale(src, path.join(dir, 'out.mp4'), 'k', 'scene1')
-    await new Promise((r) => setTimeout(r, 20))
-    expect(actions).toEqual(['resume abcdefghij12', 'stop abcdefghij12'])
+    await expect(svc.upscale(src, path.join(dir, 'out2.mp4'), 'k', 'scene1')).rejects.toThrow(/server password/)
   })
 
   it('reads the tray app settings file only when it is set to RunPod', async () => {
