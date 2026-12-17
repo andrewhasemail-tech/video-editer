@@ -178,7 +178,7 @@ describe('LTX on RunPod', () => {
     expect(r.video.equals(clip)).toBe(true)
     const input = JSON.parse(String(net.calls[0].init!.body)).input
     expect(Buffer.from(input.guide_video, 'base64').toString()).toBe('guide')
-    expect(input).toMatchObject({ prompt: job.prompt, seconds: 5, fps: 24, width: 1280, height: 704 })
+    expect(input).toMatchObject({ prompt: job.prompt, seconds: 5, fps: 24, width: 1280, height: 720 })
     expect((net.calls[0].init!.headers as Record<string, string>).Authorization).toBe('Bearer rp')
     // The first and last frames go as keyframes.
     expect(Buffer.from(input.first_frame, 'base64').toString()).toBe('img')

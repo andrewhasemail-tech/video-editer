@@ -219,7 +219,7 @@ export function ltxInput(job: Pick<GenerateJob, 'prompt' | 'seconds' | 'video' |
       seconds: job.seconds,
       fps: 24,
       width: 1280,
-      height: 704,
+      height: 720,
       ...(seed !== undefined ? { seed } : {})
     }
   }

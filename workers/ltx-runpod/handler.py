@@ -12,7 +12,9 @@ Input (job["input"]), as sent by Storyframe (src/main/video/services.ts, ltxInpu
   last_frame_strength  float  0 to 1 (default 0.9)
   seconds      float  clip length, 1 to 10
   fps          int    24
-  width,height int    output size, multiples of 64 (Storyframe sends 1280 x 704)
+  width,height int    output size (Storyframe sends 1280 x 720). LTX's two-stage pipeline needs
+                      sides that are multiples of 128, so the clip is made at the size rounded up
+                      (1280 x 768) and scaled back; pictures and guide are stretched to match
   seed         int    optional
 
 Output: {"video": base64 MP4, "seed": int, "seconds": float}  or  {"error": "..."}
@@ -106,8 +108,8 @@ def key_error(text: str) -> str:
     return "\n".join(lines[-8:])[-900:]
 
 
-def fit_image(data: bytes, dst: str, width: int, height: int) -> None:
-    """Centre-crops the picture to the clip's aspect ratio and scales it to the clip's size."""
+def fit_image(data: bytes, dst: str, width: int, height: int, aspect: float) -> None:
+    """Centre-crops the picture to the clip's aspect ratio and scales it to the working size."""
     import cv2
     import numpy as np
 
@@ -115,7 +117,7 @@ def fit_image(data: bytes, dst: str, width: int, height: int) -> None:
     if img is None:
         raise ValueError("The first-frame picture could not be read")
     h, w = img.shape[:2]
-    target = width / height
+    target = aspect
     if w / h > target:
         nw = int(h * target)
         img = img[:, (w - nw) // 2 : (w - nw) // 2 + nw]
@@ -125,8 +127,14 @@ def fit_image(data: bytes, dst: str, width: int, height: int) -> None:
     cv2.imwrite(dst, cv2.resize(img, (width, height), interpolation=cv2.INTER_AREA))
 
 
-def snap(v: int, m: int = 64) -> int:
-    return max(m, int(round(v / m)) * m)
+def snap(v: int, m: int = 128) -> int:
+    """Rounds up to a multiple of m. Stage 1 runs at half size, and the video VAE halves that five
+    times more, so each side must divide by 128 (704 failed: 352 / 32 = 11 is odd)."""
+    return max(m, -(-v // m) * m)
+
+
+def even(v: int) -> int:
+    return max(64, min(1920, v)) // 2 * 2
 
 
 def handler(job):
@@ -139,8 +147,9 @@ def handler(job):
     fps = int(inp.get("fps") or 24)
     seconds = min(10.0, max(1.0, float(inp.get("seconds") or 5)))
     frames = max(9, round(seconds * fps / 8) * 8 + 1)
-    width = snap(int(inp.get("width") or 1280))
-    height = snap(int(inp.get("height") or 704))
+    out_w = even(int(inp.get("width") or 1280))
+    out_h = even(int(inp.get("height") or 720))
+    width, height = snap(out_w), snap(out_h)
     seed = int(inp.get("seed") if inp.get("seed") is not None else random.randint(0, 2**31 - 1))
 
     models = ensure_models()
@@ -172,12 +181,12 @@ def handler(job):
             cmd += ["--quantization", QUANTIZATION]
         if inp.get("first_frame"):
             first = os.path.join(tmp, "first.png")
-            fit_image(base64.b64decode(inp["first_frame"]), first, width, height)
+            fit_image(base64.b64decode(inp["first_frame"]), first, width, height, out_w / out_h)
             strength = min(1.0, max(0.0, float(inp.get("first_frame_strength") or 0.9)))
             cmd += ["--image", first, "0", f"{strength:.2f}"]
         if inp.get("last_frame"):
             last = os.path.join(tmp, "last.png")
-            fit_image(base64.b64decode(inp["last_frame"]), last, width, height)
+            fit_image(base64.b64decode(inp["last_frame"]), last, width, height, out_w / out_h)
             strength = min(1.0, max(0.0, float(inp.get("last_frame_strength") or 0.9)))
             cmd += ["--image", last, str(frames - 1), f"{strength:.2f}"]
 
@@ -188,8 +197,18 @@ def handler(job):
             err = clean_log(proc.stderr or "") or clean_log(proc.stdout or "")
             print(err[-6000:], flush=True)
             return {"error": f"LTX failed (exit {proc.returncode}): {key_error(err)}"}
-        print(f"Generated {frames} frames in {time.time() - t:.0f}s", flush=True)
-        return {"video": base64.b64encode(Path(out).read_bytes()).decode(), "seed": seed, "seconds": frames / fps}
+        print(f"Generated {frames} frames at {width}x{height} in {time.time() - t:.0f}s", flush=True)
+        final = out
+        if (width, height) != (out_w, out_h):
+            final = os.path.join(tmp, "final.mp4")
+            scale = subprocess.run(
+                ["ffmpeg", "-y", "-loglevel", "error", "-i", out, "-vf", f"scale={out_w}:{out_h}:flags=lanczos,setsar=1",
+                 "-c:v", "libx264", "-crf", "14", "-preset", "medium", "-pix_fmt", "yuv420p", "-c:a", "copy", "-movflags", "+faststart", final],
+                capture_output=True, text=True,
+            )
+            if scale.returncode != 0:
+                return {"error": f"Scaling the clip to {out_w}x{out_h} failed: {scale.stderr[-600:]}"}
+        return {"video": base64.b64encode(Path(final).read_bytes()).decode(), "seed": seed, "seconds": frames / fps}
 
 
 if __name__ == "__main__":
