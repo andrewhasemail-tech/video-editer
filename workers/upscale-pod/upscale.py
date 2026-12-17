@@ -1,0 +1,414 @@
+"""
+The two upscalers behind the worker, and the ffmpeg steps around them.
+
+  seedvr2      ByteDance's SeedVR2 video restorer (one-step diffusion; best for live action). Run
+               through the standalone CLI of numz/ComfyUI-SeedVR2_VideoUpscaler, pinned in start.sh,
+               writing PNG frames that ffmpeg then encodes with the original sound.
+  realesrgan   Real-ESRGAN (x2plus or x4plus, or the anime model with preset=anime), frame by frame
+               on the GPU through spandrel, piped straight from one ffmpeg into another.
+  anime        Real-ESRGAN's anime model.
+
+The result fits the target box (3840x2160 for 4k, 2560x1440, 1920x1080; turned round for portrait
+clips) and keeps the clip's shape, frame rate and sound.
+"""
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(os.environ.get("UPSCALE4K_ROOT", "/workspace/upscale4k"))
+MODELS = ROOT / "models"
+SEEDVR2_DIR = Path(os.environ.get("SEEDVR2_DIR", str(ROOT / "seedvr2")))
+SEEDVR2_MODEL = os.environ.get("SEEDVR2_MODEL", "seedvr2_ema_3b_fp16.safetensors")
+SEEDVR2_BATCH = int(os.environ.get("SEEDVR2_BATCH", "21"))
+SEEDVR2_CHUNK = int(os.environ.get("SEEDVR2_CHUNK", "0"))  # frames per chunk, 0 = whole clip at once
+SEEDVR2_EXTRA = os.environ.get("SEEDVR2_EXTRA", "")
+
+BOXES = {"4k": (3840, 2160), "1440p": (2560, 1440), "1080p": (1920, 1080)}
+
+ESRGAN = {
+    "x2": ("RealESRGAN_x2plus.pth", "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.1/RealESRGAN_x2plus.pth"),
+    "x4": ("RealESRGAN_x4plus.pth", "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.1.0/RealESRGAN_x4plus.pth"),
+    "anime": (
+        "RealESRGAN_x4plus_anime_6B.pth",
+        "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.2.4/RealESRGAN_x4plus_anime_6B.pth",
+    ),
+}
+
+
+class Cancelled(Exception):
+    pass
+
+
+_gpu = None
+
+
+def gpu_name() -> str:
+    global _gpu
+    if _gpu is None:
+        try:
+            out = subprocess.run(
+                ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader"], capture_output=True, text=True, timeout=10
+            ).stdout.strip()
+            _gpu = out.splitlines()[0] if out else "no GPU"
+        except Exception:
+            _gpu = "no GPU"
+    return _gpu
+
+
+def warm_up() -> None:
+    """Fetches the model files in the background after a start, so the first clip need not wait."""
+    try:
+        for key in ("x2", "x4", "anime"):
+            esrgan_weights(key)
+        if (SEEDVR2_DIR / "inference_cli.py").exists():
+            from huggingface_hub import hf_hub_download
+
+            dest = MODELS / "SEEDVR2"
+            for name, repo in ((SEEDVR2_MODEL, seedvr2_repo(SEEDVR2_MODEL)), ("ema_vae_fp16.safetensors", "numz/SeedVR2_comfyUI")):
+                if not (dest / name).exists():
+                    print(f"Downloading {repo}/{name}", flush=True)
+                    hf_hub_download(repo, name, local_dir=str(dest))
+        print("Models ready", flush=True)
+    except Exception as e:
+        print(f"Warm-up could not fetch every model (it will try again on the first clip): {e}", flush=True)
+
+
+def seedvr2_repo(name: str) -> str:
+    try:
+        sys.path.insert(0, str(SEEDVR2_DIR))
+        from src.utils.model_registry import get_model_repo  # type: ignore
+
+        return get_model_repo(name)
+    except Exception:
+        return "numz/SeedVR2_comfyUI"
+    finally:
+        if sys.path and sys.path[0] == str(SEEDVR2_DIR):
+            sys.path.pop(0)
+
+
+# ---------- probing and sizes ----------
+
+
+def probe(src: Path) -> dict:
+    r = subprocess.run(
+        ["ffprobe", "-v", "error", "-print_format", "json", "-show_streams", "-show_format", str(src)], capture_output=True, text=True
+    )
+    if r.returncode != 0:
+        raise RuntimeError(f"This file could not be read as a video: {r.stderr.strip()[-400:]}")
+    info = json.loads(r.stdout)
+    video = next((s for s in info.get("streams", []) if s.get("codec_type") == "video" and not s.get("disposition", {}).get("attached_pic")), None)
+    if not video:
+        raise RuntimeError("This file has no video")
+    w, h = int(video["width"]), int(video["height"])
+    rot = 0
+    for sd in video.get("side_data_list", []) or []:
+        if "rotation" in sd:
+            rot = int(float(sd["rotation"]))
+    rot = rot or int(float((video.get("tags") or {}).get("rotate", 0) or 0))
+    if abs(rot) % 180 == 90:
+        w, h = h, w  # ffmpeg turns the frames upright as it decodes
+    fps_s = video.get("avg_frame_rate") or video.get("r_frame_rate") or "24/1"
+    if fps_s in ("0/0", "0/1"):
+        fps_s = video.get("r_frame_rate") or "24/1"
+    num, _, den = fps_s.partition("/")
+    fps = float(num) / float(den or 1)
+    duration = float(video.get("duration") or info.get("format", {}).get("duration") or 0)
+    frames = int(video.get("nb_frames") or 0) or max(1, round(duration * fps))
+    audio = any(s.get("codec_type") == "audio" for s in info.get("streams", []))
+    return {"width": w, "height": h, "fps": fps, "fps_str": fps_s, "frames": frames, "duration": duration, "audio": audio}
+
+
+def target_size(w: int, h: int, target: str) -> tuple[int, int]:
+    bw, bh = BOXES[target]
+    if h > w:
+        bw, bh = bh, bw
+    scale = min(bw / w, bh / h)
+    return max(2, round(w * scale / 2) * 2), max(2, round(h * scale / 2) * 2)
+
+
+# ---------- encoding ----------
+
+_nvenc: dict[str, bool] = {}
+
+
+def has_encoder(name: str) -> bool:
+    """NVENC is listed by ffmpeg even when the container cannot use it, so try a tiny encode."""
+    if name not in _nvenc:
+        r = subprocess.run(
+            ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=black:s=256x256:d=0.2", "-c:v", name, "-f", "null", "-"],
+            capture_output=True,
+            text=True,
+        )
+        _nvenc[name] = r.returncode == 0
+    return _nvenc[name]
+
+
+def encode_args(fmt: str) -> list[str]:
+    if fmt == "mov-prores":
+        return ["-c:v", "prores_ks", "-profile:v", "3", "-pix_fmt", "yuv422p10le", "-vendor", "apl0", "-c:a", "pcm_s16le"]
+    if fmt == "mp4-h264":
+        if has_encoder("h264_nvenc"):
+            v = ["-c:v", "h264_nvenc", "-preset", "p6", "-rc", "vbr", "-cq", "17", "-b:v", "0", "-pix_fmt", "yuv420p"]
+        else:
+            v = ["-c:v", "libx264", "-preset", "medium", "-crf", "16", "-pix_fmt", "yuv420p"]
+        return v + ["-c:a", "aac", "-b:a", "256k", "-movflags", "+faststart"]
+    # mp4-hevc, 10-bit to avoid banding in skies and gradients
+    if has_encoder("hevc_nvenc"):
+        v = ["-c:v", "hevc_nvenc", "-preset", "p6", "-rc", "vbr", "-cq", "19", "-b:v", "0", "-pix_fmt", "p010le", "-profile:v", "main10"]
+    else:
+        v = ["-c:v", "libx265", "-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p10le", "-x265-params", "log-level=error"]
+    return v + ["-tag:v", "hvc1", "-c:a", "aac", "-b:a", "256k", "-movflags", "+faststart"]
+
+
+def run_logged(cmd: list[str], log, on_line=None, cancel=None) -> None:
+    log.write("$ " + " ".join(cmd) + "\n")
+    log.flush()
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1, errors="replace")
+    tail: list[str] = []
+    for line in p.stdout:  # type: ignore[union-attr]
+        log.write(line)
+        log.flush()
+        tail = (tail + [line.rstrip()])[-25:]
+        if on_line:
+            on_line(line)
+        if cancel and cancel():
+            p.kill()
+            raise Cancelled()
+    if p.wait() != 0:
+        raise RuntimeError(f"{Path(cmd[0]).name} failed (exit {p.returncode}):\n" + "\n".join(t for t in tail if t.strip())[-1200:])
+
+
+# ---------- the job ----------
+
+
+def run(src: Path, out: Path, work: Path, engine: str, preset: str, target: str, fmt: str, progress, log) -> None:
+    info = probe(src)
+    w, h = target_size(info["width"], info["height"], target)
+    log.write(f"Input {info['width']}x{info['height']} {info['fps']:.3f} fps, {info['frames']} frames, audio={info['audio']}\n")
+    log.write(f"Output {w}x{h} {fmt} with {engine} ({preset}) on {gpu_name()}\n")
+    log.flush()
+    work.mkdir(parents=True, exist_ok=True)
+    if engine == "seedvr2":
+        run_seedvr2(src, out, work, info, w, h, fmt, progress, log)
+    else:
+        model = "anime" if engine == "anime" or preset == "anime" else ("x2" if max(w / info["width"], h / info["height"]) <= 2 else "x4")
+        run_esrgan(src, out, info, w, h, fmt, model, progress, log)
+
+
+def mux_frames(frames_glob: str, src: Path, out: Path, info: dict, w: int, h: int, fmt: str, progress, log) -> None:
+    progress(0.92, "encoding")
+    total = info["frames"]
+    cmd = ["ffmpeg", "-y", "-v", "error", "-stats_period", "2", "-progress", "pipe:1", "-framerate", info["fps_str"],
+           "-pattern_type", "glob", "-i", frames_glob, "-i", str(src), "-map", "0:v", "-map", "1:a?",
+           "-vf", f"scale={w}:{h}:flags=lanczos,setsar=1"] + encode_args(fmt) + ["-r", info["fps_str"], str(out)]
+
+    def on_line(line: str) -> None:
+        m = re.match(r"frame=(\d+)", line)
+        if m:
+            progress(0.92 + 0.08 * min(1.0, int(m.group(1)) / max(1, total)), "encoding")
+
+    run_logged(cmd, log, on_line)
+
+
+def run_seedvr2(src: Path, out: Path, work: Path, info: dict, w: int, h: int, fmt: str, progress, log) -> None:
+    cli = SEEDVR2_DIR / "inference_cli.py"
+    if not cli.exists():
+        raise RuntimeError("SeedVR2 is not installed on this server (start.sh installs it)")
+    frames_dir = work / "frames"
+    frames_dir.mkdir(parents=True, exist_ok=True)
+    total = info["frames"]
+    batch = SEEDVR2_BATCH
+    if total < batch:
+        batch = max(1, (total - 1) // 4 * 4 + 1)  # 4n+1, no more than the clip has
+    cmd = [
+        sys.executable, str(cli), str(src),
+        "--output", str(frames_dir), "--output_format", "png",
+        "--model_dir", str(MODELS / "SEEDVR2"),
+        "--dit_model", SEEDVR2_MODEL,
+        "--resolution", str(min(w, h)), "--max_resolution", str(max(w, h)),
+        "--batch_size", str(batch),
+        "--color_correction", "lab",
+        "--vae_encode_tiled", "--vae_decode_tiled",
+    ]
+    if SEEDVR2_CHUNK > 0:
+        cmd += ["--chunk_size", str(SEEDVR2_CHUNK), "--temporal_overlap", "4"]
+    if SEEDVR2_EXTRA:
+        cmd += SEEDVR2_EXTRA.split()
+    progress(0.01, "loading SeedVR2")
+    done = {"stop": False}
+
+    def count_frames() -> None:
+        # The CLI writes one PNG per finished frame, which is the most honest progress there is.
+        while not done["stop"]:
+            n = sum(1 for _ in frames_dir.rglob("*.png"))
+            if n:
+                try:
+                    progress(0.05 + 0.85 * min(1.0, n / max(1, total)), f"upscaling with SeedVR2 ({n}/{total} frames)")
+                except Cancelled:
+                    return
+            time.sleep(3)
+
+    stages = {"Encoding batch": "SeedVR2: reading frames", "Upscaling batch": "SeedVR2: upscaling", "Decoding batch": "SeedVR2: writing frames"}
+    last_stage = {"s": ""}
+
+    def on_line(line: str) -> None:
+        for key, label in stages.items():
+            if key in line:
+                m = re.search(r"(\d+)/(\d+)", line)
+                s = f"{label} {m.group(0)}" if m else label
+                if s != last_stage["s"] and not any(frames_dir.rglob("*.png")):
+                    last_stage["s"] = s
+                    progress(0.03, s)
+
+    t = threading.Thread(target=count_frames, daemon=True)
+    t.start()
+    try:
+        env = dict(os.environ, PYTHONUNBUFFERED="1")
+        log.write("$ " + " ".join(cmd) + "\n")
+        log.flush()
+        p = subprocess.Popen(cmd, cwd=str(SEEDVR2_DIR), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1, errors="replace", env=env)
+        tail: list[str] = []
+        for line in p.stdout:  # type: ignore[union-attr]
+            log.write(line)
+            log.flush()
+            tail = (tail + [line.rstrip()])[-30:]
+            try:
+                on_line(line)
+            except Cancelled:
+                p.kill()
+                raise
+        if p.wait() != 0:
+            text = "\n".join(tail)
+            if "out of memory" in text.lower():
+                raise RuntimeError("SeedVR2 ran out of GPU memory. Try a GPU with more memory, or set SEEDVR2_BATCH lower (e.g. 5).\n" + text[-800:])
+            raise RuntimeError(f"SeedVR2 failed (exit {p.returncode}):\n" + text[-1200:])
+    finally:
+        done["stop"] = True
+        t.join(timeout=5)
+    pngs = sorted(frames_dir.rglob("*.png"))
+    if not pngs:
+        raise RuntimeError("SeedVR2 finished but wrote no frames")
+    mux_frames(str(pngs[0].parent / "*.png"), src, out, info, w, h, fmt, progress, log)
+
+
+def esrgan_weights(key: str) -> Path:
+    name, url = ESRGAN[key]
+    path = MODELS / "ESRGAN" / name
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".part")
+        print(f"Downloading {name}", flush=True)
+        with urllib.request.urlopen(url, timeout=120) as r, open(tmp, "wb") as f:
+            shutil.copyfileobj(r, f)
+        os.replace(tmp, path)
+    return path
+
+
+_esrgan_cache: dict = {}
+
+
+def load_esrgan(key: str):
+    import torch
+    from spandrel import ModelLoader
+
+    if key not in _esrgan_cache:
+        _esrgan_cache.clear()
+        model = ModelLoader().load_from_file(str(esrgan_weights(key)))
+        dev = "cuda" if torch.cuda.is_available() else "cpu"
+        model = model.to(dev).eval()
+        if dev == "cuda" and model.supports_half:
+            model = model.half()
+        _esrgan_cache[key] = model
+    return _esrgan_cache[key]
+
+
+def upscale_tiled(model, x, tile: int, pad: int = 16):
+    """Upscales x (1,3,H,W) in overlapping tiles so 1080p and larger inputs fit in GPU memory."""
+    import torch
+
+    _, _, H, W = x.shape
+    s = model.scale
+    if H <= tile and W <= tile:
+        return model.model(x)
+    out = torch.empty((1, 3, H * s, W * s), dtype=x.dtype, device=x.device)
+    for y0 in range(0, H, tile):
+        for x0 in range(0, W, tile):
+            y1, x1 = min(H, y0 + tile), min(W, x0 + tile)
+            py0, px0, py1, px1 = max(0, y0 - pad), max(0, x0 - pad), min(H, y1 + pad), min(W, x1 + pad)
+            r = model.model(x[:, :, py0:py1, px0:px1])
+            out[:, :, y0 * s : y1 * s, x0 * s : x1 * s] = r[:, :, (y0 - py0) * s : (y0 - py0 + y1 - y0) * s, (x0 - px0) * s : (x0 - px0 + x1 - x0) * s]
+    return out
+
+
+def run_esrgan(src: Path, out: Path, info: dict, w: int, h: int, fmt: str, key: str, progress, log) -> None:
+    import numpy as np
+    import torch
+    import torch.nn.functional as F
+
+    progress(0.01, "loading Real-ESRGAN")
+    model = load_esrgan(key)
+    dev = next(model.model.parameters()).device
+    dtype = next(model.model.parameters()).dtype
+    tile = int(os.environ.get("ESRGAN_TILE", "512" if key != "x2" else "768"))
+    iw, ih = info["width"], info["height"]
+    total = info["frames"]
+    log.write(f"Real-ESRGAN {key} (x{model.scale}) on {dev}, tile {tile}\n")
+    log.flush()
+
+    dec = subprocess.Popen(
+        ["ffmpeg", "-v", "error", "-i", str(src), "-map", "0:v:0", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    enc_cmd = ["ffmpeg", "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}", "-framerate", info["fps_str"],
+               "-i", "-", "-i", str(src), "-map", "0:v", "-map", "1:a?"] + encode_args(fmt) + [str(out)]
+    log.write("$ " + " ".join(enc_cmd) + "\n")
+    log.flush()
+    enc = subprocess.Popen(enc_cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+    frame_bytes = iw * ih * 3
+    n = 0
+    t0 = time.time()
+    try:
+        with torch.inference_mode():
+            while True:
+                buf = dec.stdout.read(frame_bytes)  # type: ignore[union-attr]
+                if len(buf) < frame_bytes:
+                    break
+                x = torch.from_numpy(np.frombuffer(buf, np.uint8).reshape(ih, iw, 3).copy()).to(dev)
+                x = x.permute(2, 0, 1).unsqueeze(0).to(dtype) / 255.0
+                y = upscale_tiled(model, x, tile)
+                if (y.shape[3], y.shape[2]) != (w, h):
+                    y = F.interpolate(y.float(), size=(h, w), mode="bicubic", antialias=True, align_corners=False)
+                y = (y.clamp(0, 1) * 255.0).round().to(torch.uint8)[0].permute(1, 2, 0).contiguous().cpu().numpy()
+                enc.stdin.write(y.tobytes())  # type: ignore[union-attr]
+                n += 1
+                if n % 5 == 0 or n == total:
+                    fps = n / max(0.01, time.time() - t0)
+                    progress(0.02 + 0.96 * min(1.0, n / max(1, total)), f"upscaling with Real-ESRGAN ({n}/{total} frames, {fps:.1f} fps)")
+    except BrokenPipeError:
+        pass
+    except BaseException:
+        dec.kill()
+        enc.kill()
+        raise
+    finally:
+        try:
+            enc.stdin.close()  # type: ignore[union-attr]
+        except Exception:
+            pass
+    dec.wait()
+    enc_err = enc.stderr.read().decode(errors="replace") if enc.stderr else ""  # type: ignore[union-attr]
+    dec_err = dec.stderr.read().decode(errors="replace") if dec.stderr else ""  # type: ignore[union-attr]
+    log.write(dec_err + enc_err)
+    if enc.wait() != 0:
+        raise RuntimeError(f"Encoding failed: {enc_err.strip()[-800:]}")
+    if n == 0:
+        raise RuntimeError(f"No frames could be read from the video: {dec_err.strip()[-600:]}")
+    log.write(f"Upscaled {n} frames in {time.time() - t0:.0f}s\n")

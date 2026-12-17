@@ -1,0 +1,48 @@
+# Upscale4K GPU worker (RunPod pod)
+
+The server that **Upscale4K.exe** and Storyframe's **Upscale to 4K** button send clips to. It
+upscales to 4K (or 1440p or 1080p) with **SeedVR2** (live action) or **Real-ESRGAN** (anime, or as
+a fast option), keeps the frame rate and sound, and returns HEVC, H.264 or ProRes. The HTTP API is
+described at the top of `server.py`; it is the one Upscale4K.exe's client expects.
+
+It runs on a **pod**, not Serverless, because Upscale4K.exe starts and stops a pod through RunPod's
+API and talks to it at `https://<pod id>-8000.proxy.runpod.net`. A stopped pod costs only its disk.
+
+## Set up on runpod.io
+
+1. **Pods → Deploy**, a 48 GB GPU (L40S is fastest for the price; A40 or RTX A6000 are cheaper).
+2. **Template:** custom, image `python:3.12-slim-bookworm`.
+   - Container disk 20 GB. Volume disk 40 GB mounted at `/workspace` (Python packages and models
+     live there, so later starts are quick).
+   - Expose HTTP port `8000`.
+   - Start command:
+     ```
+     bash -c "python3 -c \"import urllib.request as u; open('/start.sh','wb').write(u.urlopen('https://raw.githubusercontent.com/andrewhasemail-tech/video-editer/main/workers/upscale-pod/start.sh').read())\" && bash /start.sh"
+     ```
+   - Environment variables:
+     - `UPSCALE4K_TOKEN`: a long random password. Upscale4K.exe calls it the server password.
+     - `UPSCALE4K_BRANCH`: `main` (or the branch to run).
+3. The first start installs PyTorch and SeedVR2 and downloads the models (about 10 minutes). Later
+   starts take a minute or two.
+4. In Upscale4K's settings choose **RunPod**, paste a RunPod API key (needs pod read and write), the
+   pod's ID and the server password.
+
+## Settings (environment variables)
+
+| Name | Default | What it does |
+| --- | --- | --- |
+| `UPSCALE4K_TOKEN` | (required) | Bearer token every request must carry |
+| `UPSCALE4K_IDLE_STOP_MINUTES` | 30 | The pod stops itself after this long with nothing to do (0 = never) |
+| `UPSCALE4K_KEEP_HOURS` | 24 | Finished jobs nobody collected are deleted after this |
+| `SEEDVR2_MODEL` | `seedvr2_ema_3b_fp16.safetensors` | Or `seedvr2_ema_7b_fp16.safetensors` on an 80 GB GPU for the best quality |
+| `SEEDVR2_BATCH` | 21 | Frames SeedVR2 looks at together (4n+1). Lower it if the GPU runs out of memory |
+| `SEEDVR2_CHUNK` | 0 | Frames per chunk for long clips (0 = whole clip at once); needs RAM for the clip at 4K |
+| `SEEDVR2_EXTRA` | | Extra `inference_cli.py` arguments |
+| `ESRGAN_TILE` | 512 | Tile size for Real-ESRGAN |
+| `UPSCALE4K_BRANCH` | `main` | Branch of this repo that the pod runs |
+
+## Testing without a GPU
+
+`pip install -r requirements.txt`, then
+`UPSCALE4K_ROOT=/tmp/u UPSCALE4K_TOKEN=test PORT=8000 python server.py`. Real-ESRGAN runs on the
+CPU (slowly); SeedVR2 needs an NVIDIA GPU.

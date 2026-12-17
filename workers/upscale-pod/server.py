@@ -1,0 +1,355 @@
+"""
+Upscale4K GPU worker: the HTTP server that Upscale4K.exe (and Storyframe's "Upscale to 4K") send
+clips to. It runs on a RunPod pod, port 8000, reached at https://<pod id>-8000.proxy.runpod.net.
+
+Every request needs "Authorization: Bearer <UPSCALE4K_TOKEN>".
+
+  GET    /health                 {"ok", "gpu", "engines", "queued", "busy", "idle_stop_minutes"}
+  POST   /jobs?filename=&engine=&preset=&target=&fmt=
+                                 body: the raw video file (application/octet-stream)
+                                 engine  seedvr2 | realesrgan | anime
+                                 preset  live-action | anime
+                                 target  4k | 1440p | 1080p
+                                 fmt     mp4-hevc | mp4-h264 | mov-prores
+                                 -> the job (below)
+  GET    /jobs                   [job, ...]
+  GET    /jobs/{id}              {"id", "filename", "state", "progress" (0 to 1), "stage", "error", ...}
+                                 state: queued | processing | done | failed
+  GET    /jobs/{id}/log          {"log": "..."}
+  GET    /jobs/{id}/result       the finished file (supports Range, so downloads can resume)
+  DELETE /jobs/{id}              removes the job and its files
+
+Errors come back as {"detail": "..."} with a 4xx or 5xx status.
+
+When nothing has happened for UPSCALE4K_IDLE_STOP_MINUTES (30 by default, 0 turns it off) the pod
+stops itself, so a forgotten pod does not keep billing for GPU time.
+"""
+
+import json
+import os
+import re
+import secrets
+import shutil
+import subprocess
+import threading
+import time
+import traceback
+from pathlib import Path
+
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse
+
+import upscale
+
+ROOT = Path(os.environ.get("UPSCALE4K_ROOT", "/workspace/upscale4k"))
+JOBS = ROOT / "jobs"
+TOKEN = os.environ.get("UPSCALE4K_TOKEN", "")
+IDLE_STOP_MINUTES = float(os.environ.get("UPSCALE4K_IDLE_STOP_MINUTES", "30"))
+KEEP_HOURS = float(os.environ.get("UPSCALE4K_KEEP_HOURS", "24"))
+
+ENGINES = {"seedvr2", "realesrgan", "anime"}
+PRESETS = {"live-action", "anime"}
+TARGETS = {"4k", "1440p", "1080p"}
+FORMATS = {"mp4-hevc", "mp4-h264", "mov-prores"}
+
+app = FastAPI(title="Upscale4K worker")
+lock = threading.Lock()
+wake = threading.Event()
+jobs: dict[str, dict] = {}
+last_activity = time.time()
+
+
+def touch() -> None:
+    global last_activity
+    last_activity = time.time()
+
+
+def auth(request: Request) -> None:
+    if not TOKEN:
+        raise HTTPException(503, "UPSCALE4K_TOKEN is not set on the server")
+    given = request.headers.get("authorization", "")
+    if not secrets.compare_digest(given.encode(), f"Bearer {TOKEN}".encode()):
+        raise HTTPException(401, "Wrong server password (UPSCALE4K_TOKEN)")
+
+
+def job_dir(job_id: str) -> Path:
+    if not re.fullmatch(r"[a-f0-9]{16}", job_id):
+        raise HTTPException(404, "No such job")
+    return JOBS / job_id
+
+
+def public(job: dict) -> dict:
+    return {k: v for k, v in job.items() if not k.startswith("_")}
+
+
+def save(job: dict) -> None:
+    d = JOBS / job["id"]
+    tmp = d / "job.json.tmp"
+    tmp.write_text(json.dumps(public(job)), encoding="utf-8")
+    os.replace(tmp, d / "job.json")
+
+
+def update(job: dict, **kw) -> None:
+    with lock:
+        job.update(kw)
+        job["updated"] = time.time()
+        save(job)
+
+
+def get_job(job_id: str) -> dict:
+    job_dir(job_id)
+    with lock:
+        job = jobs.get(job_id)
+    if not job:
+        raise HTTPException(404, "No such job")
+    return job
+
+
+def load_jobs() -> None:
+    """Jobs survive a restart of the server; one that was mid-way goes back in the queue."""
+    JOBS.mkdir(parents=True, exist_ok=True)
+    for d in JOBS.iterdir():
+        f = d / "job.json"
+        try:
+            job = json.loads(f.read_text(encoding="utf-8"))
+        except Exception:
+            shutil.rmtree(d, ignore_errors=True)
+            continue
+        if job.get("state") == "processing":
+            job.update(state="queued", progress=0.0, stage="queued on GPU (restarted)")
+        if job.get("state") == "uploading":
+            shutil.rmtree(d, ignore_errors=True)
+            continue
+        jobs[job["id"]] = job
+
+
+@app.get("/health")
+def health(_: None = Depends(auth)):
+    with lock:
+        queued = sum(1 for j in jobs.values() if j["state"] == "queued")
+        busy = any(j["state"] == "processing" for j in jobs.values())
+    return {
+        "ok": True,
+        "gpu": upscale.gpu_name(),
+        "engines": sorted(ENGINES),
+        "queued": queued,
+        "busy": busy,
+        "idle_stop_minutes": IDLE_STOP_MINUTES,
+    }
+
+
+@app.post("/jobs")
+async def create_job(
+    request: Request,
+    filename: str = "video.mp4",
+    engine: str = "seedvr2",
+    preset: str = "live-action",
+    target: str = "4k",
+    fmt: str = "mp4-hevc",
+    _: None = Depends(auth),
+):
+    for value, allowed, name in ((engine, ENGINES, "engine"), (preset, PRESETS, "preset"), (target, TARGETS, "target"), (fmt, FORMATS, "fmt")):
+        if value not in allowed:
+            raise HTTPException(400, f"Unknown {name} '{value}'. Use one of: {', '.join(sorted(allowed))}")
+    touch()
+    job_id = secrets.token_hex(8)
+    d = JOBS / job_id
+    d.mkdir(parents=True)
+    name = re.sub(r"[^\w.\- ()]+", "_", Path(filename).name).strip() or "video.mp4"
+    suffix = Path(name).suffix.lower() or ".mp4"
+    src = d / f"input{suffix}"
+    job = {
+        "id": job_id,
+        "filename": name,
+        "engine": engine,
+        "preset": preset,
+        "target": target,
+        "fmt": fmt,
+        "state": "uploading",
+        "progress": 0.0,
+        "stage": "receiving the file",
+        "error": None,
+        "created": time.time(),
+        "updated": time.time(),
+        "bytes": 0,
+        "result_name": None,
+        "result_bytes": None,
+    }
+    with lock:
+        jobs[job_id] = job
+        save(job)
+    size = 0
+    try:
+        with open(src, "wb") as f:
+            async for chunk in request.stream():
+                f.write(chunk)
+                size += len(chunk)
+    except Exception as e:
+        with lock:
+            jobs.pop(job_id, None)
+        shutil.rmtree(d, ignore_errors=True)
+        raise HTTPException(400, f"The upload was cut off: {e}")
+    if size == 0:
+        with lock:
+            jobs.pop(job_id, None)
+        shutil.rmtree(d, ignore_errors=True)
+        raise HTTPException(400, "The upload was empty")
+    update(job, state="queued", stage="queued on GPU", bytes=size)
+    wake.set()
+    touch()
+    return public(job)
+
+
+@app.get("/jobs")
+def list_jobs(_: None = Depends(auth)):
+    with lock:
+        return [public(j) for j in sorted(jobs.values(), key=lambda j: j["created"])]
+
+
+@app.get("/jobs/{job_id}")
+def read_job(job_id: str, _: None = Depends(auth)):
+    touch()
+    return public(get_job(job_id))
+
+
+@app.get("/jobs/{job_id}/log")
+def read_log(job_id: str, _: None = Depends(auth)):
+    get_job(job_id)
+    f = job_dir(job_id) / "log.txt"
+    text = f.read_text(encoding="utf-8", errors="replace") if f.exists() else ""
+    return {"log": text[-20000:]}
+
+
+@app.get("/jobs/{job_id}/result")
+def read_result(job_id: str, _: None = Depends(auth)):
+    job = get_job(job_id)
+    if job["state"] != "done" or not job.get("result_name"):
+        raise HTTPException(409, f"The job is {job['state']}, not done")
+    f = job_dir(job_id) / job["result_name"]
+    if not f.exists():
+        raise HTTPException(404, "The result file is gone")
+    touch()
+    stem = Path(job["filename"]).stem
+    media = "video/quicktime" if f.suffix == ".mov" else "video/mp4"
+    return FileResponse(f, media_type=media, filename=f"{stem}_{job['target']}{f.suffix}")
+
+
+@app.delete("/jobs/{job_id}")
+def delete_job(job_id: str, _: None = Depends(auth)):
+    job = get_job(job_id)
+    touch()
+    with lock:
+        if job["state"] == "processing":
+            job["_cancel"] = True
+        jobs.pop(job_id, None)
+    if job["state"] != "processing":
+        shutil.rmtree(job_dir(job_id), ignore_errors=True)
+    return {"ok": True}
+
+
+@app.exception_handler(Exception)
+async def crashed(request: Request, exc: Exception):
+    traceback.print_exc()
+    return JSONResponse(status_code=500, content={"detail": f"Server error: {exc}"})
+
+
+def run_job(job: dict) -> None:
+    d = JOBS / job["id"]
+    log_path = d / "log.txt"
+    src = next(d.glob("input.*"))
+    ext = ".mov" if job["fmt"] == "mov-prores" else ".mp4"
+    out = d / f"output{ext}"
+    with open(log_path, "a", encoding="utf-8") as log:
+
+        def progress(p: float, stage: str) -> None:
+            if job.get("_cancel"):
+                raise upscale.Cancelled()
+            update(job, progress=round(max(0.0, min(1.0, p)), 4), stage=stage)
+
+        try:
+            update(job, state="processing", progress=0.0, stage="starting", started=time.time())
+            t = time.time()
+            upscale.run(src, out, d / "work", job["engine"], job["preset"], job["target"], job["fmt"], progress, log)
+            shutil.rmtree(d / "work", ignore_errors=True)
+            src.unlink(missing_ok=True)
+            log.write(f"Finished in {time.time() - t:.0f}s\n")
+            update(job, state="done", progress=1.0, stage="done", result_name=out.name, result_bytes=out.stat().st_size, finished=time.time())
+        except upscale.Cancelled:
+            log.write("Cancelled\n")
+            shutil.rmtree(d, ignore_errors=True)
+        except Exception as e:
+            log.write(traceback.format_exc())
+            shutil.rmtree(d / "work", ignore_errors=True)
+            msg = str(e) or e.__class__.__name__
+            update(job, state="failed", stage="failed", error=msg[-1500:], finished=time.time())
+
+
+def worker_loop() -> None:
+    while True:
+        with lock:
+            queued = sorted((j for j in jobs.values() if j["state"] == "queued"), key=lambda j: j["created"])
+        if not queued:
+            wake.wait(5)
+            wake.clear()
+            continue
+        touch()
+        run_job(queued[0])
+        touch()
+
+
+def housekeeping_loop() -> None:
+    """Deletes old finished jobs, and stops the pod when it has been idle for a while."""
+    while True:
+        time.sleep(30)
+        now = time.time()
+        with lock:
+            old = [j for j in jobs.values() if j["state"] in ("done", "failed") and now - j.get("finished", now) > KEEP_HOURS * 3600]
+            for j in old:
+                jobs.pop(j["id"], None)
+            active = any(j["state"] in ("uploading", "queued", "processing") for j in jobs.values())
+        for j in old:
+            shutil.rmtree(JOBS / j["id"], ignore_errors=True)
+        if active:
+            touch()
+            continue
+        if IDLE_STOP_MINUTES > 0 and now - last_activity > IDLE_STOP_MINUTES * 60:
+            print(f"Idle for {IDLE_STOP_MINUTES:g} minutes, stopping this pod", flush=True)
+            stop_pod()
+            touch()  # try again later if stopping failed
+
+
+def stop_pod() -> None:
+    pod = os.environ.get("RUNPOD_POD_ID")
+    if not pod:
+        print("Not on RunPod (no RUNPOD_POD_ID), so not stopping anything", flush=True)
+        return
+    if shutil.which("runpodctl"):
+        r = subprocess.run(["runpodctl", "stop", "pod", pod], capture_output=True, text=True)
+        print(r.stdout, r.stderr, flush=True)
+        if r.returncode == 0:
+            return
+    key = os.environ.get("RUNPOD_API_KEY")
+    if key:
+        import urllib.request
+
+        req = urllib.request.Request(
+            f"https://rest.runpod.io/v1/pods/{pod}/stop", method="POST", headers={"Authorization": f"Bearer {key}"}
+        )
+        try:
+            urllib.request.urlopen(req, timeout=30).read()
+        except Exception as e:
+            print(f"Could not stop the pod: {e}", flush=True)
+
+
+@app.on_event("startup")
+def start_threads() -> None:
+    load_jobs()
+    threading.Thread(target=worker_loop, daemon=True, name="worker").start()
+    threading.Thread(target=housekeeping_loop, daemon=True, name="housekeeping").start()
+    threading.Thread(target=upscale.warm_up, daemon=True, name="warm-up").start()
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    uvicorn.run(app, host="0.0.0.0", port=int(os.environ.get("PORT", "8000")), log_level="info")
