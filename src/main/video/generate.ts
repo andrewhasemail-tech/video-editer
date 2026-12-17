@@ -21,6 +21,7 @@ import {
 import type { Shot } from '../../shared/shots'
 import type { VideoProgress, VideoSettingsView } from '../../shared/types'
 import { generateLtx, generateSeedance, generateSeedanceAivideoapi, ltxHealth, type Fetch, type MediaFile } from './services'
+import { walkerFrames } from '../../shared/walker'
 
 /** What Storyframe keeps in settings.json under "video". Keys are encrypted with safeStorage. */
 export interface StoredVideoSettings {
@@ -132,7 +133,11 @@ export class VideoService {
       const info = VIDEO_MODEL_INFO[model]
       if (!shot.prompt?.trim()) throw new Error('Write a prompt for this shot first')
       const noGuide = model === 'ltx' && shot.guideFollow === 'none'
+      const figureOnly = model === 'ltx' && shot.guideFollow === 'figure'
       if (!shot.camera && !noGuide) throw new Error("Set the shot's camera in the 3D preview first; it becomes the guide video")
+      if (figureOnly && !shot.walker) throw new Error('Place the walking figure in the 3D preview first (Figure start and Figure end)')
+      // The walking figure goes to LTX as a pose skeleton, seen through the shot's camera.
+      const pose = model === 'ltx' && !noGuide && shot.walker && shot.camera ? walkerFrames(shot.walker, shot.camera, shot.length) : undefined
       const s = await this.deps.readSettings()
       const engine = model === 'seedance' ? SEEDANCE_TIER_NAME[s.seedanceTier ?? 'standard'] : info.name
       const viaAivideoapi = model === 'seedance' && s.seedanceService === 'aivideoapi'
@@ -171,7 +176,7 @@ export class VideoService {
       const lastFrame = model === 'ltx' && last ? await load(last, 'last.jpg') : undefined
 
       let video: MediaFile | undefined
-      if (!noGuide) {
+      if (!noGuide && !figureOnly) {
         status('Rendering the guide video in Blender')
         const guidePath = await this.deps.guideVideo(root, sceneId, shotId)
         if (ctrl.signal.aborted) throw new Error('Cancelled')
@@ -186,6 +191,8 @@ export class VideoService {
         firstFrame,
         lastFrame,
         guideStrength,
+        pose,
+        poseOnly: figureOnly,
         seconds: clipSeconds(model, shot.length),
         signal: ctrl.signal,
         onStatus: status,
@@ -205,7 +212,7 @@ export class VideoService {
         photos: refs,
         first_frame: first ?? null,
         last_frame: last ?? null,
-        ...(model === 'ltx' ? { guide_follow: shot.guideFollow ?? 'layout', guide_strength: guideStrength } : {}),
+        ...(model === 'ltx' ? { guide_follow: shot.guideFollow ?? 'layout', guide_strength: guideStrength, walking_figure: pose ? shot.walker : null } : {}),
         seconds: job.seconds,
         started_at: new Date().toISOString()
       }

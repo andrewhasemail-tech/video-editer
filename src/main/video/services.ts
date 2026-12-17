@@ -10,6 +10,7 @@
  */
 
 import type { SeedanceTier } from '../../shared/video'
+import type { PoseFrame } from '../../shared/walker'
 
 export type Fetch = (url: string, init?: RequestInit) => Promise<Response>
 
@@ -29,6 +30,10 @@ export interface GenerateJob {
   lastFrame?: MediaFile
   /** LTX only: 0 to 1, how strongly the guide's shapes steer the clip (1 copies them). */
   guideStrength?: number
+  /** LTX only: the walking figure as the camera sees it, one frame of OpenPose points per 1/24 s. */
+  pose?: PoseFrame[]
+  /** LTX only: send the figure alone, without the grey set's edges. */
+  poseOnly?: boolean
   seconds: number
   signal?: AbortSignal
   /** Short status lines for the interface, like "In queue" or "Generating". */
@@ -309,7 +314,7 @@ export interface LtxOptions {
 
 /** The request body for workers/ltx-runpod (see its README for the full contract). */
 export function ltxInput(
-  job: Pick<GenerateJob, 'prompt' | 'seconds' | 'video' | 'firstFrame' | 'lastFrame' | 'guideStrength'>,
+  job: Pick<GenerateJob, 'prompt' | 'seconds' | 'video' | 'firstFrame' | 'lastFrame' | 'guideStrength' | 'pose' | 'poseOnly'>,
   seed?: number,
   size?: { width: number; height: number }
 ): Record<string, unknown> {
@@ -320,7 +325,9 @@ export function ltxInput(
       // LTX starts the clip on the first frame and can end it on the last.
       ...(job.firstFrame ? { first_frame: job.firstFrame.data.toString('base64'), first_frame_strength: 0.9 } : {}),
       ...(job.lastFrame ? { last_frame: job.lastFrame.data.toString('base64'), last_frame_strength: 0.9 } : {}),
-      ...(job.video && job.guideStrength !== undefined ? { guide_strength: job.guideStrength } : {}),
+      // The figure's skeleton is drawn over the guide's edges, or alone on black with pose_only.
+      ...(job.pose?.length ? { pose: job.pose, ...(job.poseOnly ? { pose_only: true } : {}) } : {}),
+      ...((job.video || job.pose?.length) && job.guideStrength !== undefined ? { guide_strength: job.guideStrength } : {}),
       seconds: job.seconds,
       fps: 24,
       width: size?.width ?? 1280,

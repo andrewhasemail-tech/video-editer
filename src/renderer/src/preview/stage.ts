@@ -2,6 +2,7 @@ import * as THREE from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { STARTER_SET, fromThree, keyAt, toThree, verticalFov, type CamKey, type ShotCamera, type Vec3 } from '../../../shared/camera'
+import { POSE_COLORS, POSE_LIMBS, walkerPose, type Walker } from '../../../shared/walker'
 
 const ASPECT = 16 / 9
 /** Speed steps for the slider and the [ ] keys. */
@@ -41,6 +42,10 @@ export class Stage {
   readonly camera = new THREE.PerspectiveCamera(40, ASPECT, 0.05, 2000)
   readonly controls: OrbitControls
   private set = new THREE.Group()
+  /** The walking figure, drawn as the OpenPose skeleton LTX is sent, posed at walkerT (0 to 1 through the shot). */
+  private figure = new THREE.Group()
+  private walker: Walker | null = null
+  private walkerT = 0
   private lens = 35
   private held = new Set<string>()
   private fast = false
@@ -74,6 +79,7 @@ export class Stage {
     grid.position.y = 0.002
     this.scene.add(grid)
     this.scene.add(this.set)
+    this.scene.add(this.figure)
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement)
     this.controls.enableDamping = true
@@ -181,6 +187,7 @@ export class Stage {
     if (this.anim) {
       const t = Math.min(1, (now - this.anim.t0) / 1000 / this.anim.seconds)
       this.applyKey(keyAt(this.anim.cam, t))
+      this.poseFigure(t)
       this.anim.onProgress(t)
       if (t >= 1) {
         const done = this.anim.done
@@ -523,6 +530,58 @@ export class Stage {
   scrub(cam: ShotCamera, t: number): void {
     this.stopMove()
     this.applyKey(keyAt(cam, t))
+    this.poseFigure(t)
+  }
+
+  /** The point on the set straight below (or above) the orbit target, in Blender coordinates: where a figure placed "here" stands. */
+  groundBelowTarget(): Vec3 {
+    const [x, y, z] = fromThree(this.controls.target.toArray() as Vec3)
+    const ray = new THREE.Raycaster(new THREE.Vector3(...toThree([x, y, z + 0.5])), new THREE.Vector3(0, -1, 0))
+    let hit = ray.intersectObject(this.set, true)[0]
+    if (!hit) {
+      ray.set(new THREE.Vector3(...toThree([x, y, z + 10000])), new THREE.Vector3(0, -1, 0))
+      hit = ray.intersectObject(this.set, true)[0]
+    }
+    const r = (n: number): number => Math.round(n * 1000) / 1000
+    return hit ? [r(x), r(y), r(fromThree(hit.point.toArray() as Vec3)[2])] : [r(x), r(y), 0]
+  }
+
+  /** Shows the shot's walking figure (or none), posed where it is at the start of the shot. */
+  setWalker(w: Walker | null): void {
+    const same = JSON.stringify(w) === JSON.stringify(this.walker)
+    this.walker = w
+    if (!same) this.poseFigure(this.anim ? this.walkerT : 0)
+  }
+
+  private poseFigure(t: number): void {
+    this.walkerT = t
+    const w = this.walker
+    this.figure.visible = !!w
+    if (!w) return
+    if (!this.figure.children.length) {
+      const geo = new THREE.CylinderGeometry(1, 1, 1, 8)
+      POSE_LIMBS.forEach((_, i) => {
+        const [r, g, b] = POSE_COLORS[i]
+        const mat = new THREE.MeshBasicMaterial({ color: new THREE.Color(r / 255, g / 255, b / 255) })
+        this.figure.add(new THREE.Mesh(geo, mat))
+      })
+      const head = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 12), new THREE.MeshBasicMaterial({ color: 0xff3355, transparent: true, opacity: 0.6 }))
+      head.name = 'head'
+      this.figure.add(head)
+    }
+    const pts = walkerPose(w, t).map((p) => new THREE.Vector3(...toThree(p)))
+    const up = new THREE.Vector3(0, 1, 0)
+    POSE_LIMBS.forEach(([a, b], i) => {
+      const m = this.figure.children[i] as THREE.Mesh
+      const dir = pts[b].clone().sub(pts[a])
+      const len = dir.length()
+      m.position.copy(pts[a]).addScaledVector(dir, 0.5)
+      m.scale.set(w.height * 0.025, Math.max(1e-4, len), w.height * 0.025)
+      if (len > 1e-6) m.quaternion.setFromUnitVectors(up, dir.normalize())
+    })
+    const head = this.figure.getObjectByName('head')!
+    head.position.copy(pts[0]).add(pts[1]).multiplyScalar(0.5).lerp(pts[0], 0.6)
+    head.scale.setScalar(w.height * 0.065)
   }
 
   stopMove(): void {

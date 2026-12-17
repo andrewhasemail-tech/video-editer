@@ -14,6 +14,11 @@ Input (job["input"]), as sent by Storyframe (src/main/video/services.ts, ltxInpu
   guide_strength float  optional, 0.1 to 1: how strongly the guide's shapes steer the clip
                       (default LTX_CONTROL_STRENGTH, 1.0). Lower keeps the camera move but lets the
                       first frame and prompt decide what the shapes are
+  pose         list   optional: a walking figure as the camera sees it, one frame per 1/fps s, each
+                      18 OpenPose body points [x, y] from 0 to 1 across and down the frame, or null
+                      where a point is out of view. Drawn as an OpenPose skeleton over the guide's
+                      edges (the union control reads pose as well as edges and depth)
+  pose_only    bool   draw the skeleton alone on black, without the guide video
   seconds      float  clip length, 1 to 10
   fps          int    24
   width,height int    output size (Storyframe sends 1280 x 720). LTX's two-stage pipeline needs
@@ -23,7 +28,8 @@ Input (job["input"]), as sent by Storyframe (src/main/video/services.ts, ltxInpu
 
 Output: {"video": base64 MP4, "seed": int, "seconds": float}  or  {"error": "..."}
 
-How it works: the grey guide render is turned into an edge (canny) video, which LTX 2.5 follows
+How it works: the grey guide render is turned into an edge (canny) video, with a walking figure's
+pose skeleton drawn on it when the shot has one, which LTX 2.5 follows
 through the IC-LoRA "union control" adapter. The two-stage distilled IC-LoRA pipeline from
 Lightricks/LTX-2 then renders the prompt on top of that layout and camera move.
 """
@@ -72,27 +78,75 @@ def ensure_models() -> dict:
     return paths
 
 
-def edges_video(src: str, dst: str, width: int, height: int, fps: int, frames: int) -> None:
-    """The guide render as white edges on black, the control signal the union IC-LoRA expects."""
-    import cv2
+# OpenPose body drawing (as in controlnet_aux's draw_bodypose): limbs between these points, colours in RGB.
+POSE_LIMBS = [(1, 2), (1, 5), (2, 3), (3, 4), (5, 6), (6, 7), (1, 8), (8, 9), (9, 10), (1, 11), (11, 12), (12, 13), (1, 0), (0, 14), (14, 16), (0, 15), (15, 17)]
+POSE_COLORS = [(255, 0, 0), (255, 85, 0), (255, 170, 0), (255, 255, 0), (170, 255, 0), (85, 255, 0), (0, 255, 0), (0, 255, 85), (0, 255, 170),
+               (0, 255, 255), (0, 170, 255), (0, 85, 255), (0, 0, 255), (85, 0, 255), (170, 0, 255), (255, 0, 255), (255, 0, 170), (255, 0, 85)]
 
-    cap = cv2.VideoCapture(src)
+
+def draw_pose(img, points, width: int, height: int) -> None:
+    """Draws one frame's OpenPose skeleton onto img (BGR) in place. Sizes follow the figure so a small person stays readable."""
+    import cv2
+    import numpy as np
+
+    pts = [None if p is None else (float(p[0]) * width, float(p[1]) * height) for p in (points or [])][:18]
+    pts += [None] * (18 - len(pts))
+    seen = [p for p in pts if p is not None]
+    if len(seen) < 2:
+        return
+    ys = [p[1] for p in seen]
+    tall = max(ys) - min(ys)
+    # The union control reads the guide at half size in 32 px latent cells: thin limbs on a small figure vanish.
+    stick = max(4, min(10, round(tall / 30)))
+    dot = max(4, min(10, round(tall / 30)))
+    canvas = img.copy()
+    for i, (a, b) in enumerate(POSE_LIMBS):
+        pa, pb = pts[a], pts[b]
+        if pa is None or pb is None:
+            continue
+        mx, my = (pa[0] + pb[0]) / 2, (pa[1] + pb[1]) / 2
+        length = ((pa[0] - pb[0]) ** 2 + (pa[1] - pb[1]) ** 2) ** 0.5
+        angle = np.degrees(np.arctan2(pa[1] - pb[1], pa[0] - pb[0]))
+        poly = cv2.ellipse2Poly((int(mx), int(my)), (max(1, int(length / 2)), stick), int(angle), 0, 360, 1)
+        r, g, bl = POSE_COLORS[i]
+        cv2.fillConvexPoly(canvas, poly, (bl, g, r))
+    cv2.addWeighted(canvas, 0.6, img, 0.4, 0, dst=img)
+    for i, p in enumerate(pts):
+        if p is None:
+            continue
+        r, g, bl = POSE_COLORS[i]
+        cv2.circle(img, (int(p[0]), int(p[1])), dot, (bl, g, r), thickness=-1)
+
+
+def control_video(src, dst: str, width: int, height: int, fps: int, frames: int, pose=None) -> None:
+    """The control signal the union IC-LoRA expects: the guide render as white edges on black, with the
+    walking figure's OpenPose skeleton drawn on top. With no guide (src None) the skeleton is drawn on black."""
+    import cv2
+    import numpy as np
+
+    cap = cv2.VideoCapture(src) if src else None
     out = cv2.VideoWriter(dst, cv2.VideoWriter_fourcc(*"mp4v"), fps, (width, height))
     last = None
     n = 0
     while n < frames:
-        ok, img = cap.read()
-        if not ok:
-            if last is None:
-                raise ValueError("The guide video has no frames")
-            img = last  # hold the last frame if the guide is shorter than the clip
-        last = img
-        img = cv2.resize(img, (width, height), interpolation=cv2.INTER_AREA)
-        grey = cv2.GaussianBlur(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), (3, 3), 0)
-        e = cv2.Canny(grey, 40, 120)
-        out.write(cv2.cvtColor(e, cv2.COLOR_GRAY2BGR))
+        if cap is None:
+            frame = np.zeros((height, width, 3), np.uint8)
+        else:
+            ok, img = cap.read()
+            if not ok:
+                if last is None:
+                    raise ValueError("The guide video has no frames")
+                img = last  # hold the last frame if the guide is shorter than the clip
+            last = img
+            img = cv2.resize(img, (width, height), interpolation=cv2.INTER_AREA)
+            grey = cv2.GaussianBlur(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), (3, 3), 0)
+            frame = cv2.cvtColor(cv2.Canny(grey, 40, 120), cv2.COLOR_GRAY2BGR)
+        if pose:
+            draw_pose(frame, pose[min(n, len(pose) - 1)], width, height)
+        out.write(frame)
         n += 1
-    cap.release()
+    if cap is not None:
+        cap.release()
     out.release()
 
 
@@ -147,7 +201,9 @@ def handler(job):
     if not prompt:
         return {"error": "No prompt"}
     # Without a guide video the clip comes from the first frame and prompt alone (DistilledPipeline).
-    use_guide = bool(inp.get("guide_video"))
+    pose = inp.get("pose") if isinstance(inp.get("pose"), list) and inp.get("pose") else None
+    pose_only = bool(pose and inp.get("pose_only"))
+    use_guide = bool(inp.get("guide_video")) or pose_only
     fps = int(inp.get("fps") or 24)
     seconds = min(10.0, max(1.0, float(inp.get("seconds") or 5)))
     frames = max(9, round(seconds * fps / 8) * 8 + 1)
@@ -165,8 +221,11 @@ def handler(job):
         control = os.path.join(tmp, "control.mp4")
         out = os.path.join(tmp, "out.mp4")
         if use_guide:
-            Path(guide).write_bytes(base64.b64decode(inp["guide_video"]))
-            edges_video(guide, control, width, height, fps, frames)
+            src = None
+            if not pose_only:
+                Path(guide).write_bytes(base64.b64decode(inp["guide_video"]))
+                src = guide
+            control_video(src, control, width, height, fps, frames, pose)
 
         cmd = [
             sys.executable, "-m", "ltx_pipelines.ic_lora" if use_guide else "ltx_pipelines.distilled",

@@ -1,7 +1,8 @@
 import type { IDockviewPanelProps } from 'dockview-react'
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { findNode, listScenes } from '../../../shared/binder'
-import { MAX_PATH, PATH_RATE, roundKey, type CamKey, type ShotCamera } from '../../../shared/camera'
+import { MAX_PATH, PATH_RATE, roundKey, type CamKey, type ShotCamera, type Vec3 } from '../../../shared/camera'
+import { WALKER_HEIGHT, type Walker } from '../../../shared/walker'
 import { shotLabel } from '../../../shared/shots'
 import type { BlenderStatus } from '../../../shared/types'
 import { SPEEDS, Stage, type NudgeAction } from '../preview/stage'
@@ -405,7 +406,7 @@ export function ViewportPanel({ api, containerApi }: IDockviewPanelProps): React
       s.stopMove()
       return
     }
-    if (!shot.camera.end) {
+    if (!shot.camera.end && !shot.walker) {
       s.setKey(shot.camera.start)
       setLens(s.getLens())
       return
@@ -413,6 +414,26 @@ export function ViewportPanel({ api, containerApi }: IDockviewPanelProps): React
     setPlaying(true)
     s.playMove(shot.camera, shot.length, setProgress, () => setPlaying(false))
   }
+
+  // The walking figure: placed on the set under the view's centre, kept in the shot (Blender coordinates).
+  const setWalker = (fn: (w: Walker | undefined, here: Vec3) => Walker | undefined): void => {
+    const s = stage.current
+    if (!s || !shot) return
+    const here = s.groundBelowTarget()
+    updateShots((list) =>
+      list.map((x) => {
+        if (x.id !== shot.id) return x
+        const w = fn(x.walker, here)
+        const next = { ...x }
+        if (w) next.walker = w
+        else delete next.walker
+        return next
+      })
+    )
+  }
+  useEffect(() => {
+    stage.current?.setWalker(shot?.walker ?? null)
+  }, [shot?.walker])
 
   const renderInBlender = async (): Promise<void> => {
     const s = stage.current
@@ -440,6 +461,8 @@ export function ViewportPanel({ api, containerApi }: IDockviewPanelProps): React
             : 'Starter set'
 
   const cam = shot?.camera
+  // The move plays (and can be scrubbed) when the camera moves or a figure walks.
+  const animated = !!cam && (!!cam.end || !!shot?.walker)
 
   // On-screen camera buttons: hold to keep moving.
   const nudgeTimer = useRef<number | undefined>(undefined)
@@ -753,7 +776,49 @@ export function ViewportPanel({ api, containerApi }: IDockviewPanelProps): React
             )}
           </>
         )}
-        {cam?.end && shot && (
+        {shot && (
+          <span className="figure-tools" title="A walking stand-in for the character. LTX follows its pose, so a small person still walks properly">
+            <span className="muted small">Figure</span>
+            <button
+              className="btn small"
+              title="Stand the walking figure on the set under the centre of the view, where it starts"
+              onClick={() => setWalker((w, here) => ({ from: here, to: w?.to ?? here, height: w?.height ?? WALKER_HEIGHT }))}
+            >
+              {shot.walker ? 'Start here' : 'Add here'}
+            </button>
+            {shot.walker && (
+              <>
+                <button
+                  className="btn small"
+                  title="Where the figure has walked to by the end of the shot (the centre of the view)"
+                  onClick={() => setWalker((w, here) => (w ? { ...w, to: here } : w))}
+                >
+                  End here
+                </button>
+                <label className="lens" title="The figure's height in metres; match it to the set's scale">
+                  <input
+                    className="secs"
+                    type="number"
+                    min={0.1}
+                    max={1000}
+                    step={0.05}
+                    value={shot.walker.height}
+                    aria-label="Figure height in metres"
+                    onChange={(e) => {
+                      const v = Math.min(1000, Math.max(0.1, Number(e.target.value) || WALKER_HEIGHT))
+                      setWalker((w) => (w ? { ...w, height: Math.round(v * 100) / 100 } : w))
+                    }}
+                  />
+                  <span className="small">m</span>
+                </label>
+                <button className="btn small" title="Take the walking figure out of this shot" onClick={() => setWalker(() => undefined)}>
+                  Remove
+                </button>
+              </>
+            )}
+          </span>
+        )}
+        {animated && shot && (
           <label className="lens" title="How long the move takes. Shorter is faster; a recorded move is replayed faster or slower to fit">
             <span className="muted small">Length</span>
             <input
@@ -774,9 +839,9 @@ export function ViewportPanel({ api, containerApi }: IDockviewPanelProps): React
           </label>
         )}
         <button className="btn small" disabled={!cam} onClick={play} title={cam?.end ? 'Play the move' : 'Go to the start'}>
-          {playing ? '■ Stop' : cam?.end ? `▶ Play ${shot!.length}s` : 'Go to start'}
+          {playing ? '■ Stop' : animated ? `▶ Play ${shot!.length}s` : 'Go to start'}
         </button>
-        {cam?.end && (
+        {animated && (
           <input
             className="scrub"
             type="range"

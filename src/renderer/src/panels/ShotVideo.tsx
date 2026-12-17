@@ -210,7 +210,12 @@ export function ShotVideo({ root, sceneId, shot, edit, flush, onTake, busy }: Pr
         {model === 'seedance'
           ? 'Seedance follows the guide video’s camera and keeps faces and places close to the photos.'
           : 'LTX follows the guide video’s camera move. It starts the clip on the first frame (or ticked photo 1), so pick a picture framed like the shot’s opening, such as the scene reference the set was built from. It can’t copy faces from several photos the way Seedance can. ' +
-            GUIDE_FOLLOW_INFO[shot.guideFollow ?? 'layout'].help}{' '}
+            GUIDE_FOLLOW_INFO[shot.guideFollow ?? 'layout'].help +
+            (noGuide
+              ? ''
+              : shot.walker
+                ? ' The walking figure goes with it as a pose skeleton, so the person walks like it.'
+                : ' To steer how a person walks, add a walking figure in the 3D preview (Figure: Add here).')}{' '}
         {seconds}s clip, {costText}.
       </p>
 

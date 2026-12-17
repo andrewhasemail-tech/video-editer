@@ -347,3 +347,4 @@ input:not([type]), input[type='text'], select { background: var(--bg); border: 1
 .warn { color: #e3b341; }
 .overlay-pick { display: inline-flex; align-items: center; gap: 4px; }
 .overlay-pick input[type='range'] { width: 70px; }
+.figure-tools { display: inline-flex; align-items: center; gap: 4px; }

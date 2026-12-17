@@ -442,4 +442,60 @@ describe('VideoService', () => {
     expect(Buffer.from(String(input.first_frame), 'base64').toString()).toBe('court')
     await fs.rm(root, { recursive: true, force: true })
   })
+
+  it('sends the walking figure as a pose, alone with "Walking figure only" and over the guide otherwise', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'sf-video-'))
+    await fs.writeFile(path.join(root, 'guide.mp4'), 'guide')
+    let input: Record<string, any> = {} // eslint-disable-line @typescript-eslint/no-explicit-any
+    let renders = 0
+    const net = fakeNet([
+      [/\/run$/, (_u, init) => ((input = JSON.parse(String(init!.body)).input), json({ id: 'j' }))],
+      [/\/status\/j$/, () => json({ status: 'COMPLETED', output: { video: clip.toString('base64'), seed: 1 } })]
+    ])
+    let follow: 'figure' | 'loose' = 'figure'
+    let walker: object | undefined = undefined
+    const svc = new VideoService({
+      fetch: net.fetch,
+      encrypt: (t) => t,
+      decrypt: (b) => b,
+      readSettings: async () => ({ runpodKey: 'rp', runpodEndpoint: 'abc12345xyz' }),
+      writeSettings: async () => undefined,
+      shot: async () => ({
+        shot: {
+          ...newShot('s1'),
+          length: 2,
+          prompt: 'Maria walks to the net.',
+          videoModel: 'ltx',
+          camera: { start: { pos: [0, -10, 1.6], target: [0, 0, 1], lens: 35 } },
+          guideFollow: follow,
+          ...(walker ? { walker } : {})
+        } as ReturnType<typeof newShot>,
+        label: '1G',
+        referencesDir: path.join(root, 'refs')
+      }),
+      guideVideo: async () => (renders++, path.join(root, 'guide.mp4')),
+      shrinkImage: (d) => d,
+      addTake: async () => undefined,
+      tempFile: (ext) => path.join(root, 'tmp', `clip.${ext}`),
+      progress: () => undefined,
+      pollMs: 0
+    })
+    await expect(svc.generate(root, 'sc', 's1')).rejects.toThrow(/walking figure/)
+    walker = { from: [-2, 0, 0], to: [2, 0, 0], height: 1.7 }
+    await svc.generate(root, 'sc', 's1')
+    expect(renders).toBe(0)
+    expect(input.guide_video).toBeUndefined()
+    expect(input.pose_only).toBe(true)
+    expect(input.pose).toHaveLength(49)
+    expect(input.pose[0]).toHaveLength(18)
+    expect(input.guide_strength).toBe(0.75)
+    follow = 'loose'
+    await svc.generate(root, 'sc', 's1')
+    expect(renders).toBe(1)
+    expect(Buffer.from(input.guide_video, 'base64').toString()).toBe('guide')
+    expect(input.pose).toHaveLength(49)
+    expect(input.pose_only).toBeUndefined()
+    expect(input.guide_strength).toBe(0.6)
+    await fs.rm(root, { recursive: true, force: true })
+  })
 })

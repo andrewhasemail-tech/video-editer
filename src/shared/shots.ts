@@ -1,4 +1,5 @@
 import { parseShotCamera, type ShotCamera } from './camera'
+import { parseWalker, type Walker } from './walker'
 import { isGuideFollow, isVideoModel, parseRefPhotos, type GuideFollow, type VideoModel } from './video'
 
 /** Shot list model, stored per scene in Scenes/<NN Title>/shots.json. Pure helpers only. */
@@ -49,6 +50,8 @@ export interface Shot {
   firstFrame?: string
   /** A photo the clip ends on. */
   lastFrame?: string
+  /** A walking stand-in for the character; LTX gets its pose as a skeleton guide. */
+  walker?: Walker
 }
 
 export interface ShotFile {
@@ -106,6 +109,8 @@ export function parseShotFile(text: string): ShotFile {
       if (first) shot.firstFrame = first
       const last = parseRefPhotos([s.lastFrame])?.[0]
       if (last) shot.lastFrame = last
+      const walker = parseWalker(s.walker)
+      if (walker) shot.walker = walker
       return shot
     })
   return { format: 1, shots }
