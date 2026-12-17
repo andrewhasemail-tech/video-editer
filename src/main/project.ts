@@ -255,8 +255,22 @@ export async function readTakes(root: string, meta: ProjectMeta, sceneId: string
     return []
   }
   const out: Take[] = []
-  for (const t of parseTakes(text)) if (await exists(takePath(root, meta, sceneId, t))) out.push(t)
+  for (const t of parseTakes(text)) {
+    if (!(await exists(takePath(root, meta, sceneId, t)))) continue
+    const up = upscaledTakePath(root, meta, sceneId, t)
+    out.push((await exists(up)) ? { ...t, upscaled: path.basename(up) } : t)
+  }
   return out
+}
+
+/** Where a take's 4K copy lives: beside it, e.g. Takes/4B_take2_4k.mp4. */
+export function upscaledTakePath(root: string, meta: ProjectMeta, sceneId: string, take: Pick<Take, 'file' | 'state'>): string {
+  return takePath(root, meta, sceneId, take).replace(/\.mp4$/, '_4k.mp4')
+}
+
+/** Moves a take's 4K copy along with it, when it has one. */
+async function moveUpscaled(from: string, to: string): Promise<void> {
+  if (await exists(from)) await moveFile(from, to)
 }
 
 async function writeTakes(root: string, meta: ProjectMeta, sceneId: string, takes: Take[]): Promise<void> {
@@ -310,6 +324,7 @@ export async function approveTake(root: string, meta: ProjectMeta, sceneId: stri
   if (!t) throw new Error('That take is no longer there')
   if (t.state !== 'approved') {
     await moveFile(takePath(root, meta, sceneId, t), takePath(root, meta, sceneId, { file, state: 'approved' }))
+    await moveUpscaled(upscaledTakePath(root, meta, sceneId, t), upscaledTakePath(root, meta, sceneId, { file, state: 'approved' }))
     t.state = 'approved'
     await writeTakes(root, meta, sceneId, takes)
   }
@@ -324,6 +339,7 @@ export async function rejectTake(root: string, meta: ProjectMeta, sceneId: strin
   const node = findNode(meta.binder, sceneId)!
   const stamp = new Date().toISOString().replace(/[:.]/g, '-')
   await moveFile(takePath(root, meta, sceneId, t), path.join(root, 'Trash', 'Rejected takes', node.file!, `${stamp} ${file}`))
+  await moveUpscaled(upscaledTakePath(root, meta, sceneId, t), path.join(root, 'Trash', 'Rejected takes', node.file!, `${stamp} ${file.replace(/\.mp4$/, '_4k.mp4')}`))
   const left = takes.filter((x) => x !== t)
   await writeTakes(root, meta, sceneId, left)
   return left

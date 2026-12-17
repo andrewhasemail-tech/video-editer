@@ -137,4 +137,22 @@ describe('takes', () => {
     expect((await readTakes(info.root, renamed, id)).map((t) => t.file)).toEqual(['1A_take2.mp4', '1A_take3.mp4'])
     await expect(rejectTake(info.root, renamed, id, '../x.mp4')).rejects.toThrow()
   })
+
+  it('lists a take\'s 4K copy and moves it along when the take is approved or rejected', async () => {
+    const info = await createProject(dir, 'Film4k')
+    const id = listScenes(info.meta.binder)[0].id
+    const scene = path.join(info.root, 'Scenes', '01 Scene 1')
+    const rendered = path.join(dir, `r${Math.random()}.mp4`)
+    await fs.writeFile(rendered, 'video')
+    const t = await addTake(info.root, info.meta, id, { shotId: 's1', label: '1A', quality: 'final', engine: 'LTX 2.5' }, rendered)
+    expect((await readTakes(info.root, info.meta, id))[0].upscaled).toBeUndefined()
+    await fs.writeFile(path.join(scene, 'Takes', '1A_take1_4k.mp4'), '4k')
+    expect((await readTakes(info.root, info.meta, id))[0].upscaled).toBe('1A_take1_4k.mp4')
+    await approveTake(info.root, info.meta, id, t.file)
+    expect(await ls(path.join(scene, 'Approved'))).toEqual(['1A_take1.mp4', '1A_take1_4k.mp4'])
+    expect(await ls(path.join(scene, 'Takes'))).toEqual([])
+    await rejectTake(info.root, info.meta, id, t.file)
+    expect(await ls(path.join(scene, 'Approved'))).toEqual([])
+    expect((await ls(path.join(info.root, 'Trash', 'Rejected takes', '01 Scene 1'))).some((f) => f.endsWith('1A_take1_4k.mp4'))).toBe(true)
+  })
 })

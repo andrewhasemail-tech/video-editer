@@ -36,7 +36,7 @@ npm test             # vitest
 powershell -ExecutionPolicy Bypass -File scripts\desktop-shortcut.ps1   # Windows desktop shortcut
 ```
 
-Expected test results are 70 passed and 2 skipped on Linux, and 69 passed and 3 skipped on
+Expected test results are 77 passed and 2 skipped on Linux, and 76 passed and 3 skipped on
 Windows, where the fake-claude script test is skipped.
 
 The Blender tests run only when `STORYFRAME_TEST_BPY_PYTHON` points at a Python that has the
@@ -63,6 +63,7 @@ work on a headless Linux box. Under `xvfb-run`, add `--use-angle=swiftshader
 | `src/main/photos.ts`, `panels/Photos.tsx` | Photos panel: the location bible and a folder per character, each with pictures and `notes.md` |
 | `src/main/video/`, `src/shared/video.ts`, `panels/ShotVideo.tsx` | AI video per shot: prompt, model (Seedance 2.0/2.5 on fal.ai, or on aivideoapi.ai with the files stored on fal.ai because aivideoapi only takes URLs; or LTX 2.5 on the user's RunPod endpoint), photo picks, and the Generate button. The Quick export render is the guide video; the clip is filed as a take. Keys live encrypted under `video` in settings.json |
 | `workers/ltx-runpod/` | The LTX 2.5 RunPod Serverless worker (Dockerfile, `handler.py`, setup README) |
+| `src/main/upscale.ts`, `panels/TakeUpscale.tsx` | **Upscale to 4K** on each take: starts the user's Upscale4K pod through RunPod's REST API (key from Video settings), sends the take, and saves `<take>_4k.mp4` beside it (moved along on approve and reject). Pod id and password come from settings `upscale`, or else from the Upscale4K tray app's `%APPDATA%\Upscale4K\settings.json`. Stops the pod 5 minutes after the last upscale if Storyframe started it |
 | `workers/upscale-pod/` | The 4K upscale server (SeedVR2 and Real-ESRGAN) for a RunPod pod, used by Upscale4K.exe: `server.py` (HTTP jobs API), `upscale.py`, `start.sh`, setup README |
 | `src/main/phone.ts`, `resources/phone/index.html` | Phone camera: HTTPS page on port 47322, QR code, WebSocket |
 | `src/preload/index.ts` | `window.storyframe`, the only bridge from the interface to main. Types are in `src/shared/types.ts` |

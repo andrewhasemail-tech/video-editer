@@ -64,6 +64,33 @@ export interface Take {
   url?: string
   /** For a clip made by an AI video model: the prompt it was sent. */
   prompt?: string
+  /** The take's 4K copy beside it (e.g. "4B_take2_4k.mp4"), once it has been upscaled. */
+  upscaled?: string
+  /** URL the interface can play the 4K copy from. */
+  upscaledUrl?: string
+}
+
+/** SeedVR2: best for live action, slower. Real-ESRGAN: quicker, sharper but less natural. */
+export type UpscaleEngine = 'seedvr2' | 'realesrgan'
+
+/** A line of progress for a take being upscaled; empty text means it is done (or failed). */
+export interface UpscaleProgress {
+  sceneId: string
+  /** The take's file name. */
+  key: string
+  text: string
+  /** 0 to 1 when known. */
+  fraction?: number
+}
+
+/** 4K upscale settings as the window sees them: never the password itself. */
+export interface UpscaleSettingsView {
+  podId: string
+  hasToken: boolean
+  /** Pod id and password were found in the Upscale4K tray app's settings. */
+  fromTrayApp: boolean
+  engine: UpscaleEngine
+  hasRunpodKey: boolean
 }
 
 export interface RenderProgress {
@@ -127,7 +154,16 @@ export interface StoryframeApi {
   approveTake(root: string, sceneId: string, file: string): Promise<Take[]>
   /** Moves the take to the project's Trash. */
   rejectTake(root: string, sceneId: string, file: string): Promise<Take[]>
-  revealTake(root: string, sceneId: string, file: string): Promise<void>
+  /** Shows the take (or, with upscaled, its 4K copy) in the file browser. */
+  revealTake(root: string, sceneId: string, file: string, upscaled?: boolean): Promise<void>
+  // 4K upscale of takes on the user's Upscale4K GPU worker (RunPod pod); see main/upscale.ts
+  upscaleSettings(): Promise<UpscaleSettingsView>
+  /** A password given as null is removed; it is stored encrypted and never comes back. */
+  upscaleUpdateSettings(patch: { podId?: string; token?: string | null; engine?: UpscaleEngine }): Promise<UpscaleSettingsView>
+  /** Saves a 4K copy of the take next to it and returns the scene's takes. */
+  upscaleTake(root: string, sceneId: string, file: string, engine?: UpscaleEngine): Promise<Take[]>
+  upscaleCancel(file?: string): Promise<void>
+  onUpscaleProgress(cb: (p: UpscaleProgress) => void): () => void
   // Agent
   agentState(): Promise<AgentState>
   onAgentState(cb: (s: AgentState) => void): () => void

@@ -5,6 +5,7 @@ import { MOVES, SHOT_TYPES, STATUSES, STATUS_LABEL, formatSeconds, moveShot, run
 import type { RenderProgress, Take, TakeQuality } from '../../../shared/types'
 import { useProject } from '../store'
 import { ShotVideo } from './ShotVideo'
+import { TakeUpscale } from './TakeUpscale'
 
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e)).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 
@@ -322,6 +323,7 @@ export function ShotsPanel(_: IDockviewPanelProps): ReactNode {
                               Show file
                             </button>
                           </div>
+                          <TakeUpscale root={root} sceneId={scene.id} take={t} onTakes={setTakes} />
                         </div>
                       ))}
                   </div>

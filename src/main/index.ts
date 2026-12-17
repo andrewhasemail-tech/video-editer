@@ -17,6 +17,7 @@ import * as photos from './photos'
 import { listReferenceFiles, referencesDir } from './agent/tools'
 import type { ProviderId } from '../shared/agent'
 import { VideoService, type StoredVideoSettings } from './video/generate'
+import { UpscaleService, readTrayAppSettings, type StoredUpscaleSettings } from './upscale'
 
 /** The last saved meta per open project root; scene reads and writes resolve file names through it. */
 const open = new Map<string, ProjectMeta>()
@@ -57,6 +58,7 @@ interface Settings {
   eeveeBroken?: boolean
   agent?: StoredAgentSettings
   video?: StoredVideoSettings
+  upscale?: StoredUpscaleSettings
 }
 const settingsFile = (): string => path.join(app.getPath('userData'), 'settings.json')
 async function readSettings(): Promise<Settings> {
@@ -115,7 +117,11 @@ function sendProgress(job: string, done: number, total: number): void {
 
 /** Takes are played through media://take/<path>, limited to take files inside open projects. */
 const withUrl = (root: string, sceneId: string, takes: Take[]): Take[] =>
-  takes.map((t) => ({ ...t, url: `media://take/${Buffer.from(project.takePath(root, metaFor(root), sceneId, t)).toString('base64url')}?v=${encodeURIComponent(t.at)}` }))
+  takes.map((t) => ({
+    ...t,
+    url: `media://take/${Buffer.from(project.takePath(root, metaFor(root), sceneId, t)).toString('base64url')}?v=${encodeURIComponent(t.at)}`,
+    ...(t.upscaled ? { upscaledUrl: `media://take/${Buffer.from(project.upscaledTakePath(root, metaFor(root), sceneId, t)).toString('base64url')}?v=${encodeURIComponent(t.at)}` } : {})
+  }))
 
 async function blenderStatus(): Promise<BlenderStatus> {
   const b = await getBridge()
@@ -307,6 +313,23 @@ const video = new VideoService({
     serial(root, async () => withUrl(root, sceneId, [await project.addTake(root, metaFor(root), sceneId, { ...info, quality: 'final' }, file)])[0]),
   tempFile: (ext) => cacheFile(ext),
   progress: (p) => sendAll('videoProgress', p)
+})
+
+// "Upscale to 4K" for takes, on the user's Upscale4K GPU worker on RunPod (see upscale.ts).
+const upscaler = new UpscaleService({
+  fetch: (url, init) => net.fetch(url, init),
+  encrypt: (t) => (safeStorage.isEncryptionAvailable() ? safeStorage.encryptString(t).toString('base64') : `plain:${Buffer.from(t).toString('base64')}`),
+  decrypt: (b) => (b.startsWith('plain:') ? Buffer.from(b.slice(6), 'base64').toString('utf8') : safeStorage.decryptString(Buffer.from(b, 'base64'))),
+  readSettings: async () => (await readSettings()).upscale ?? {},
+  writeSettings: async (u) => writeSettings({ ...(await readSettings()), upscale: u }),
+  runpodKey: async () => {
+    const k = (await readSettings()).video?.runpodKey
+    if (!k) return null
+    return k.startsWith('plain:') ? Buffer.from(k.slice(6), 'base64').toString('utf8') : safeStorage.decryptString(Buffer.from(k, 'base64'))
+  },
+  trayAppSettings: () => readTrayAppSettings(process.env.APPDATA),
+  progress: (p) => sendAll('upscaleProgress', p),
+  tempFile: (ext) => cacheFile(ext)
 })
 
 // The phone camera page and its link (see phone.ts).
@@ -710,10 +733,33 @@ function registerIpc(): void {
   ipcMain.handle('rejectTake', (_e, root: string, sceneId: string, file: string) =>
     serial(root, async () => withUrl(root, sceneId, await project.rejectTake(root, metaFor(root), sceneId, file)))
   )
-  ipcMain.handle('revealTake', async (_e, root: string, sceneId: string, file: string) => {
+  ipcMain.handle('revealTake', async (_e, root: string, sceneId: string, file: string, upscaled?: boolean) => {
     const t = (await project.readTakes(root, metaFor(root), sceneId)).find((x) => x.file === file)
-    if (t) shell.showItemInFolder(project.takePath(root, metaFor(root), sceneId, t))
+    if (t) shell.showItemInFolder(upscaled && t.upscaled ? project.upscaledTakePath(root, metaFor(root), sceneId, t) : project.takePath(root, metaFor(root), sceneId, t))
   })
+
+  ipcMain.handle('upscaleSettings', () => upscaler.settings())
+  ipcMain.handle('upscaleUpdateSettings', (_e, patch) => upscaler.update(patch ?? {}))
+  ipcMain.handle('upscaleTake', async (_e, root: string, sceneId: string, file: string, engine?: 'seedvr2' | 'realesrgan') => {
+    const t = (await project.readTakes(root, metaFor(root), sceneId)).find((x) => x.file === file)
+    if (!t) throw new Error('That take is no longer there')
+    const src = project.takePath(root, metaFor(root), sceneId, t)
+    // Saved beside the take; a take approved meanwhile takes its 4K copy along (see approveTake).
+    const tmpDest = cacheFile('mp4')
+    await upscaler.upscale(src, tmpDest, file, sceneId, engine ? { engine } : {})
+    return serial(root, async () => {
+      const now = (await project.readTakes(root, metaFor(root), sceneId)).find((x) => x.file === file)
+      if (!now) {
+        await fs.rm(tmpDest, { force: true })
+        throw new Error('The take was removed while it was being upscaled')
+      }
+      const dest = project.upscaledTakePath(root, metaFor(root), sceneId, now)
+      await fs.copyFile(tmpDest, dest)
+      await fs.rm(tmpDest, { force: true })
+      return withUrl(root, sceneId, await project.readTakes(root, metaFor(root), sceneId))
+    })
+  })
+  ipcMain.handle('upscaleCancel', (_e, file?: string) => upscaler.cancel(file))
 
   ipcMain.handle('revealInFolder', async (_e, root: string, id?: string) => {
     const node = id ? findNode(metaFor(root).binder, id) : undefined
@@ -833,6 +879,7 @@ app.whenReady().then(() => {
 
 app.on('before-quit', () => {
   void hub.shutdown()
+  void upscaler.shutdown()
   void phone.stop()
   void bridge?.stop()
 })
