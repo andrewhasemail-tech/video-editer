@@ -51,12 +51,16 @@ export function ShotVideo({ root, sceneId, shot, edit, flush, onTake, busy }: Pr
   const refs = shot.refPhotos ?? []
 
   useEffect(() => {
-    window.storyframe.photosList(root).then(setLib, () => setLib({ locations: [], characters: [] }))
     window.storyframe.videoSettings().then(setSettings, () => undefined)
   }, [root])
-  useEffect(() => {
+  // Reload the photo lists whenever the shot's picks change: a photo added in the Photos panel and
+  // sent here with "Use in" is new since the lists were read, and would otherwise show as missing.
+  const picks = [shot.firstFrame, shot.lastFrame, ...refs].join('|')
+  const reloadPhotos = (): void => {
+    window.storyframe.photosList(root).then(setLib, () => setLib({ locations: [], characters: [] }))
     window.storyframe.listReferences(root, sceneId).then(setSceneRefs, () => setSceneRefs([]))
-  }, [root, sceneId])
+  }
+  useEffect(reloadPhotos, [root, sceneId, picks]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(
     () =>
       window.storyframe.onVideoProgress((p: VideoProgress) => {
@@ -132,6 +136,7 @@ export function ShotVideo({ root, sceneId, shot, edit, flush, onTake, busy }: Pr
         <select
           className="small"
           value={shot[field] ?? ''}
+          onFocus={reloadPhotos}
           title={`Pick the photo the clip ${field === 'firstFrame' ? 'starts' : 'ends'} on. You can also send one from the Photos panel.`}
           onChange={(e) => edit({ [field]: e.target.value || undefined })}
         >
