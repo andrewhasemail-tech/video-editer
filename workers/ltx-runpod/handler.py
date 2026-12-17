@@ -7,6 +7,9 @@ Input (job["input"]), as sent by Storyframe (src/main/video/services.ts, ltxInpu
   first_frame  str    optional base64 JPEG: the clip starts from this picture (cropped to the
                       output size), then follows the guide's camera move
   first_frame_strength float  0 to 1, how closely frame 0 matches it (default 0.9)
+  last_frame   str    optional base64 JPEG: the clip ends on this picture (a keyframe on the
+                      last frame)
+  last_frame_strength  float  0 to 1 (default 0.9)
   seconds      float  clip length, 1 to 10
   fps          int    24
   width,height int    output size, multiples of 64 (Storyframe sends 1280 x 704)
@@ -172,6 +175,11 @@ def handler(job):
             fit_image(base64.b64decode(inp["first_frame"]), first, width, height)
             strength = min(1.0, max(0.0, float(inp.get("first_frame_strength") or 0.9)))
             cmd += ["--image", first, "0", f"{strength:.2f}"]
+        if inp.get("last_frame"):
+            last = os.path.join(tmp, "last.png")
+            fit_image(base64.b64decode(inp["last_frame"]), last, width, height)
+            strength = min(1.0, max(0.0, float(inp.get("last_frame_strength") or 0.9)))
+            cmd += ["--image", last, str(frames - 1), f"{strength:.2f}"]
 
         t = time.time()
         proc = subprocess.run(cmd, cwd="/opt/ltx2", capture_output=True, text=True)

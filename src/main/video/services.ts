@@ -22,6 +22,9 @@ export interface GenerateJob {
   /** The Blender guide render: the shot's camera move, H.264 at 24 fps. */
   video: MediaFile
   images: MediaFile[]
+  /** LTX only: the picture the clip starts on, and the one it ends on. */
+  firstFrame?: MediaFile
+  lastFrame?: MediaFile
   seconds: number
   signal?: AbortSignal
   /** Short status lines for the interface, like "In queue" or "Generating". */
@@ -205,13 +208,14 @@ export interface LtxOptions {
 }
 
 /** The request body for workers/ltx-runpod (see its README for the full contract). */
-export function ltxInput(job: Pick<GenerateJob, 'prompt' | 'seconds' | 'video' | 'images'>, seed?: number): Record<string, unknown> {
+export function ltxInput(job: Pick<GenerateJob, 'prompt' | 'seconds' | 'video' | 'firstFrame' | 'lastFrame'>, seed?: number): Record<string, unknown> {
   return {
     input: {
       prompt: job.prompt,
       guide_video: job.video.data.toString('base64'),
-      // LTX starts the clip from the first ticked photo.
-      ...(job.images[0] ? { first_frame: job.images[0].data.toString('base64'), first_frame_strength: 0.9 } : {}),
+      // LTX starts the clip on the first frame and can end it on the last.
+      ...(job.firstFrame ? { first_frame: job.firstFrame.data.toString('base64'), first_frame_strength: 0.9 } : {}),
+      ...(job.lastFrame ? { last_frame: job.lastFrame.data.toString('base64'), last_frame_strength: 0.9 } : {}),
       seconds: job.seconds,
       fps: 24,
       width: 1280,

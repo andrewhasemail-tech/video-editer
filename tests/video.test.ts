@@ -3,7 +3,7 @@ import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { parseShotFile, serializeShotFile, newShot } from '../src/shared/shots'
-import { clipSeconds, composePrompt, ltxFrames, parseRefPhotos, starterPrompt } from '../src/shared/video'
+import { clipSeconds, composePrompt, ltxFrames, parseRefPhotos, shotPhotos, starterPrompt } from '../src/shared/video'
 import { cleanEndpointId, generateLtx, generateSeedance, type Fetch } from '../src/main/video/services'
 import { VideoService, type StoredVideoSettings } from '../src/main/video/generate'
 
@@ -27,6 +27,8 @@ const job = {
   prompt: 'A girl shoots a free throw',
   video: { name: 'g.mp4', mime: 'video/mp4', data: Buffer.from('guide') },
   images: [{ name: '1.jpg', mime: 'image/jpeg', data: Buffer.from('img') }],
+  firstFrame: { name: 'first.jpg', mime: 'image/jpeg', data: Buffer.from('img') },
+  lastFrame: { name: 'last.jpg', mime: 'image/jpeg', data: Buffer.from('end') },
   seconds: 5,
   pollMs: 0
 }
@@ -46,6 +48,33 @@ describe('shot video fields', () => {
     expect(bad.videoModel).toBeUndefined()
     expect(bad.refPhotos).toBeUndefined()
     expect(parseShotFile(JSON.stringify({ shots: [{ id: 'old' }] })).shots[0].prompt).toBeUndefined()
+  })
+
+  it('keeps a first and last frame, and drops bad ones', () => {
+    const [s] = parseShotFile(serializeShotFile([{ ...newShot('a'), firstFrame: 'References/court.png', lastFrame: 'Locations/Court/wide.png' }])).shots
+    expect(s.firstFrame).toBe('References/court.png')
+    expect(s.lastFrame).toBe('Locations/Court/wide.png')
+    const [bad] = parseShotFile(JSON.stringify({ shots: [{ id: 'b', firstFrame: '../x.png', lastFrame: 7 }] })).shots
+    expect(bad.firstFrame).toBeUndefined()
+    expect(bad.lastFrame).toBeUndefined()
+  })
+
+  it('orders the photos with the first frame first and the last frame last', () => {
+    const ticked = Array.from({ length: 10 }, (_, i) => `Characters/Mia/${i}.jpg`)
+    const sd = shotPhotos('seedance', { refPhotos: ticked, firstFrame: 'References/a.png', lastFrame: 'Characters/Mia/3.jpg' })
+    expect(sd.refs).toHaveLength(9)
+    expect(sd.refs[0]).toBe('References/a.png')
+    expect(sd.refs.at(-1)).toBe('Characters/Mia/3.jpg')
+    expect(new Set(sd.refs).size).toBe(9)
+    expect(shotPhotos('ltx', { refPhotos: ['Characters/Mia/0.jpg'] })).toEqual({ refs: [], first: 'Characters/Mia/0.jpg', last: undefined })
+    expect(shotPhotos('ltx', { refPhotos: ['Characters/Mia/0.jpg'], firstFrame: 'References/a.png', lastFrame: 'References/b.png' })).toEqual({
+      refs: [],
+      first: 'References/a.png',
+      last: 'References/b.png'
+    })
+    const text = composePrompt({ prompt: 'Go.', model: 'seedance', refs: sd.refs, first: sd.first, last: sd.last })
+    expect(text).toContain('@Image1 shows a reference picture of the scene. It is the first frame')
+    expect(text).toContain('@Image9 shows the character Mia. It is the last frame')
   })
 
   it('fits clip lengths to each model and LTX frame counts to 8k+1', () => {
@@ -151,9 +180,12 @@ describe('LTX on RunPod', () => {
     expect(Buffer.from(input.guide_video, 'base64').toString()).toBe('guide')
     expect(input).toMatchObject({ prompt: job.prompt, seconds: 5, fps: 24, width: 1280, height: 704 })
     expect((net.calls[0].init!.headers as Record<string, string>).Authorization).toBe('Bearer rp')
-    // The first ticked photo becomes LTX's starting frame.
+    // The first and last frames go as keyframes.
     expect(Buffer.from(input.first_frame, 'base64').toString()).toBe('img')
     expect(input.first_frame_strength).toBe(0.9)
+    expect(Buffer.from(input.last_frame, 'base64').toString()).toBe('end')
+    expect(input.last_frame_strength).toBe(0.9)
+    expect(input.images).toBeUndefined()
   })
 
   it('reports a failed job with the worker error', async () => {
@@ -241,6 +273,56 @@ describe('VideoService', () => {
       model: 'Seedance 2.0',
       prompt: 'Mia shoots.',
       job_id: 'r'
+    })
+    await fs.rm(root, { recursive: true, force: true })
+  })
+
+  it('sends LTX the first and last frames and records them', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'sf-video-'))
+    const mia = path.join(root, 'Photos', 'Characters', 'Mia')
+    await fs.mkdir(mia, { recursive: true })
+    await fs.writeFile(path.join(mia, 'end.jpg'), 'end')
+    await fs.mkdir(path.join(root, 'refs'))
+    await fs.writeFile(path.join(root, 'refs', 'court.png'), 'court')
+    await fs.writeFile(path.join(root, 'guide.mp4'), 'guide')
+    let input: Record<string, string> = {}
+    const net = fakeNet([
+      [/\/run$/, (_u, init) => ((input = JSON.parse(String(init!.body)).input), json({ id: 'j' }))],
+      [/\/status\/j$/, () => json({ status: 'COMPLETED', output: { video: clip.toString('base64'), seed: 1 } })]
+    ])
+    const svc = new VideoService({
+      fetch: net.fetch,
+      encrypt: (t) => t,
+      decrypt: (b) => b,
+      readSettings: async () => ({ runpodKey: 'rp', runpodEndpoint: 'abc12345xyz' }),
+      writeSettings: async () => undefined,
+      shot: async () => ({
+        shot: {
+          ...newShot('s1'),
+          prompt: 'Mia shoots.',
+          videoModel: 'ltx',
+          camera: { start: { pos: [0, -5, 1.6], target: [0, 0, 1.6], lens: 35 } },
+          refPhotos: ['Characters/Mia/end.jpg'],
+          firstFrame: 'References/court.png',
+          lastFrame: 'Characters/Mia/end.jpg'
+        },
+        label: '1A',
+        referencesDir: path.join(root, 'refs')
+      }),
+      guideVideo: async () => path.join(root, 'guide.mp4'),
+      shrinkImage: (d) => d,
+      addTake: async () => undefined,
+      tempFile: (ext) => path.join(root, 'tmp', `clip.${ext}`),
+      progress: () => undefined,
+      pollMs: 0
+    })
+    await svc.generate(root, 'sc', 's1')
+    expect(Buffer.from(input.first_frame, 'base64').toString()).toBe('court')
+    expect(Buffer.from(input.last_frame, 'base64').toString()).toBe('end')
+    const record = (await fs.readdir(path.join(root, 'Generated'))).find((f) => f.endsWith('.json'))!
+    expect(JSON.parse(await fs.readFile(path.join(root, 'Generated', record), 'utf8'))).toMatchObject({
+      first_frame: 'References/court.png',
+      last_frame: 'Characters/Mia/end.jpg'
     })
     await fs.rm(root, { recursive: true, force: true })
   })

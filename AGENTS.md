@@ -36,7 +36,7 @@ npm test             # vitest
 powershell -ExecutionPolicy Bypass -File scripts\desktop-shortcut.ps1   # Windows desktop shortcut
 ```
 
-Expected test results are 63 passed and 2 skipped on Linux, and 62 passed and 3 skipped on
+Expected test results are 66 passed and 2 skipped on Linux, and 65 passed and 3 skipped on
 Windows, where the fake-claude script test is skipped.
 
 The Blender tests run only when `STORYFRAME_TEST_BPY_PYTHON` points at a Python that has the
@@ -122,7 +122,7 @@ A shot (`src/shared/shots.ts`) has `id`, `description`, `type`, `lens` (mm), `mo
 (seconds), `status` (`draft`, `review` or `approved`), and optional `notes`, `quote` and
 `camera`, plus `prompt`, `videoModel` (`seedance` or `ltx`) and `refPhotos` (paths under `Photos/`
 such as `Characters/Mia/front.jpg`, or `References/<file>` for the scene's own reference pictures) for AI
-video. Seedance gets every ticked photo; LTX starts the clip from photo 1. A shot's camera is `{ start, end?, path? }`. Each key is `{ pos: [x,y,z], target:
+video. Seedance gets every ticked photo; LTX starts the clip from photo 1. Optional `firstFrame` and `lastFrame` (same path form, set from the Photos panel's Use button or the shot's AI video section) pin the clip's opening and closing pictures: LTX gets them as keyframes on the first and last frame, Seedance as @Image1 and the last @Image with a line saying so. A shot's camera is `{ start, end?, path? }`. Each key is `{ pos: [x,y,z], target:
 [x,y,z], lens }`. `path` is a move recorded by hand, sampled 24 times a second (`PATH_RATE`), at
 most 60 seconds long. Shot labels are the scene number plus a letter (4A, 4B…) and come from the
 shot's position in the list, not from storage.

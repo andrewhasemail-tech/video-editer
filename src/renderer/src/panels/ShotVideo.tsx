@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import type { Shot } from '../../../shared/shots'
 import type { PhotoLibrary, Take, VideoProgress, VideoSettingsView } from '../../../shared/types'
-import { VIDEO_MODELS, VIDEO_MODEL_INFO, clipSeconds, estimateCost, money, starterPrompt, type VideoModel } from '../../../shared/video'
+import { VIDEO_MODELS, VIDEO_MODEL_INFO, clipSeconds, estimateCost, money, shotPhotos, starterPrompt, type VideoModel } from '../../../shared/video'
 
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e)).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 
@@ -72,12 +72,51 @@ export function ShotVideo({ root, sceneId, shot, edit, flush, onTake, busy }: Pr
     }
   }
 
-  const over = refs.length > info.maxImages
+  // Seedance's 9 photos include the first and last frames.
+  const wanted = new Set([...refs, ...(model === 'seedance' ? [shot.firstFrame, shot.lastFrame].filter(Boolean) : [])]).size
+  const sending = model === 'seedance' ? shotPhotos(model, shot).refs.length : Math.min(refs.length, info.maxImages)
+  const over = wanted > info.maxImages
   const groups = [
     ...(sceneRefs.length ? [{ name: '', notes: '', photos: sceneRefs, top: 'References' }] : []),
     ...(lib ? [...lib.characters.map((g) => ({ ...g, top: 'Characters' })), ...lib.locations.map((g) => ({ ...g, top: 'Locations' }))] : [])
   ]
   const refOf = (top: string, group: string, file: string): string => (top === 'References' ? `References/${file}` : `${top}/${group}/${file}`)
+  const allPhotos = groups.flatMap((g) =>
+    g.photos.map((p) => ({
+      ref: refOf(g.top, g.name, p.file),
+      url: p.url,
+      label: g.top === 'References' ? `Scene reference: ${p.file}` : `${g.name}: ${p.file}`
+    }))
+  )
+  // LTX falls back to ticked photo 1 when no first frame is picked.
+  const firstShown = shot.firstFrame ?? (model === 'ltx' ? refs[0] : undefined)
+  const frameSlot = (field: 'firstFrame' | 'lastFrame', name: string): ReactNode => {
+    const ref = field === 'firstFrame' ? firstShown : shot.lastFrame
+    const photo = allPhotos.find((p) => p.ref === ref)
+    const fallback = field === 'firstFrame' && !shot.firstFrame && !!ref
+    return (
+      <div className="frame-slot">
+        <div className="muted small">{name}</div>
+        <div className={`frame-pic ${ref ? 'on' : ''}`} title={ref ?? `No ${name.toLowerCase()}`}>
+          {photo ? <img src={photo.url} alt={ref} /> : ref ? <span className="warn small">Missing</span> : <span className="muted small">None</span>}
+        </div>
+        <select
+          className="small"
+          value={shot[field] ?? ''}
+          title={`Pick the photo the clip ${field === 'firstFrame' ? 'starts' : 'ends'} on. You can also send one from the Photos panel.`}
+          onChange={(e) => edit({ [field]: e.target.value || undefined })}
+        >
+          <option value="">{fallback ? 'Ticked photo 1' : 'None'}</option>
+          {shot[field] && !allPhotos.some((p) => p.ref === shot[field]) && <option value={shot[field]}>{shot[field]}</option>}
+          {allPhotos.map((p) => (
+            <option key={p.ref} value={p.ref}>
+              {p.label}
+            </option>
+          ))}
+        </select>
+      </div>
+    )
+  }
 
   return (
     <div className="shot-video">
@@ -128,16 +167,25 @@ export function ShotVideo({ root, sceneId, shot, edit, flush, onTake, busy }: Pr
       <p className="muted small">
         {model === 'seedance'
           ? 'Seedance follows the guide video’s camera and keeps faces and places close to the photos.'
-          : 'LTX follows the guide video’s camera and layout closely. It starts the clip from photo 1, so pick a picture framed like the shot’s opening, such as the scene reference the set was built from. It can’t copy faces from several photos the way Seedance can.'}{' '}
+          : 'LTX follows the guide video’s camera and layout closely. It starts the clip on the first frame (or ticked photo 1), so pick a picture framed like the shot’s opening, such as the scene reference the set was built from. It can’t copy faces from several photos the way Seedance can.'}{' '}
         {seconds}s clip, {costText}.
       </p>
 
       <div className="small">
         Photos to send{' '}
         <span className="muted">
-          ({refs.length} of up to {info.maxImages})
+          ({sending} of up to {info.maxImages})
         </span>
       </div>
+      <div className="frame-slots">
+        {frameSlot('firstFrame', 'First frame')}
+        {frameSlot('lastFrame', 'Last frame')}
+      </div>
+      <p className="muted small">
+        {model === 'seedance'
+          ? 'Seedance is asked to open and end the clip on these pictures. They count toward its 9 photos.'
+          : 'LTX opens the clip on the first frame and steers it to end on the last frame.'}
+      </p>
       {lib && !groups.length && (
         <p className="muted small">Add characters and locations in the Photos panel, or reference pictures to this scene, to send them with the prompt.</p>
       )}
@@ -161,6 +209,9 @@ export function ShotVideo({ root, sceneId, shot, edit, flush, onTake, busy }: Pr
                 >
                   <img src={p.url} alt={p.file} loading="lazy" />
                   {on && <span className="ref-n">{n}</span>}
+                  {(shot.firstFrame === ref || shot.lastFrame === ref) && (
+                    <span className="ref-role">{[shot.firstFrame === ref && 'First', shot.lastFrame === ref && 'Last'].filter(Boolean).join(' · ')}</span>
+                  )}
                 </button>
               )
             })}

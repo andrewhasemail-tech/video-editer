@@ -1,6 +1,6 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
-import { REF_PHOTO, VIDEO_MODEL_INFO, clipSeconds, composePrompt, splitRef, type VideoModel } from '../../shared/video'
+import { REF_PHOTO, VIDEO_MODEL_INFO, clipSeconds, composePrompt, shotPhotos, splitRef, type VideoModel } from '../../shared/video'
 import type { Shot } from '../../shared/shots'
 import type { VideoProgress, VideoSettingsView } from '../../shared/types'
 import { generateLtx, generateSeedance, ltxHealth, type Fetch, type MediaFile, type SeedanceTier } from './services'
@@ -107,27 +107,47 @@ export class VideoService {
       if (model === 'seedance' && !s.falKey) throw new Error('Add your fal.ai API key in Video settings first')
       if (model === 'ltx' && (!s.runpodKey || !s.runpodEndpoint)) throw new Error('Add your RunPod API key and LTX endpoint id in Video settings first')
 
-      const refs = (shot.refPhotos ?? []).filter((r) => REF_PHOTO.test(r)).slice(0, info.maxImages)
-      const images: MediaFile[] = []
+      const ok = (r?: string): string | undefined => (r && REF_PHOTO.test(r) ? r : undefined)
+      const pick = shotPhotos(model, {
+        refPhotos: (shot.refPhotos ?? []).filter((r) => REF_PHOTO.test(r)),
+        firstFrame: ok(shot.firstFrame),
+        lastFrame: ok(shot.lastFrame)
+      })
+      const { refs, first, last } = pick
       const notes: Record<string, string> = {}
-      for (const ref of refs) {
+      const load = async (ref: string, name: string): Promise<MediaFile> => {
         const { kind, group, file } = splitRef(ref)
         const dir = kind === 'references' ? referencesDir : path.join(root, 'Photos', kind === 'characters' ? 'Characters' : 'Locations', path.basename(group))
         const data = await fs.readFile(path.join(dir, path.basename(file))).catch(() => null)
         const small = data && this.deps.shrinkImage(data, 1280)
         if (!small) throw new Error(`Could not read the photo ${ref}. It may have been moved or deleted.`)
-        images.push({ name: `${images.length + 1}.jpg`, mime: 'image/jpeg', data: small })
-        if (kind === 'references') continue
-        const key = `${kind === 'characters' ? 'Characters' : 'Locations'}/${group}`
-        if (!(key in notes)) notes[key] = (await fs.readFile(path.join(dir, 'notes.md'), 'utf8').catch(() => '')).slice(0, NOTE_LIMIT)
+        if (kind !== 'references') {
+          const key = `${kind === 'characters' ? 'Characters' : 'Locations'}/${group}`
+          if (!(key in notes)) notes[key] = (await fs.readFile(path.join(dir, 'notes.md'), 'utf8').catch(() => '')).slice(0, NOTE_LIMIT)
+        }
+        return { name, mime: 'image/jpeg', data: small }
       }
+      const images: MediaFile[] = []
+      for (const ref of refs) images.push(await load(ref, `${images.length + 1}.jpg`))
+      const firstFrame = model === 'ltx' && first ? await load(first, 'first.jpg') : undefined
+      const lastFrame = model === 'ltx' && last ? await load(last, 'last.jpg') : undefined
 
       status('Rendering the guide video in Blender')
       const guidePath = await this.deps.guideVideo(root, sceneId, shotId)
       if (ctrl.signal.aborted) throw new Error('Cancelled')
       const video: MediaFile = { name: `${label}_guide.mp4`, mime: 'video/mp4', data: await fs.readFile(guidePath) }
-      const prompt = composePrompt({ prompt: shot.prompt, model, refs, notes })
-      const job = { prompt, video, images, seconds: clipSeconds(model, shot.length), signal: ctrl.signal, onStatus: status, pollMs: this.deps.pollMs }
+      const prompt = composePrompt({ prompt: shot.prompt, model, refs, notes, first, last })
+      const job = {
+        prompt,
+        video,
+        images,
+        firstFrame,
+        lastFrame,
+        seconds: clipSeconds(model, shot.length),
+        signal: ctrl.signal,
+        onStatus: status,
+        pollMs: this.deps.pollMs
+      }
 
       // Every clip is also kept in <Project>/Generated with its prompt, whatever happens to the take later.
       const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
@@ -139,6 +159,8 @@ export class VideoService {
         prompt: shot.prompt.trim(),
         sent_prompt: prompt,
         photos: refs,
+        first_frame: first ?? null,
+        last_frame: last ?? null,
         seconds: job.seconds,
         started_at: new Date().toISOString()
       }

@@ -3,7 +3,19 @@ import { isVideoModel, parseRefPhotos, type VideoModel } from './video'
 
 /** Shot list model, stored per scene in Scenes/<NN Title>/shots.json. Pure helpers only. */
 
-export const SHOT_TYPES = ['Wide', 'Full', 'Medium', 'Medium close-up', 'Close-up', 'Extreme close-up', 'Over the shoulder', 'Two-shot', 'POV', 'Insert', 'Establishing'] as const
+export const SHOT_TYPES = [
+  'Wide',
+  'Full',
+  'Medium',
+  'Medium close-up',
+  'Close-up',
+  'Extreme close-up',
+  'Over the shoulder',
+  'Two-shot',
+  'POV',
+  'Insert',
+  'Establishing'
+] as const
 export const MOVES = ['Static', 'Pan', 'Tilt', 'Push in', 'Pull out', 'Dolly', 'Truck', 'Crane', 'Handheld', 'Steadicam', 'Zoom', 'Rack focus'] as const
 export const STATUSES = ['draft', 'review', 'approved'] as const
 export type ShotStatus = (typeof STATUSES)[number]
@@ -31,6 +43,10 @@ export interface Shot {
   videoModel?: VideoModel
   /** Photos from the Photos panel sent with the prompt, as "Characters/Mia/front.jpg". */
   refPhotos?: string[]
+  /** A photo the clip starts on, as "Characters/Mia/front.jpg" or "References/court.png". */
+  firstFrame?: string
+  /** A photo the clip ends on. */
+  lastFrame?: string
 }
 
 export interface ShotFile {
@@ -83,6 +99,10 @@ export function parseShotFile(text: string): ShotFile {
       if (isVideoModel(s.videoModel)) shot.videoModel = s.videoModel
       const refs = parseRefPhotos(s.refPhotos)
       if (refs) shot.refPhotos = refs
+      const first = parseRefPhotos([s.firstFrame])?.[0]
+      if (first) shot.firstFrame = first
+      const last = parseRefPhotos([s.lastFrame])?.[0]
+      if (last) shot.lastFrame = last
       return shot
     })
   return { format: 1, shots }
@@ -139,20 +159,30 @@ const csvCell = (v: string | number): string => {
 
 export function shotsToCsv(sceneNumber: number, shots: Shot[]): string {
   const head = ['Shot', 'Description', 'Type', 'Lens (mm)', 'Move', 'Length (s)', 'Status', 'Script line', 'Notes']
-  const rows = shots.map((s, i) => [shotLabel(sceneNumber, i), s.description, s.type, s.lens, s.move, s.length, STATUS_LABEL[s.status], s.quote ?? '', s.notes ?? ''])
+  const rows = shots.map((s, i) => [
+    shotLabel(sceneNumber, i),
+    s.description,
+    s.type,
+    s.lens,
+    s.move,
+    s.length,
+    STATUS_LABEL[s.status],
+    s.quote ?? '',
+    s.notes ?? ''
+  ])
   return [head, ...rows].map((r) => r.map(csvCell).join(',')).join('\r\n') + '\r\n'
 }
 
-const esc = (s: string | number): string =>
-  String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!)
+const esc = (s: string | number): string => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!)
 
 /** A printable HTML page of the shot list, turned into a PDF by the main process. */
 export function shotsToHtml(project: string, sceneNumber: number, sceneTitle: string, shots: Shot[]): string {
   const rows = shots
     .map(
-      (s, i) => `<tr><td class="n">${esc(shotLabel(sceneNumber, i))}</td><td>${esc(s.description)}${
-        s.quote ? `<div class="q">“${esc(s.quote)}”</div>` : ''
-      }${s.notes ? `<div class="notes">${esc(s.notes)}</div>` : ''}</td><td>${esc(s.type)}</td><td>${esc(s.lens)}mm</td><td>${esc(s.move)}</td><td>${esc(s.length)}s</td><td>${esc(STATUS_LABEL[s.status])}</td></tr>`
+      (s, i) =>
+        `<tr><td class="n">${esc(shotLabel(sceneNumber, i))}</td><td>${esc(s.description)}${
+          s.quote ? `<div class="q">“${esc(s.quote)}”</div>` : ''
+        }${s.notes ? `<div class="notes">${esc(s.notes)}</div>` : ''}</td><td>${esc(s.type)}</td><td>${esc(s.lens)}mm</td><td>${esc(s.move)}</td><td>${esc(s.length)}s</td><td>${esc(STATUS_LABEL[s.status])}</td></tr>`
     )
     .join('')
   return `<!doctype html><html><head><meta charset="utf-8"><title>${esc(sceneTitle)}</title><style>

@@ -65,6 +65,24 @@ export function splitRef(ref: string): { kind: RefKind; group: string; file: str
   return { kind: parts[0].toLowerCase() === 'characters' ? 'characters' : 'locations', group: parts[1], file: parts[2] }
 }
 
+/**
+ * The photos a shot sends, in order. Seedance gets the first frame, then the ticked photos, then the
+ * last frame, at most 9 in all. LTX gets no photo list, only a first frame (the shot's own, or else
+ * ticked photo 1) and an optional last frame.
+ */
+export function shotPhotos(
+  model: VideoModel,
+  shot: { refPhotos?: string[]; firstFrame?: string; lastFrame?: string }
+): { refs: string[]; first?: string; last?: string } {
+  const ticked = shot.refPhotos ?? []
+  if (model === 'ltx') return { refs: [], first: shot.firstFrame ?? ticked[0], last: shot.lastFrame }
+  const { firstFrame: first, lastFrame: last } = shot
+  const room = VIDEO_MODEL_INFO.seedance.maxImages - (first ? 1 : 0) - (last && last !== first ? 1 : 0)
+  const middle = ticked.filter((r) => r !== first && r !== last).slice(0, Math.max(0, room))
+  const refs = [...new Set([...(first ? [first] : []), ...middle, ...(last ? [last] : [])])]
+  return { refs, first, last }
+}
+
 export interface PromptParts {
   prompt: string
   model: VideoModel
@@ -72,13 +90,16 @@ export interface PromptParts {
   refs: string[]
   /** Notes from the Photos panel, by "Characters/Mia" or "Locations/Court". */
   notes?: Record<string, string>
+  /** Which of the refs are the clip's first and last frames. */
+  first?: string
+  last?: string
 }
 
 /**
  * The text sent to the model: the user's prompt, then a short key that says what each attached
  * file is. Seedance names files @Video1, @Image1…; LTX gets the guide video as its control signal.
  */
-export function composePrompt({ prompt, model, refs, notes = {} }: PromptParts): string {
+export function composePrompt({ prompt, model, refs, notes = {}, first, last }: PromptParts): string {
   const text = prompt.trim()
   if (model === 'ltx') return text
   const lines: string[] = []
@@ -90,7 +111,15 @@ export function composePrompt({ prompt, model, refs, notes = {} }: PromptParts):
     const { kind, group } = splitRef(r)
     const key = kind === 'references' ? '' : `${kind === 'characters' ? 'Characters' : 'Locations'}/${group}`
     const what = kind === 'characters' ? `the character ${group}` : kind === 'locations' ? `the location ${group}` : 'a reference picture of the scene'
-    let line = `@Image${i + 1} shows ${what}.`
+    const role =
+      r === first && r === last
+        ? ' It is the first and last frame: open and end the clip on this exact picture.'
+        : r === first
+          ? ' It is the first frame: open the clip on this exact picture.'
+          : r === last
+            ? ' It is the last frame: end the clip on this exact picture.'
+            : ''
+    let line = `@Image${i + 1} shows ${what}.${role}`
     const note = (notes[key] ?? '').replace(/\s+/g, ' ').trim()
     if (note && !seen.has(key)) line += ` ${note.slice(0, 300)}`
     seen.add(key)
