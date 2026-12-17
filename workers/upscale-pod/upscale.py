@@ -28,6 +28,7 @@ MODELS = ROOT / "models"
 SEEDVR2_DIR = Path(os.environ.get("SEEDVR2_DIR", str(ROOT / "seedvr2")))
 SEEDVR2_MODEL = os.environ.get("SEEDVR2_MODEL", "seedvr2_ema_3b_fp16.safetensors")
 SEEDVR2_BATCH = int(os.environ.get("SEEDVR2_BATCH", "21"))
+SEEDVR2_TILE = int(os.environ.get("SEEDVR2_TILE", "1024"))
 SEEDVR2_CHUNK = int(os.environ.get("SEEDVR2_CHUNK", "0"))  # frames per chunk, 0 = whole clip at once
 SEEDVR2_EXTRA = os.environ.get("SEEDVR2_EXTRA", "")
 
@@ -189,7 +190,7 @@ def run_logged(cmd: list[str], log, on_line=None, cancel=None) -> None:
 # ---------- the job ----------
 
 
-def run(src: Path, out: Path, work: Path, engine: str, preset: str, target: str, fmt: str, progress, log) -> None:
+def run(src: Path, out: Path, work: Path, engine: str, preset: str, target: str, fmt: str, progress, log, tile: int = 0, batch: int = 0) -> None:
     info = probe(src)
     w, h = target_size(info["width"], info["height"], target)
     log.write(f"Input {info['width']}x{info['height']} {info['fps']:.3f} fps, {info['frames']} frames, audio={info['audio']}\n")
@@ -197,7 +198,7 @@ def run(src: Path, out: Path, work: Path, engine: str, preset: str, target: str,
     log.flush()
     work.mkdir(parents=True, exist_ok=True)
     if engine == "seedvr2":
-        run_seedvr2(src, out, work, info, w, h, fmt, progress, log)
+        run_seedvr2(src, out, work, info, w, h, fmt, progress, log, tile=tile or SEEDVR2_TILE, batch=batch or SEEDVR2_BATCH)
     else:
         model = "anime" if engine == "anime" or preset == "anime" else ("x2" if max(w / info["width"], h / info["height"]) <= 2 else "x4")
         run_esrgan(src, out, info, w, h, fmt, model, progress, log)
@@ -218,14 +219,13 @@ def mux_frames(frames_glob: str, src: Path, out: Path, info: dict, w: int, h: in
     run_logged(cmd, log, on_line)
 
 
-def run_seedvr2(src: Path, out: Path, work: Path, info: dict, w: int, h: int, fmt: str, progress, log) -> None:
+def run_seedvr2(src: Path, out: Path, work: Path, info: dict, w: int, h: int, fmt: str, progress, log, tile: int, batch: int) -> None:
     cli = SEEDVR2_DIR / "inference_cli.py"
     if not cli.exists():
         raise RuntimeError("SeedVR2 is not installed on this server (start.sh installs it)")
     frames_dir = work / "frames"
     frames_dir.mkdir(parents=True, exist_ok=True)
     total = info["frames"]
-    batch = SEEDVR2_BATCH
     if total < batch:
         batch = max(1, (total - 1) // 4 * 4 + 1)  # 4n+1, no more than the clip has
     cmd = [
@@ -237,6 +237,8 @@ def run_seedvr2(src: Path, out: Path, work: Path, info: dict, w: int, h: int, fm
         "--batch_size", str(batch),
         "--color_correction", "lab",
         "--vae_encode_tiled", "--vae_decode_tiled",
+        "--vae_encode_tile_size", str(tile), "--vae_decode_tile_size", str(tile),
+        "--vae_encode_tile_overlap", str(max(64, tile // 8)), "--vae_decode_tile_overlap", str(max(64, tile // 8)),
     ]
     if SEEDVR2_CHUNK > 0:
         cmd += ["--chunk_size", str(SEEDVR2_CHUNK), "--temporal_overlap", "4"]

@@ -11,6 +11,8 @@ Every request needs "Authorization: Bearer <UPSCALE4K_TOKEN>".
                                  preset  live-action | anime
                                  target  4k | 1440p | 1080p
                                  fmt     mp4-hevc | mp4-h264 | mov-prores
+                                 tile    optional, SeedVR2 VAE tile size in px (default 1024)
+                                 batch   optional, SeedVR2 frames per batch, 4n+1
                                  -> the job (below)
   GET    /jobs                   [job, ...]
   GET    /jobs/{id}              {"id", "filename", "state", "progress" (0 to 1), "stage", "error", ...}
@@ -146,11 +148,17 @@ async def create_job(
     preset: str = "live-action",
     target: str = "4k",
     fmt: str = "mp4-hevc",
+    tile: int = 0,
+    batch: int = 0,
     _: None = Depends(auth),
 ):
     for value, allowed, name in ((engine, ENGINES, "engine"), (preset, PRESETS, "preset"), (target, TARGETS, "target"), (fmt, FORMATS, "fmt")):
         if value not in allowed:
             raise HTTPException(400, f"Unknown {name} '{value}'. Use one of: {', '.join(sorted(allowed))}")
+    if tile and not 256 <= tile <= 4096:
+        raise HTTPException(400, "tile must be 256 to 4096")
+    if batch and (batch < 1 or batch > 121 or (batch - 1) % 4):
+        raise HTTPException(400, "batch must be 4n+1 (1, 5, 9, ...), at most 121")
     touch()
     job_id = secrets.token_hex(8)
     d = JOBS / job_id
@@ -165,6 +173,8 @@ async def create_job(
         "preset": preset,
         "target": target,
         "fmt": fmt,
+        "tile": tile,
+        "batch": batch,
         "state": "uploading",
         "progress": 0.0,
         "stage": "receiving the file",
@@ -269,7 +279,7 @@ def run_job(job: dict) -> None:
         try:
             update(job, state="processing", progress=0.0, stage="starting", started=time.time())
             t = time.time()
-            upscale.run(src, out, d / "work", job["engine"], job["preset"], job["target"], job["fmt"], progress, log)
+            upscale.run(src, out, d / "work", job["engine"], job["preset"], job["target"], job["fmt"], progress, log, tile=job.get("tile") or 0, batch=job.get("batch") or 0)
             shutil.rmtree(d / "work", ignore_errors=True)
             src.unlink(missing_ok=True)
             log.write(f"Finished in {time.time() - t:.0f}s\n")
