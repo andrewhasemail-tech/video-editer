@@ -35,7 +35,7 @@ API and talks to it at `https://<pod id>-8000.proxy.runpod.net`. A stopped pod c
 | `UPSCALE4K_IDLE_STOP_MINUTES` | 30 | The pod stops itself after this long with nothing to do (0 = never) |
 | `UPSCALE4K_KEEP_HOURS` | 24 | Finished jobs nobody collected are deleted after this |
 | `SEEDVR2_MODEL` | `seedvr2_ema_3b_fp16.safetensors` | Or `seedvr2_ema_7b_fp16.safetensors` on an 80 GB GPU for the best quality |
-| `SEEDVR2_BATCH` | 21 | Frames SeedVR2 looks at together (4n+1). Lower it if the GPU runs out of memory |
+| `SEEDVR2_BATCH` | 9 | Frames SeedVR2 looks at together (4n+1). On running out of GPU memory a job retries with batch 5, then with part of the model in system RAM |
 | `SEEDVR2_CHUNK` | 0 | Frames per chunk for long clips (0 = whole clip at once); needs RAM for the clip at 4K |
 | `SEEDVR2_EXTRA` | | Extra `inference_cli.py` arguments |
 | `ESRGAN_TILE` | 512 | Tile size for Real-ESRGAN |

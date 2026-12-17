@@ -27,7 +27,7 @@ ROOT = Path(os.environ.get("UPSCALE4K_ROOT", "/workspace/upscale4k"))
 MODELS = ROOT / "models"
 SEEDVR2_DIR = Path(os.environ.get("SEEDVR2_DIR", str(ROOT / "seedvr2")))
 SEEDVR2_MODEL = os.environ.get("SEEDVR2_MODEL", "seedvr2_ema_3b_fp16.safetensors")
-SEEDVR2_BATCH = int(os.environ.get("SEEDVR2_BATCH", "21"))
+SEEDVR2_BATCH = int(os.environ.get("SEEDVR2_BATCH", "9"))  # falls back to smaller batches on out of memory
 SEEDVR2_TILE = int(os.environ.get("SEEDVR2_TILE", "1024"))
 SEEDVR2_CHUNK = int(os.environ.get("SEEDVR2_CHUNK", "0"))  # frames per chunk, 0 = whole clip at once
 SEEDVR2_EXTRA = os.environ.get("SEEDVR2_EXTRA", "")
@@ -219,15 +219,51 @@ def mux_frames(frames_glob: str, src: Path, out: Path, info: dict, w: int, h: in
     run_logged(cmd, log, on_line)
 
 
+class OutOfMemory(RuntimeError):
+    pass
+
+
+def seedvr2_plans(batch: int, total: int) -> list[tuple[int, int]]:
+    """(batch, blocks to swap) to try in turn: the asked batch, then smaller ones, then with part of
+    the model kept in system RAM. A 1080p to 4K job ran out of 48 GB at batch 21."""
+    def fit(b: int) -> int:
+        return max(1, min(b, (total - 1) // 4 * 4 + 1))  # 4n+1, no more than the clip has
+
+    plans: list[tuple[int, int]] = []
+    for b, swap in ((batch, 0), (9, 0), (5, 0), (5, 16), (5, 32)):
+        plan = (fit(min(b, batch)), swap)
+        if plan not in plans:
+            plans.append(plan)
+    return plans
+
+
 def run_seedvr2(src: Path, out: Path, work: Path, info: dict, w: int, h: int, fmt: str, progress, log, tile: int, batch: int) -> None:
     cli = SEEDVR2_DIR / "inference_cli.py"
     if not cli.exists():
         raise RuntimeError("SeedVR2 is not installed on this server (start.sh installs it)")
-    frames_dir = work / "frames"
-    frames_dir.mkdir(parents=True, exist_ok=True)
+    plans = seedvr2_plans(batch, info["frames"])
+    for i, (b, swap) in enumerate(plans):
+        frames_dir = work / "frames"
+        shutil.rmtree(frames_dir, ignore_errors=True)
+        frames_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            seedvr2_once(cli, src, frames_dir, info, w, h, progress, log, tile, b, swap)
+            break
+        except OutOfMemory as e:
+            if i == len(plans) - 1:
+                raise RuntimeError("SeedVR2 ran out of GPU memory even with the smallest settings. Use Real-ESRGAN, or a GPU with more memory.\n" + str(e)[-600:])
+            nb, ns = plans[i + 1]
+            log.write(f"\n== Out of GPU memory at batch {b}{f', {swap} blocks swapped' if swap else ''}; trying batch {nb}{f' with {ns} blocks in system RAM' if ns else ''}\n")
+            log.flush()
+            progress(0.02, f"SeedVR2 needed less memory, trying again (batch {nb})")
+    pngs = sorted((work / "frames").rglob("*.png"))
+    if not pngs:
+        raise RuntimeError("SeedVR2 finished but wrote no frames")
+    mux_frames(str(pngs[0].parent / "*.png"), src, out, info, w, h, fmt, progress, log)
+
+
+def seedvr2_once(cli: Path, src: Path, frames_dir: Path, info: dict, w: int, h: int, progress, log, tile: int, batch: int, swap: int) -> None:
     total = info["frames"]
-    if total < batch:
-        batch = max(1, (total - 1) // 4 * 4 + 1)  # 4n+1, no more than the clip has
     cmd = [
         sys.executable, str(cli), str(src),
         "--output", str(frames_dir), "--output_format", "png",
@@ -236,10 +272,14 @@ def run_seedvr2(src: Path, out: Path, work: Path, info: dict, w: int, h: int, fm
         "--resolution", str(min(w, h)), "--max_resolution", str(max(w, h)),
         "--batch_size", str(batch),
         "--color_correction", "lab",
+        # Each model waits in system RAM while the other works, so the GPU holds one at a time.
+        "--dit_offload_device", "cpu", "--vae_offload_device", "cpu",
         "--vae_encode_tiled", "--vae_decode_tiled",
         "--vae_encode_tile_size", str(tile), "--vae_decode_tile_size", str(tile),
         "--vae_encode_tile_overlap", str(max(64, tile // 8)), "--vae_decode_tile_overlap", str(max(64, tile // 8)),
     ]
+    if swap:
+        cmd += ["--blocks_to_swap", str(swap), "--swap_io_components"]
     if SEEDVR2_CHUNK > 0:
         cmd += ["--chunk_size", str(SEEDVR2_CHUNK), "--temporal_overlap", "4"]
     if SEEDVR2_EXTRA:
@@ -272,8 +312,9 @@ def run_seedvr2(src: Path, out: Path, work: Path, info: dict, w: int, h: int, fm
 
     t = threading.Thread(target=count_frames, daemon=True)
     t.start()
+    oom = False
     try:
-        env = dict(os.environ, PYTHONUNBUFFERED="1")
+        env = dict(os.environ, PYTHONUNBUFFERED="1", PYTORCH_CUDA_ALLOC_CONF="expandable_segments:True")
         log.write("$ " + " ".join(cmd) + "\n")
         log.flush()
         p = subprocess.Popen(cmd, cwd=str(SEEDVR2_DIR), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1, errors="replace", env=env)
@@ -282,23 +323,28 @@ def run_seedvr2(src: Path, out: Path, work: Path, info: dict, w: int, h: int, fm
             log.write(line)
             log.flush()
             tail = (tail + [line.rstrip()])[-30:]
+            low = line.lower()
+            if "out of memory" in low or "outofmemoryerror" in low:
+                oom = True
             try:
                 on_line(line)
             except Cancelled:
                 p.kill()
                 raise
-        if p.wait() != 0:
-            text = "\n".join(tail)
-            if "out of memory" in text.lower():
-                raise RuntimeError("SeedVR2 ran out of GPU memory. Try a GPU with more memory, or set SEEDVR2_BATCH lower (e.g. 5).\n" + text[-800:])
-            raise RuntimeError(f"SeedVR2 failed (exit {p.returncode}):\n" + text[-1200:])
+        code = p.wait()
+        text = "\n".join(tail)
+        if oom:
+            # The CLI can log the error and still exit 0 with no frames written.
+            if code != 0 or not any(frames_dir.rglob("*.png")):
+                raise OutOfMemory(text[-800:])
+        if code != 0:
+            raise RuntimeError(f"SeedVR2 failed (exit {code}):\n" + text[-1200:])
     finally:
         done["stop"] = True
         t.join(timeout=5)
-    pngs = sorted(frames_dir.rglob("*.png"))
-    if not pngs:
-        raise RuntimeError("SeedVR2 finished but wrote no frames")
-    mux_frames(str(pngs[0].parent / "*.png"), src, out, info, w, h, fmt, progress, log)
+    n = sum(1 for _ in frames_dir.rglob("*.png"))
+    if n < total * 0.95:
+        raise OutOfMemory(f"SeedVR2 wrote only {n} of {total} frames") if oom else RuntimeError(f"SeedVR2 wrote only {n} of {total} frames")
 
 
 def esrgan_weights(key: str) -> Path:
