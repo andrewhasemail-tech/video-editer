@@ -92,7 +92,10 @@ const api: StoryframeApi = {
   onVideoProgress: (cb) => on('videoProgress', cb),
   importReferences: (root, id, paths) => ipcRenderer.invoke('importReferences', root, id, paths),
   removeReference: (root, id, file) => ipcRenderer.invoke('removeReference', root, id, file),
-  pathForFile: (file) => webUtils.getPathForFile(file)
+  pathForFile: (file) => webUtils.getPathForFile(file),
+  appUpdateStatus: () => ipcRenderer.invoke('appUpdateStatus'),
+  appUpdate: () => ipcRenderer.invoke('appUpdate'),
+  onAppUpdateProgress: (cb) => on('appUpdateProgress', cb)
 }
 
 contextBridge.exposeInMainWorld('storyframe', api)

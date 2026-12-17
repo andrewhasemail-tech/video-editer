@@ -18,6 +18,7 @@ import { listReferenceFiles, referencesDir } from './agent/tools'
 import type { ProviderId } from '../shared/agent'
 import { VideoService, type StoredVideoSettings } from './video/generate'
 import { UpscaleService, readTrayAppSettings, type StoredUpscaleSettings } from './upscale'
+import { AppUpdater } from './updater'
 
 /** The last saved meta per open project root; scene reads and writes resolve file names through it. */
 const open = new Map<string, ProjectMeta>()
@@ -373,6 +374,25 @@ async function referenceList(root: string, sceneId: string): Promise<{ file: str
   return out
 }
 
+// The Update app button: the desktop shortcut runs the code folder itself, so updating is a
+// git fast-forward, a rebuild of out/ and a restart. In dev (electron-vite dev) hot reload
+// already serves the new code, so there is no build step.
+const devMode = !!process.env['ELECTRON_RENDERER_URL']
+const updater = new AppUpdater(app.getAppPath(), { build: !devMode, progress: (p) => sendAll('appUpdateProgress', p) })
+
+function registerUpdateIpc(): void {
+  ipcMain.handle('appUpdateStatus', () => updater.status())
+  ipcMain.handle('appUpdate', async () => {
+    const updated = await updater.update()
+    if (updated && !devMode) {
+      // Quit normally (Blender, the phone page and the agent shut down), then start again.
+      app.relaunch()
+      setTimeout(() => app.quit(), 300)
+    }
+    return updated
+  })
+}
+
 function registerAgentIpc(): void {
   ipcMain.handle('agentState', () => hub.getState())
   ipcMain.handle('agentSettings', () => hub.settings())
@@ -475,6 +495,7 @@ function registerAgentIpc(): void {
 
 function registerIpc(): void {
   registerAgentIpc()
+  registerUpdateIpc()
   ipcMain.handle('recentProjects', () => recent())
 
   ipcMain.handle('chooseFolder', async (e) => {
