@@ -777,7 +777,7 @@ function createWindow(): void {
 const APP_ORIGIN = 'app://storyframe'
 protocol.registerSchemesAsPrivileged([
   { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true } },
-  { scheme: 'media', privileges: { standard: true, secure: true, stream: true, supportFetchAPI: true } }
+  { scheme: 'media', privileges: { standard: true, secure: true, stream: true, supportFetchAPI: true, corsEnabled: true } }
 ])
 
 function serveRenderer(): void {
@@ -789,7 +789,7 @@ function serveRenderer(): void {
     return net.fetch(pathToFileURL(file).toString())
   })
   // Plays take videos, and only .mp4 files inside an open project's Scenes folder.
-  protocol.handle('media', (req) => {
+  protocol.handle('media', async (req) => {
     const url = new URL(req.url)
     let file = ''
     try {
@@ -800,7 +800,11 @@ function serveRenderer(): void {
     const ext = path.extname(file).toLowerCase()
     const allowed = (url.host === 'take' || url.host === 'file') && (ext === '.mp4' || !!IMAGE_TYPES[ext]) && [...open.keys()].some((r) => ['Scenes', 'Photos'].some((d) => file.startsWith(path.join(path.resolve(r), d) + path.sep)))
     if (!allowed) return new Response('Not found', { status: 404 })
-    return net.fetch(pathToFileURL(file).toString(), { headers: req.headers })
+    const res = await net.fetch(pathToFileURL(file).toString(), { headers: req.headers })
+    // The 3D preview draws photos into the phone's frames, which needs them to be CORS-readable.
+    const headers = new Headers(res.headers)
+    headers.set('Access-Control-Allow-Origin', '*')
+    return new Response(res.body, { status: res.status, statusText: res.statusText, headers })
   })
 }
 

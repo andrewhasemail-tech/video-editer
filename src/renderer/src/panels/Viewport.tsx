@@ -67,6 +67,36 @@ export function ViewportPanel({ api, containerApi }: IDockviewPanelProps): React
   const shot = shotIndex >= 0 ? shots![shotIndex] : null
   const label = shot ? shotLabel(sceneNumber, shotIndex) : null
 
+  // A see-through first or last frame photo over the view, for lining the camera up with it.
+  const [photoUrls, setPhotoUrls] = useState<Record<string, string>>({})
+  const firstRef = shot ? (shot.firstFrame ?? (shot.videoModel === 'ltx' ? shot.refPhotos?.[0] : undefined)) : undefined
+  const lastRef = shot?.lastFrame
+  useEffect(() => {
+    if (!firstRef && !lastRef) return
+    let gone = false
+    void Promise.all([
+      window.storyframe.photosList(root).catch(() => ({ locations: [], characters: [] })),
+      sceneId ? window.storyframe.listReferences(root, sceneId).catch(() => []) : Promise.resolve([])
+    ]).then(([lib, refs]) => {
+      if (gone) return
+      const urls: Record<string, string> = {}
+      for (const g of lib.characters) for (const p of g.photos) urls[`Characters/${g.name}/${p.file}`] = p.url
+      for (const g of lib.locations) for (const p of g.photos) urls[`Locations/${g.name}/${p.file}`] = p.url
+      for (const p of refs) urls[`References/${p.file}`] = p.url
+      setPhotoUrls(urls)
+    })
+    return () => {
+      gone = true
+    }
+  }, [root, sceneId, firstRef, lastRef])
+  const firstUrl = firstRef ? photoUrls[firstRef] : undefined
+  const lastUrl = lastRef ? photoUrls[lastRef] : undefined
+  const overlayPick = overlay && overlay === firstUrl ? 'first' : overlay && overlay === lastUrl ? 'last' : overlay ? 'ref' : 'off'
+  // The stage draws the overlay matched to the 16:9 frame, cropped as the video models crop it, and sends it to the phone.
+  useEffect(() => {
+    stage.current?.setOverlay(overlay, overlayOpacity)
+  }, [overlay, overlayOpacity])
+
   // Expand / collapse with Esc.
   useEffect(() => {
     const d = containerApi.onDidMaximizedGroupChange(() => setMax(api.isMaximized()))
@@ -333,7 +363,16 @@ export function ViewportPanel({ api, containerApi }: IDockviewPanelProps): React
   const recSecs = recording ? Math.floor(recording.seconds * 2) / 2 : null
   useEffect(() => {
     if (!phoneConnected) return
-    window.storyframe.phoneSend({ type: 'state', countdown, recording: recSecs, shot: label, scene: !!sceneId, look: lookSpeed, move: moveSpeed, speeds: SPEEDS })
+    window.storyframe.phoneSend({
+      type: 'state',
+      countdown,
+      recording: recSecs,
+      shot: label,
+      scene: !!sceneId,
+      look: lookSpeed,
+      move: moveSpeed,
+      speeds: SPEEDS
+    })
   }, [phoneConnected, countdown, recSecs, label, sceneId, lookSpeed, moveSpeed])
   const startPhone = async (): Promise<void> => {
     setPhoneOpen(true)
@@ -457,12 +496,7 @@ export function ViewportPanel({ api, containerApi }: IDockviewPanelProps): React
           <button className={`seg-btn ${!auto ? 'on' : ''}`} aria-pressed={!auto} title="Record camera moves yourself" onClick={() => void setMode('manual')}>
             Manual
           </button>
-          <button
-            className={`seg-btn ${auto ? 'on' : ''}`}
-            aria-pressed={auto}
-            title="Ask the agent to frame the shots"
-            onClick={() => void setMode('auto')}
-          >
+          <button className={`seg-btn ${auto ? 'on' : ''}`} aria-pressed={auto} title="Ask the agent to frame the shots" onClick={() => void setMode('auto')}>
             Auto
           </button>
         </span>
@@ -487,6 +521,32 @@ export function ViewportPanel({ api, containerApi }: IDockviewPanelProps): React
         <button className="btn small" onClick={() => void containerApi.addPopoutGroup(api.group)}>
           Pop out
         </button>
+        <label
+          className="small overlay-pick"
+          title="Show the shot's first or last frame photo over the view, to line the camera up with it. The phone shows it too."
+        >
+          Photo
+          <select
+            className="small"
+            value={overlayPick}
+            aria-label="Photo overlay"
+            disabled={!firstUrl && !lastUrl && !overlay}
+            onChange={(e) => setOverlay((e.target.value === 'first' ? firstUrl : e.target.value === 'last' ? lastUrl : null) ?? null)}
+          >
+            <option value="off">Off</option>
+            {overlayPick === 'ref' && (
+              <option value="ref" disabled>
+                Reference picture
+              </option>
+            )}
+            <option value="first" disabled={!firstUrl}>
+              First frame
+            </option>
+            <option value="last" disabled={!lastUrl}>
+              Last frame
+            </option>
+          </select>
+        </label>
       </div>
       <div className="stage" ref={host} aria-label="3D preview">
         {glError && (
@@ -520,8 +580,8 @@ export function ViewportPanel({ api, containerApi }: IDockviewPanelProps): React
                     or <em>Show Details</em> then <em>visit this website</em> (iPhone).
                   </li>
                   <li>
-                    Tap Start and allow motion. Hold the phone up like a camera: turning it turns the camera. The phone shows this view. Turn it sideways
-                    for two thumb sticks: look on the left, move on the right.
+                    Tap Start and allow motion. Hold the phone up like a camera: turning it turns the camera. The phone shows this view. Turn it sideways for
+                    two thumb sticks: look on the left, move on the right.
                   </li>
                   <li>Record and Stop on the phone record the move, with the same 3-2-1.</li>
                 </ol>
@@ -574,9 +634,8 @@ export function ViewportPanel({ api, containerApi }: IDockviewPanelProps): React
         )}
         {overlay && (
           <>
-            <img className="ref-overlay" src={overlay} alt="" style={{ opacity: overlayOpacity }} />
             <div className="overlay-bar">
-              <span className="small">Reference overlay</span>
+              <span className="small">{overlayPick === 'first' ? 'First frame' : overlayPick === 'last' ? 'Last frame' : 'Reference'} overlay</span>
               <input
                 type="range"
                 min={0.1}

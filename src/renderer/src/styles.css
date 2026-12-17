@@ -342,3 +342,5 @@ input:not([type]), input[type='text'], select { background: var(--bg); border: 1
 .video-settings { display: flex; flex-direction: column; gap: 5px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px; }
 .video-settings input:not([type='checkbox']) { flex: 1; min-width: 0; }
 .warn { color: #e3b341; }
+.overlay-pick { display: inline-flex; align-items: center; gap: 4px; }
+.overlay-pick input[type='range'] { width: 70px; }

@@ -112,6 +112,7 @@ export class Stage {
     s.position = 'absolute'
     s.left = `${Math.round((w - fw) / 2)}px`
     s.top = `${Math.round((h - fh) / 2)}px`
+    this.placeOverlay()
   }
 
   private keyDown = (e: KeyboardEvent): void => {
@@ -197,6 +198,58 @@ export class Stage {
 
   /** Receives a small JPEG of the view about ten times a second while set (the phone shows it). */
   frameSink: ((jpeg: string) => void) | null = null
+  private overlay: HTMLImageElement | null = null
+  private overlayOpacity = 0.5
+  private overlayBlocked = false
+
+  /**
+   * A see-through photo over the view, for lining the camera up with a shot's first or last frame.
+   * It is cropped to 16:9 from the centre, as the video models crop it, and the phone sees it too.
+   */
+  setOverlay(url: string | null, opacity = 0.5): void {
+    this.overlayOpacity = Math.min(1, Math.max(0, opacity))
+    if (!url) {
+      this.overlay?.remove()
+      this.overlay = null
+      return
+    }
+    if (!this.overlay) {
+      const img = document.createElement('img')
+      img.crossOrigin = 'anonymous'
+      img.alt = ''
+      img.className = 'stage-overlay'
+      Object.assign(img.style, { position: 'absolute', pointerEvents: 'none', objectFit: 'cover' })
+      this.host.appendChild(img)
+      this.overlay = img
+    }
+    if (this.overlay.getAttribute('src') !== url) {
+      this.overlay.src = url
+      this.overlayBlocked = false
+    }
+    this.overlay.style.opacity = String(this.overlayOpacity)
+    this.placeOverlay()
+  }
+
+  private placeOverlay(): void {
+    if (!this.overlay) return
+    const c = this.renderer.domElement.style
+    Object.assign(this.overlay.style, { left: c.left, top: c.top, width: c.width, height: c.height })
+  }
+
+  /** Draws the overlay photo like CSS object-fit: cover. */
+  private drawOverlay(ctx: CanvasRenderingContext2D, w: number, h: number): void {
+    const img = this.overlay
+    if (!img || !img.complete || !img.naturalWidth) return
+    const s = Math.max(w / img.naturalWidth, h / img.naturalHeight)
+    const sw = w / s
+    const sh = h / s
+    ctx.globalAlpha = this.overlayOpacity
+    try {
+      ctx.drawImage(img, (img.naturalWidth - sw) / 2, (img.naturalHeight - sh) / 2, sw, sh, 0, 0, w, h)
+    } finally {
+      ctx.globalAlpha = 1
+    }
+  }
   private grabCanvas: HTMLCanvasElement | null = null
   private lastGrab = 0
 
@@ -216,7 +269,14 @@ export class Stage {
     const ctx = c.getContext('2d')
     if (!ctx) return
     ctx.drawImage(src, 0, 0, w, h)
-    this.frameSink(c.toDataURL('image/jpeg', 0.6))
+    if (!this.overlayBlocked) this.drawOverlay(ctx, w, h)
+    try {
+      this.frameSink(c.toDataURL('image/jpeg', 0.6))
+    } catch {
+      // A photo that can't be read across origins taints the canvas for good: start a clean one and leave the photo off the phone.
+      this.overlayBlocked = true
+      this.grabCanvas = null
+    }
   }
 
   private applyKey(k: CamKey): void {
@@ -231,7 +291,14 @@ export class Stage {
    * looks at; in and out move toward it; left, right, up and down move camera and target together.
    */
   // ---- Phone camera: a phone's orientation (and, with AR tracking, position) drives the camera.
-  private phone: { q0: THREE.Quaternion; p0: THREE.Vector3 | null; camQ: THREE.Quaternion; camPos: THREE.Vector3; align: THREE.Quaternion; dist: number } | null = null
+  private phone: {
+    q0: THREE.Quaternion
+    p0: THREE.Vector3 | null
+    camQ: THREE.Quaternion
+    camPos: THREE.Vector3
+    align: THREE.Quaternion
+    dist: number
+  } | null = null
   private phoneVel = new THREE.Vector3()
 
   /** The next phone sample becomes the reference: the camera keeps its current view. */
@@ -504,5 +571,6 @@ export class Stage {
     this.clearSet()
     this.renderer.dispose()
     this.renderer.domElement.remove()
+    this.overlay?.remove()
   }
 }
