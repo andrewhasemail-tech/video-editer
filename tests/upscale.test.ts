@@ -18,6 +18,13 @@ function fakePod(opts: { running?: boolean; fail?: boolean } = {}) {
     const method = init?.method ?? 'GET'
     calls.push(`${method} ${url.replace(/\?.*/, '')}`)
     const auth = new Headers(init?.headers).get('authorization')
+    if (url === 'https://api.runpod.io/v2/pods') {
+      if (auth !== 'Bearer rp-key') return json({ error: 'bad key' }, 401)
+      return json([
+        { id: 'zzzother0001', name: 'ltx-dev', status: 'RUNNING', env: {} },
+        { id: 'abcdefghij12', name: 'upscale4k', status: running ? 'RUNNING' : 'EXITED', env: { UPSCALE4K_TOKEN: 's3cret' }, createdAt: '2026-12-17T08:00:00Z' }
+      ])
+    }
     if (url.startsWith('https://api.runpod.io/v2/pods/abcdefghij12')) {
       if (auth !== 'Bearer rp-key') return json({ error: 'bad key' }, 401)
       if (url.endsWith('/action')) {
@@ -130,6 +137,15 @@ describe('4K upscale', () => {
     const view = await svc.update({ token: 'new', podId: 'https://abcdefghij12-8000.proxy.runpod.net', engine: 'seedvr2' })
     expect(stored()).toEqual({ podId: 'abcdefghij12', token: 'enc:new', engine: 'seedvr2' })
     expect(view).toMatchObject({ podId: 'abcdefghij12', hasToken: true, fromTrayApp: false, engine: 'seedvr2' })
+  })
+
+  it('finds a recreated pod and its password through the RunPod API, and remembers the new id', async () => {
+    const pod = fakePod({ running: true })
+    const { svc, dir, src, stored, progress } = await setup(pod.fetch, { podId: 'oldpoddeleted1', engine: 'realesrgan' })
+    await svc.upscale(src, path.join(dir, 'out.mp4'), 'k', 'scene1')
+    expect(progress[0].text).toBe('Locating the upscale server')
+    expect(stored().podId).toBe('abcdefghij12')
+    expect(stored().token).toBeUndefined() // the password stays on the pod
   })
 
   it('reads the tray app settings file only when it is set to RunPod', async () => {

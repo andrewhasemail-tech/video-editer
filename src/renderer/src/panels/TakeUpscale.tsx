@@ -49,13 +49,13 @@ export function TakeUpscale({ root, sceneId, take, onTakes }: { root: string; sc
   const start = async (): Promise<void> => {
     setError(null)
     const s = await window.storyframe.upscaleSettings()
-    if (!s.podId || !s.hasToken) {
-      setError('Add the RunPod pod id and server password for 4K upscaling first.')
+    if (!s.hasRunpodKey && (!s.podId || !s.hasToken)) {
+      setError('Add your RunPod API key in Video settings (or the pod id and server password below) first.')
       void openSetup()
       return
     }
     setBusy(true)
-    setStatus({ sceneId, key: take.file, text: 'Checking the GPU' })
+    setStatus({ sceneId, key: take.file, text: 'Locating the upscale server' })
     try {
       onTakes(await window.storyframe.upscaleTake(root, sceneId, take.file))
     } catch (e) {

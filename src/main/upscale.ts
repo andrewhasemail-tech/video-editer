@@ -97,6 +97,42 @@ interface Conn {
   base: string
 }
 
+interface RunPodPod {
+  id: string
+  name?: string
+  status?: string
+  desiredStatus?: string
+  env?: Record<string, string>
+  createdAt?: string
+}
+
+/** The pod list, whether RunPod sends a bare array or wraps it. */
+function podList(j: unknown): RunPodPod[] {
+  const arr = Array.isArray(j)
+    ? j
+    : ((j as { data?: unknown; pods?: unknown; items?: unknown })?.data ?? (j as { pods?: unknown })?.pods ?? (j as { items?: unknown })?.items)
+  if (!Array.isArray(arr)) return []
+  return arr
+    .filter((p): p is RunPodPod => !!p && typeof p === 'object' && typeof (p as RunPodPod).id === 'string')
+    .map((p) => ({ ...p, status: p.status ?? p.desiredStatus, env: normalEnv(p.env) }))
+}
+
+/** env as an object, or the older [{key, value}] / ["K=V"] forms. */
+function normalEnv(env: unknown): Record<string, string> | undefined {
+  if (!env) return undefined
+  if (Array.isArray(env)) {
+    const out: Record<string, string> = {}
+    for (const e of env) {
+      if (typeof e === 'string' && e.includes('=')) out[e.slice(0, e.indexOf('='))] = e.slice(e.indexOf('=') + 1)
+      else if (e && typeof e === 'object' && 'key' in e) out[String((e as { key: unknown }).key)] = String((e as { value?: unknown }).value ?? '')
+    }
+    return out
+  }
+  return typeof env === 'object' ? (env as Record<string, string>) : undefined
+}
+
+const workerUrl = (podId: string): string => `https://${podId}-8000.proxy.runpod.net`
+
 interface WorkerJob {
   id: string
   state: 'uploading' | 'queued' | 'processing' | 'done' | 'failed'
@@ -153,7 +189,44 @@ export class UpscaleService {
   private async conn(): Promise<Conn> {
     const r = await this.resolved()
     if (!r.podId || !r.token) throw new Error('Set up 4K upscaling first: add the RunPod pod id and server password')
-    return { podId: r.podId, token: r.token, key: await this.deps.runpodKey(), base: `https://${r.podId}-8000.proxy.runpod.net` }
+    return { podId: r.podId, token: r.token, key: await this.deps.runpodKey(), base: workerUrl(r.podId) }
+  }
+
+  /**
+   * Finds the upscale server through the RunPod API, so a pod that was recreated (new id) is still
+   * found: the saved pod if it still exists, otherwise the account's pod that runs this worker (its
+   * environment has UPSCALE4K_TOKEN, or it is named upscale4k). The password comes from settings,
+   * or else from that pod's own UPSCALE4K_TOKEN. Without a RunPod key, it uses the saved pod as is.
+   */
+  async locate(signal?: AbortSignal): Promise<Conn & { status?: string }> {
+    const r = await this.resolved()
+    const key = await this.deps.runpodKey()
+    if (!key) return this.conn()
+    const res = await this.deps.fetch(RUNPOD_PODS, { headers: { Authorization: `Bearer ${key}` }, signal })
+    if (!res.ok) throw await failure(res, 'RunPod')
+    const pods = podList(await res.json())
+    const isWorker = (p: RunPodPod): boolean => !!p.env?.UPSCALE4K_TOKEN || /^upscale4k/i.test(p.name ?? '')
+    const live = pods.filter((p) => String(p.status ?? '').toUpperCase() !== 'TERMINATED')
+    const saved = live.find((p) => p.id === r.podId)
+    const rank = (p: RunPodPod): number => (String(p.status).toUpperCase() === 'RUNNING' ? 0 : 1)
+    const found =
+      saved && (isWorker(saved) || !live.some(isWorker))
+        ? saved
+        : live.filter(isWorker).sort((a, b) => rank(a) - rank(b) || String(b.createdAt ?? '').localeCompare(String(a.createdAt ?? '')))[0]
+    if (!found) {
+      throw new Error(
+        r.podId
+          ? `Your RunPod account has no pod ${r.podId} and no other upscale4k pod. Make one (see workers/upscale-pod/README.md) and press Upscale to 4K again.`
+          : 'Your RunPod account has no upscale4k pod yet. Make one (see workers/upscale-pod/README.md) and press Upscale to 4K again.'
+      )
+    }
+    const token = (r.podId === found.id || !r.podId ? r.token : '') || found.env?.UPSCALE4K_TOKEN || r.token
+    if (!token) throw new Error(`Found the upscale pod ${found.id}, but not its server password. Add it in the 4K upscale settings.`)
+    if (found.id !== r.podId) {
+      const s = { ...(await this.deps.readSettings()), podId: found.id }
+      await this.deps.writeSettings(s)
+    }
+    return { podId: found.id, token, key, base: workerUrl(found.id), status: String(found.status ?? '').toUpperCase() }
   }
 
   private async health(c: Conn, signal?: AbortSignal): Promise<{ ok: boolean; queued?: number; busy?: boolean; gpu?: string } | null> {
@@ -186,7 +259,9 @@ export class UpscaleService {
     if (!res.ok) {
       const err = await failure(res, 'RunPod')
       if (action === 'start' && /not enough free GPUs|no.*GPU/i.test(err.message))
-        throw new Error("RunPod has no free GPU on the machine this pod lives on right now. Try again later, or make a new pod where GPUs are free and put its id in the 4K settings.")
+        throw new Error(
+          'RunPod has no free GPU on the machine this pod lives on right now. Try again later, or make a new pod where GPUs are free and put its id in the 4K settings.'
+        )
       throw err
     }
   }
@@ -223,7 +298,8 @@ export class UpscaleService {
     let c: Conn | null = null
     let jobId: string | null = null
     try {
-      c = await this.conn()
+      status('Locating the upscale server')
+      c = await this.locate(signal)
       const engine = opts.engine ?? (await this.resolved()).engine
       status('Checking the GPU')
       await this.ensureUp(c, status, signal)
