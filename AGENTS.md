@@ -38,7 +38,7 @@ npm test             # vitest
 powershell -ExecutionPolicy Bypass -File scripts\desktop-shortcut.ps1   # Windows desktop shortcut
 ```
 
-Expected test results are 86 passed and 2 skipped on Linux, and 85 passed and 3 skipped on
+Expected test results are 91 passed and 2 skipped on Linux, and 90 passed and 3 skipped on
 Windows, where the fake-claude script test is skipped.
 
 The Blender tests run only when `STORYFRAME_TEST_BPY_PYTHON` points at a Python that has the
@@ -67,6 +67,7 @@ work on a headless Linux box. Under `xvfb-run`, add `--use-angle=swiftshader
 | `workers/ltx-runpod/` | The LTX 2.5 RunPod Serverless worker (Dockerfile, `handler.py`, setup README) |
 | `src/main/upscale.ts`, `panels/TakeUpscale.tsx` | **Upscale to 4K** on each take: sends the take to an Upscale4K server on RunPod and saves `<take>_4k.mp4` beside it (moved along on approve and reject). With a RunPod key that has pod access (Video settings), each press first locates a running `upscale4k-auto` pod, or rents a new one through `api.runpod.io/v2/pods` on the first free 48 GB GPU (L40S, RTX 6000 Ada, L40, A6000, A40) with a one-off password; the pod downloads `workers/upscale-pod/start.sh` from this branch and sets itself up (5 to 10 minutes). Story Creator deletes the pod 5 minutes after the last upscale; the pod also deletes itself after 20 idle minutes, and `stopAt` stops it after 4 hours. Without a key, pod id and password come from settings `upscale`, or else from the Upscale4K tray app's `%APPDATA%\Upscale4K\settings.json`, and that fixed pod is started and stopped instead |
 | `workers/upscale-pod/` | The 4K upscale server (SeedVR2 and Real-ESRGAN) for a RunPod pod, used by Upscale4K.exe: `server.py` (HTTP jobs API), `upscale.py`, `start.sh`, setup README |
+| `src/main/updater.ts`, `src/renderer/src/UpdateButton.tsx` | **Update app** (top bar and welcome screen): the desktop shortcut runs the code folder itself, so the update fetches the branch it follows, fast-forwards (`git merge --ff-only`, which refuses rather than overwrite local edits), runs `npm install` if package.json or the lock file changed, `npm run build`, then relaunches. In `npm run dev` it skips the build |
 | `src/main/phone.ts`, `resources/phone/index.html` | Phone camera: HTTPS page on port 47322, QR code, WebSocket |
 | `src/preload/index.ts` | `window.storyframe`, the only bridge from the interface to main. Types are in `src/shared/types.ts` |
 | `src/shared/` | Pure code used on both sides: binder tree, shots, camera keys, agent types |

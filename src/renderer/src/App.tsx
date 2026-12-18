@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import type { ProjectInfo } from '../../shared/types'
 import { ProjectProvider } from './store'
 import { Workspace } from './Workspace'
+import { UpdateButton } from './UpdateButton'
 
 export function App(): ReactNode {
   const [info, setInfo] = useState<ProjectInfo | null>(null)
@@ -45,6 +46,9 @@ function Welcome(props: { onOpen(info: ProjectInfo): void }): ReactNode {
     <main className="welcome">
       <h1>Story Creator</h1>
       <p className="muted">Write the scene, plan the shots, block the camera.</p>
+      <div className="row">
+        <UpdateButton />
+      </div>
       <section className="welcome-card">
         <h2>New project</h2>
         <label htmlFor="pname">Project name</label>
