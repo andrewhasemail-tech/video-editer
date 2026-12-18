@@ -514,3 +514,16 @@ describe('Seedance without a camera', () => {
     expect(estimateCost('seedance', 5, { service: 'aivideoapi', noVideo: true }).low).toBeCloseTo(withVideo / 2)
   })
 })
+
+describe('Send the Blender camera move box', () => {
+  it('is kept in shots.json and turns the guide off for both models', async () => {
+    const { withoutGuide } = await import('../src/shared/video')
+    const camera = { start: { pos: [0, -5, 1] as [number, number, number], target: [0, 0, 1] as [number, number, number], lens: 35 } }
+    expect(parseShotFile(serializeShotFile([{ ...newShot('a'), guideOff: true }])).shots[0].guideOff).toBe(true)
+    expect(withoutGuide('seedance', { camera })).toBe(false)
+    expect(withoutGuide('seedance', { camera, guideOff: true })).toBe(true)
+    expect(withoutGuide('ltx', { camera, guideOff: true })).toBe(true)
+    expect(withoutGuide('ltx', { camera })).toBe(false)
+    expect(withoutGuide('seedance', {})).toBe(true)
+  })
+})

@@ -33,6 +33,14 @@ export const GUIDE_FOLLOW_INFO: Record<GuideFollow, { name: string; strength: nu
     help: 'Ignores the Blender set. The clip comes from the first frame and the prompt alone, so describe the camera move in the prompt. No camera or render needed.'
   }
 }
+/**
+ * Whether the shot's AI video goes without the Blender guide video: the "Send the Blender camera
+ * move" box is off, LTX is set to No guide, or a Seedance shot has no camera.
+ */
+export function withoutGuide(model: VideoModel, shot: { camera?: unknown; guideFollow?: GuideFollow; guideOff?: boolean }): boolean {
+  return !!shot.guideOff || (model === 'ltx' && shot.guideFollow === 'none') || (model === 'seedance' && !shot.camera)
+}
+
 export const isGuideFollow = (v: unknown): v is GuideFollow => (GUIDE_FOLLOW as readonly unknown[]).includes(v)
 
 /** Where Seedance runs: fal.ai, or aivideoapi.ai with the files stored on fal.ai (aivideoapi only takes web addresses). */

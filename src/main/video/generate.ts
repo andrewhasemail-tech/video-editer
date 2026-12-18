@@ -13,6 +13,7 @@ import {
   clipSeconds,
   composePrompt,
   shotPhotos,
+  withoutGuide,
   splitRef,
   type LtxSize,
   type SeedanceService,
@@ -134,7 +135,7 @@ export class VideoService {
       const info = VIDEO_MODEL_INFO[model]
       if (!shot.prompt?.trim()) throw new Error('Write a prompt for this shot first')
       // LTX "No guide", or a Seedance shot with no camera: no guide video, just the photos and prompt.
-      const noGuide = (model === 'ltx' && shot.guideFollow === 'none') || (model === 'seedance' && !shot.camera)
+      const noGuide = withoutGuide(model, shot)
       const figureOnly = model === 'ltx' && shot.guideFollow === 'figure'
       if (!shot.camera && !noGuide) throw new Error("Set the shot's camera in the 3D preview first; it becomes the guide video")
       if (figureOnly && !shot.walker) throw new Error('Place the walking figure in the 3D preview first (Figure start and Figure end)')

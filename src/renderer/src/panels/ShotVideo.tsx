@@ -16,6 +16,7 @@ import {
   money,
   shotPhotos,
   starterPrompt,
+  withoutGuide,
   type GuideFollow,
   type LtxSize,
   type SeedanceService,
@@ -72,7 +73,7 @@ export function ShotVideo({ root, sceneId, shot, edit, flush, onTake, busy }: Pr
 
   const viaAivideoapi = settings?.seedanceService === 'aivideoapi'
   // LTX "No guide", or Seedance with no camera: no guide video, the clip comes from the photos and prompt.
-  const noGuide = (model === 'ltx' && shot.guideFollow === 'none') || (model === 'seedance' && !shot.camera)
+  const noGuide = withoutGuide(model, shot)
   const ready =
     model === 'seedance' ? settings?.hasFalKey && (!viaAivideoapi || settings?.hasAivideoapiKey) : settings?.hasRunpodKey && !!settings?.runpodEndpoint
   const modelName = model === 'seedance' ? SEEDANCE_TIER_NAME[settings?.seedanceTier ?? 'standard'] : info.name
@@ -89,8 +90,8 @@ export function ShotVideo({ root, sceneId, shot, edit, flush, onTake, busy }: Pr
       ? model === 'ltx'
         ? 'Set the camera in the 3D preview first (it becomes the guide video), or pick "No guide" under Follow the guide.'
         : 'Set the camera in the 3D preview first: Seedance follows its move (the guide video).'
-      : model === 'seedance' && !shot.camera && !shotPhotos(model, shot).refs.length
-        ? 'Set the camera in the 3D preview, or pick a first frame or photo: Seedance needs one of them.'
+      : model === 'seedance' && noGuide && !shotPhotos(model, shot).refs.length
+        ? 'Without the Blender camera move, Seedance needs a first frame or photo to work from.'
         : !shot.prompt?.trim()
           ? 'Write a prompt first.'
           : !ready
@@ -216,7 +217,24 @@ export function ShotVideo({ root, sceneId, shot, edit, flush, onTake, busy }: Pr
             ))}
           </select>
         </label>
-        {model === 'ltx' && (
+        <label
+          className="small"
+          style={{ display: 'inline-flex', flexDirection: 'row', alignItems: 'center', gap: 4 }}
+          title={
+            shot.camera
+              ? "Send the shot's camera move from Blender (the grey guide video) with the prompt and photos, so the clip follows it. Off: the clip comes from the photos and prompt alone"
+              : 'This shot has no camera yet. Set one in the 3D preview to send its move'
+          }
+        >
+          <input
+            type="checkbox"
+            checked={!!shot.camera && !shot.guideOff}
+            disabled={!shot.camera}
+            onChange={(e) => edit({ guideOff: e.target.checked ? undefined : true })}
+          />
+          Send the Blender camera move
+        </label>
+        {model === 'ltx' && !shot.guideOff && (
           <label className="small" style={{ display: 'inline-flex', flexDirection: 'row', alignItems: 'center', gap: 6 }}>
             Follow the guide
             <select
@@ -237,7 +255,7 @@ export function ShotVideo({ root, sceneId, shot, edit, flush, onTake, busy }: Pr
       <p className="muted small">
         {model === 'seedance'
           ? noGuide
-            ? 'This shot has no camera, so Seedance works from the photos and prompt alone: describe the camera move in the prompt. Set a camera in the 3D preview to have it follow a guide video instead.'
+            ? 'No Blender camera move is sent, so Seedance works from the photos and prompt alone: describe the camera move in the prompt.'
             : 'Seedance follows the guide video’s camera and keeps faces and places close to the photos.'
           : 'LTX follows the guide video’s camera move. It starts the clip on the first frame (or ticked photo 1), so pick a picture framed like the shot’s opening, such as the scene reference the set was built from. It can’t copy faces from several photos the way Seedance can. ' +
             GUIDE_FOLLOW_INFO[shot.guideFollow ?? 'layout'].help +

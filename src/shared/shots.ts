@@ -50,6 +50,8 @@ export interface Shot {
   firstFrame?: string
   /** A photo the clip ends on. */
   lastFrame?: string
+  /** True when the Blender camera move (guide video) should not be sent with the AI video. */
+  guideOff?: boolean
   /** A walking stand-in for the character; LTX gets its pose as a skeleton guide. */
   walker?: Walker
 }
@@ -109,6 +111,7 @@ export function parseShotFile(text: string): ShotFile {
       if (first) shot.firstFrame = first
       const last = parseRefPhotos([s.lastFrame])?.[0]
       if (last) shot.lastFrame = last
+      if (s.guideOff === true) shot.guideOff = true
       const walker = parseWalker(s.walker)
       if (walker) shot.walker = walker
       return shot
