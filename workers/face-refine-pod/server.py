@@ -9,7 +9,9 @@ Every request needs "Authorization: Bearer <FACEREFINE_TOKEN>".
   GET    /health              {"ok", "comfy", "models", "busy"}  (models: false while downloading)
   POST   /files?name=         body: a file (the clip or a reference picture) -> {"name"}
   POST   /jobs                JSON {"video", "refs": [...], "prompt", "params": {...}} -> {"id"}
-                              params: see graph.DEFAULTS
+                              params: see graph.DEFAULTS, plus keep_from / keep_to
+                              (60 / 90 px): faces this tall or taller are blended back to
+                              the source clip (fade.py); keep_to=0 turns that off
   GET    /jobs/{id}           {"id", "state", "stage", "error", "seconds"}
                               state: queued | processing | done | failed
   GET    /jobs/{id}/log       {"log": "..."} (ComfyUI's output during the job)
@@ -109,6 +111,16 @@ def run_job(job: dict) -> None:
         out_dir = COMFY / "output" / prefix
         src = COMFY / "input" / job["video"]
         fps = fps_of(src)
+        params = job.get("params") or {}
+        keep_from, keep_to = float(params.get("keep_from", 60)), float(params.get("keep_to", 90))
+        if keep_to > 0:
+            job.update(stage="handing large faces back")
+            r = subprocess.run([str(ROOT / "venv" / "bin" / "python"), str(Path(__file__).parent / "fade.py"), str(src), str(out_dir), str(keep_from), str(keep_to)],
+                               capture_output=True, text=True, env={**os.environ, "FACE_DETECTOR": str(COMFY / "models" / "ultralytics" / "bbox" / graph.DETECTOR)})
+            with open(COMFY_LOG, "a") as lf:
+                lf.write(r.stdout + r.stderr[-3000:])
+            if r.returncode != 0:
+                raise RuntimeError("fade step failed: " + r.stderr[-1500:])
         encode(str(out_dir / "out_%05d_.png"), fps, job_dir / "result.mp4", src if has_audio(src) else None)
         encode(str(out_dir / "crops_in_%05d_.png"), fps, job_dir / "crops_in.mp4")
         encode(str(out_dir / "crops_out_%05d_.png"), fps, job_dir / "crops_out.mp4")
