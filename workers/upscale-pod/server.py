@@ -21,6 +21,8 @@ Every request needs "Authorization: Bearer <UPSCALE4K_TOKEN>".
                                  rebuild  optional, 0 or 1: redraw detail everywhere but keep small faces faithful
                                  bg_fidelity  optional, 0 to 1: with rebuild, the share of the original kept outside small faces
                                  sensor  optional, 0 to 2: fine camera noise added at the end
+                                 steady  optional, 0 to 0.95: carry redrawn detail along the motion so it does not shimmer
+                                 overlap  optional, 1 to 16: frames shared by neighbouring SeedVR2 batches
                                  model   optional, a SeedVR2 model file (e.g. seedvr2_ema_3b_fp16.safetensors)
                                  -> the job (below)
   GET    /jobs                   [job, ...]
@@ -170,6 +172,8 @@ async def create_job(
     rebuild: int = -1,
     bg_fidelity: float = 0,
     sensor: float = 0,
+    steady: float = 0,
+    overlap: int = 0,
     model: str = "",
     _: None = Depends(auth),
 ):
@@ -204,7 +208,8 @@ async def create_job(
         "options": {"fidelity": fidelity if fidelity >= 0 else None, "faces": bool(faces) if faces >= 0 else None, "demesh": bool(demesh) if demesh >= 0 else None, "model": model or None,
                     "input_noise": min(1.0, max(0.0, input_noise)) or None, "latent_noise": min(1.0, max(0.0, latent_noise)) or None,
                     "pre_scale": pre_scale if 0.25 <= pre_scale < 1 else None, "rebuild": bool(rebuild) if rebuild >= 0 else None,
-                    "bg_fidelity": min(1.0, max(0.0, bg_fidelity)) or None, "sensor": min(2.0, max(0.0, sensor)) or None},
+                    "bg_fidelity": min(1.0, max(0.0, bg_fidelity)) or None, "sensor": min(2.0, max(0.0, sensor)) or None,
+                    "steady": min(0.95, max(0.0, steady)) or None, "overlap": min(16, max(0, overlap)) or None},
         "state": "uploading",
         "progress": 0.0,
         "stage": "receiving the file",

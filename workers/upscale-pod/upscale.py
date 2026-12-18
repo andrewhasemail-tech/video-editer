@@ -220,7 +220,8 @@ def run(src: Path, out: Path, work: Path, engine: str, preset: str, target: str,
         options: dict | None = None) -> None:
     """options may set "fidelity" (0 to 1), "faces" (bool), "demesh" (bool), "model" (a SeedVR2 model file), and for SeedVR2
     "input_noise" and "latent_noise" (0 to 1) and "pre_scale" (0.25 to 1, shrinks its input) for this job, "rebuild" (bool), "bg_fidelity" (0 to 1, the share of the
-    original kept outside small faces in rebuild mode) and "sensor" (0 to 2, camera noise added at the end)."""
+    original kept outside small faces in rebuild mode) "sensor" (0 to 2, camera noise added at the end), "steady" (0 to 0.95, how much
+    redrawn fine detail is carried along the motion from the frame before) and "overlap" (frames shared by neighbouring SeedVR2 batches)."""
     global JOB
     JOB = {"fidelity": FIDELITY, "faces": FACES, "demesh": DEMESH, "rebuild": REBUILD, "model": SEEDVR2_MODEL}
     JOB.update({k: v for k, v in (options or {}).items() if v is not None})
@@ -497,6 +498,50 @@ def sensor_noise(img, strength: float, n: int):
     return np.clip(f + 0.5, 0, 255).astype(np.uint8)
 
 
+class Steadier:
+    """Keeps redrawn fine detail in place from frame to frame. A generative upscale invents texture
+    afresh in every batch of frames, which shows as shimmer. This follows the motion in the source
+    (optical flow at source size), carries the previous output's fine detail along it, and mixes
+    `amount` of that into the current frame wherever the source says the picture really is the same
+    spot (not newly uncovered, not a cut). Colour and large shapes always come from the current frame."""
+
+    def __init__(self, amount: float):
+        import cv2
+
+        self.amount = min(0.95, max(0.0, amount))
+        self.dis = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_MEDIUM)
+        self.prev_gray = None
+        self.prev_out = None
+
+    def __call__(self, img, frame_src):
+        import cv2
+        import numpy as np
+
+        gray = cv2.cvtColor(frame_src, cv2.COLOR_BGR2GRAY)
+        out = img
+        if self.prev_gray is not None and self.prev_gray.shape == gray.shape and self.prev_out.shape == img.shape:
+            h, w = gray.shape
+            H, W = img.shape[:2]
+            flow = self.dis.calc(gray, self.prev_gray, None)  # for each pixel now, where it was a frame ago
+            gx, gy = np.meshgrid(np.arange(w, dtype=np.float32), np.arange(h, dtype=np.float32))
+            back = cv2.remap(self.prev_gray, gx + flow[..., 0], gy + flow[..., 1], cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+            err = cv2.GaussianBlur(cv2.absdiff(back, gray).astype(np.float32), (0, 0), 2)
+            same = np.clip(1 - (err - 4) / 8, 0, 1)
+            if float(same.mean()) > 0.2:  # under that it is a cut or a whip pan: start again
+                big = cv2.resize(flow, (W, H), interpolation=cv2.INTER_LINEAR)
+                big[..., 0] *= W / w
+                big[..., 1] *= H / h
+                gx, gy = np.meshgrid(np.arange(W, dtype=np.float32), np.arange(H, dtype=np.float32))
+                carried = cv2.remap(self.prev_out, gx + big[..., 0], gy + big[..., 1], cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE).astype(np.float32)
+                cur = img.astype(np.float32)
+                d_prev = carried - cv2.GaussianBlur(carried, (0, 0), 6)
+                d_cur = cur - cv2.GaussianBlur(cur, (0, 0), 6)
+                a = (self.amount * cv2.resize(same, (W, H), interpolation=cv2.INTER_LINEAR))[..., None]
+                out = np.clip(cur + a * (d_prev - d_cur) + 0.5, 0, 255).astype(np.uint8)
+        self.prev_gray, self.prev_out = gray, out
+        return out
+
+
 def finish_frames(pngs: list[Path], src: Path, info: dict, w: int, h: int, tracks: list, closeups: list[list[Path]], progress, log, keeps=()) -> None:
     """Rewrites the upscaled PNG frames in place: mixes the job's fidelity share of the plain
     enlargement of the source in, then blends each rebuilt face over the frame."""
@@ -505,8 +550,12 @@ def finish_frames(pngs: list[Path], src: Path, info: dict, w: int, h: int, track
     fidelity = float(JOB.get("fidelity", FIDELITY))
     sensor = float(JOB.get("sensor") or 0)
 
-    if fidelity <= 0 and not tracks and not keeps and sensor <= 0:
+    steady = float(JOB.get("steady") or 0)
+    if fidelity <= 0 and not tracks and not keeps and sensor <= 0 and steady <= 0:
         return
+    steadier = Steadier(steady) if steady > 0 else None
+    if steadier:
+        log.write(f"Steadying redrawn detail along the motion, amount {steadier.amount:.2f}\n")
     if sensor > 0:
         log.write(f"Adding camera sensor noise at strength {sensor:.2f}\n")
     log.write(f"Mixing {fidelity:.0%} of the original back in; {len(tracks)} rebuilt faces\n")
@@ -522,6 +571,8 @@ def finish_frames(pngs: list[Path], src: Path, info: dict, w: int, h: int, track
         if fidelity > 0:
             plain = cv2.resize(frame_src, (w, h), interpolation=cv2.INTER_LANCZOS4)
             img = cv2.addWeighted(img, 1 - fidelity, plain, fidelity, 0)
+        if steadier:
+            img = steadier(img, frame_src)
         for t, cp in zip(tracks, closeups):
             i = n - t.start
             if 0 <= i < len(t.cx) and i < len(cp):
@@ -553,8 +604,11 @@ def seedvr2_once(cli: Path, src: Path, frames_dir: Path, info: dict, w: int, h: 
     ]
     if swap:
         cmd += ["--blocks_to_swap", str(swap), "--swap_io_components"]
+    overlap = int(JOB.get("overlap") or 0)
     if SEEDVR2_CHUNK > 0:
-        cmd += ["--chunk_size", str(SEEDVR2_CHUNK), "--temporal_overlap", "4"]
+        cmd += ["--chunk_size", str(SEEDVR2_CHUNK), "--temporal_overlap", str(overlap or 4)]
+    elif overlap > 0:
+        cmd += ["--temporal_overlap", str(overlap), "--uniform_batch_size"]
     # Noise makes SeedVR2 redraw texture instead of keeping the input's smooth areas smooth.
     if float(JOB.get("input_noise") or 0) > 0:
         cmd += ["--input_noise_scale", str(float(JOB["input_noise"]))]
