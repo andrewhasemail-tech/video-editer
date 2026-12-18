@@ -219,7 +219,8 @@ def run_logged(cmd: list[str], log, on_line=None, cancel=None) -> None:
 def run(src: Path, out: Path, work: Path, engine: str, preset: str, target: str, fmt: str, progress, log, tile: int = 0, batch: int = 0,
         options: dict | None = None) -> None:
     """options may set "fidelity" (0 to 1), "faces" (bool), "demesh" (bool), "model" (a SeedVR2 model file), and for SeedVR2
-    "input_noise" and "latent_noise" (0 to 1) and "pre_scale" (0.25 to 1, shrinks its input) for this job."""
+    "input_noise" and "latent_noise" (0 to 1) and "pre_scale" (0.25 to 1, shrinks its input) for this job, "rebuild" (bool), "bg_fidelity" (0 to 1, the share of the
+    original kept outside small faces in rebuild mode) and "sensor" (0 to 2, camera noise added at the end)."""
     global JOB
     JOB = {"fidelity": FIDELITY, "faces": FACES, "demesh": DEMESH, "rebuild": REBUILD, "model": SEEDVR2_MODEL}
     JOB.update({k: v for k, v in (options or {}).items() if v is not None})
@@ -229,7 +230,7 @@ def run(src: Path, out: Path, work: Path, engine: str, preset: str, target: str,
         # cannot take that, so they are upscaled separately the faithful way (keep_faces).
         JOB.setdefault("pre_scale", REBUILD_SCALE)
         JOB["face_fidelity"] = float(JOB["fidelity"])
-        JOB["fidelity"] = 0.0
+        JOB["fidelity"] = float(JOB.get("bg_fidelity") or 0)
     info = probe(src)
     w, h = target_size(info["width"], info["height"], target)
     log.write(f"Input {info['width']}x{info['height']} {info['fps']:.3f} fps, {info['frames']} frames, audio={info['audio']}\n")
@@ -478,15 +479,36 @@ def find_faces(src: Path, info: dict, log) -> list:
     return tracks
 
 
+def sensor_noise(img, strength: float, n: int):
+    """Fine noise as a camera sensor makes it: new every frame, a pixel or two across, mostly in
+    brightness with a little colour at half size, stronger in shadows and midtones than in highlights.
+    It breaks up the flat, painted patches an upscaler leaves. strength 1 is about ISO 800 footage."""
+    import cv2
+    import numpy as np
+
+    h, w = img.shape[:2]
+    rng = np.random.default_rng(1000 + n)
+    luma = cv2.GaussianBlur(rng.standard_normal((h, w), dtype=np.float32), (0, 0), 0.8) * 2.2
+    chroma = cv2.resize(rng.standard_normal((h // 2, w // 2, 3), dtype=np.float32), (w, h), interpolation=cv2.INTER_LINEAR)
+    f = img.astype(np.float32)
+    level = cv2.cvtColor(f, cv2.COLOR_BGR2GRAY) / 255.0
+    gain = (0.45 + 0.75 * np.sqrt(np.clip(level, 0, 1)) * (1.15 - level))[..., None]  # low in blacks, peak in midtones, less in highlights
+    f += strength * 255 * gain * (0.020 * luma[..., None] + 0.006 * chroma)
+    return np.clip(f + 0.5, 0, 255).astype(np.uint8)
+
+
 def finish_frames(pngs: list[Path], src: Path, info: dict, w: int, h: int, tracks: list, closeups: list[list[Path]], progress, log, keeps=()) -> None:
     """Rewrites the upscaled PNG frames in place: mixes the job's fidelity share of the plain
     enlargement of the source in, then blends each rebuilt face over the frame."""
     import cv2
 
     fidelity = float(JOB.get("fidelity", FIDELITY))
+    sensor = float(JOB.get("sensor") or 0)
 
-    if fidelity <= 0 and not tracks and not keeps:
+    if fidelity <= 0 and not tracks and not keeps and sensor <= 0:
         return
+    if sensor > 0:
+        log.write(f"Adding camera sensor noise at strength {sensor:.2f}\n")
     log.write(f"Mixing {fidelity:.0%} of the original back in; {len(tracks)} rebuilt faces\n")
     log.flush()
     sx, sy = w / info["width"], h / info["height"]
@@ -506,6 +528,8 @@ def finish_frames(pngs: list[Path], src: Path, info: dict, w: int, h: int, track
                 faces.paste(img, cv2.imread(str(cp[i]), cv2.IMREAD_COLOR), t, i, sx, sy)
         for keep in keeps:
             paste_keep(img, frame_src, keep, n, sx, sy)
+        if sensor > 0:
+            img = sensor_noise(img, sensor, n)
         cv2.imwrite(str(pngs[n]), img, [cv2.IMWRITE_PNG_COMPRESSION, 1])
         if n % 10 == 0:
             progress(0.9 + 0.05 * n / total, "blending faces" if tracks else "mixing in the original")
