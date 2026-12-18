@@ -42,10 +42,27 @@ export const SEEDANCE_TIERS = ['standard', 'fast', 'v2.5'] as const
 export type SeedanceTier = (typeof SEEDANCE_TIERS)[number]
 export const SEEDANCE_TIER_NAME: Record<SeedanceTier, string> = { standard: 'Seedance 2.0', fast: 'Seedance 2.0 Fast', 'v2.5': 'Seedance 2.5' }
 
-/** LTX output size: 1080p takes about 2.5 times the GPU time and shows far more detail full screen. */
-export const LTX_SIZES = ['720p', '1080p'] as const
+/**
+ * LTX output size. 1080p takes about 2.5 times the GPU time of 720p and shows far more detail full screen;
+ * 1440p about 2.5 times that again, and leaves "Upscale to 4K" only a 1.5x step, so it invents far less.
+ */
+export const LTX_SIZES = ['720p', '1080p', '1440p'] as const
 export type LtxSize = (typeof LTX_SIZES)[number]
-export const LTX_SIZE_PX: Record<LtxSize, { width: number; height: number }> = { '720p': { width: 1280, height: 720 }, '1080p': { width: 1920, height: 1080 } }
+export const LTX_SIZE_PX: Record<LtxSize, { width: number; height: number }> = {
+  '720p': { width: 1280, height: 720 },
+  '1080p': { width: 1920, height: 1080 },
+  '1440p': { width: 2560, height: 1440 }
+}
+
+/** GPU time relative to 720p (stage 2 works on about 2.25x more of the picture per step up, attention a bit more). */
+export const LTX_SIZE_COST: Record<LtxSize, number> = { '720p': 1, '1080p': 2.5, '1440p': 6 }
+
+/**
+ * Longest side to send LTX's first and last frames at. LTX crops them to the clip's shape and scales them to
+ * the output size, so anything smaller than the output throws detail away; the extra quarter covers a crop
+ * from a picture that is not 16:9.
+ */
+export const ltxFrameSide = (size: LtxSize): number => Math.round(LTX_SIZE_PX[size].width * 1.25)
 
 export const isVideoModel = (v: unknown): v is VideoModel => (VIDEO_MODELS as readonly unknown[]).includes(v)
 
@@ -101,7 +118,7 @@ export function estimateCost(
     return { low: c, high: c }
   }
   const perSecond = 0.00116 // H100 serverless, flex worker
-  const k = seedance.ltxSize === '1080p' ? 2.5 : 1
+  const k = LTX_SIZE_COST[seedance.ltxSize ?? '720p']
   return { low: 60 * k * perSecond, high: (150 + 60 * seconds * k) * perSecond }
 }
 
