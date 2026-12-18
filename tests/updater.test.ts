@@ -39,7 +39,8 @@ function runner(): { run: Run; npm: string[][] } {
   return { npm, run: async (cmd, args, cwd) => (cmd === 'npm' ? (npm.push(args), '') : run(cmd, args, cwd)) }
 }
 
-describe('app updater', () => {
+// Real git in temporary folders: slow on Windows with antivirus scanning, so allow 60 s a test.
+describe('app updater', { timeout: 60_000 }, () => {
   it('says when the folder is not a git checkout', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'sf-noupdate-'))
     expect((await new AppUpdater(dir).status()).state).toBe('unavailable')
