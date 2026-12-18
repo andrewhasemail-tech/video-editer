@@ -53,6 +53,50 @@ def _matching(warped_ref, frame):
     return np.clip(1 - (err - ERR_LO) / (ERR_HI - ERR_LO), 0, 1)
 
 
+def _fit(img, frame, log, name):
+    """The picture brought to the clip's framing. A generator may crop, scale or shift the picture it
+    was given, so matching points between the picture and its frame give the placement (shift, scale,
+    turn); the picture is then redrawn in the frame's shape at up to three times its size. With too
+    few matching points, the centre crop of the clip's shape is used."""
+    h, w = frame.shape[:2]
+    k = min(1.0, 1600 / img.shape[1])
+    small = cv2.resize(img, None, fx=k, fy=k, interpolation=cv2.INTER_AREA) if k < 1 else img
+    try:
+        sift = cv2.SIFT_create(4000)
+        ka, da = sift.detectAndCompute(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), None)
+        kb, db = sift.detectAndCompute(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY), None)
+        pairs = cv2.BFMatcher().knnMatch(da, db, k=2)
+        good = [m for m, n2 in pairs if m.distance < 0.75 * n2.distance]
+        if len(good) >= 25:
+            src = np.float32([ka[m.queryIdx].pt for m in good])
+            dst = np.float32([kb[m.trainIdx].pt for m in good]) / k
+            M, inl = cv2.estimateAffinePartial2D(src, dst, method=cv2.RANSAC, ransacReprojThreshold=4.0)
+            if M is not None and int(inl.sum()) >= 20:
+                scale = float(np.hypot(M[0, 0], M[1, 0]))  # picture px per clip px
+                gain = min(3.0, scale)
+                if gain < MIN_GAIN:
+                    return img
+                # frame px (at gain x) -> picture px
+                A = M.copy()
+                A[:, :2] /= gain
+                out = cv2.warpAffine(img, A, (int(round(w * gain)), int(round(h * gain))), flags=cv2.INTER_LANCZOS4 | cv2.WARP_INVERSE_MAP, borderMode=cv2.BORDER_REPLICATE)
+                log.write(f"The {name} picture sits in its frame at {scale:.2f}x ({int(inl.sum())} matching points)\n")
+                return out
+    except cv2.error:
+        pass
+    ar = img.shape[1] / img.shape[0]
+    if abs(ar - w / h) > 0.03 * (w / h):
+        if ar > w / h:
+            nw = int(round(img.shape[0] * w / h))
+            x0 = (img.shape[1] - nw) // 2
+            img = img[:, x0 : x0 + nw]
+        else:
+            nh = int(round(img.shape[1] * h / w))
+            y0 = (img.shape[0] - nh) // 2
+            img = img[y0 : y0 + nh]
+    return img
+
+
 def _chain(frames, ref_small, order, dis, maps, valid, log, name):
     """Walks the clip from the picture's own frame outwards. maps[n] (2, h/2, w/2, float16) gets, for
     each pixel of frame n, where that spot is in the picture; valid[n] (h/2, w/2, uint8) how far to trust it."""
@@ -99,7 +143,7 @@ def _chain(frames, ref_small, order, dis, maps, valid, log, name):
 def prepare(src_frames, total: int, w: int, h: int, refs: dict, work: Path, log):
     """refs maps "first" and/or "last" to picture files. Returns an Anchors, or None when no picture is usable.
     src_frames yields the clip's frames (BGR, w x h)."""
-    pics = {}
+    pics, pending = {}, {}
     for name, path in refs.items():
         img = cv2.imread(str(path), cv2.IMREAD_COLOR) if path else None
         if img is None:
@@ -107,18 +151,8 @@ def prepare(src_frames, total: int, w: int, h: int, refs: dict, work: Path, log)
         if img.shape[1] < MIN_GAIN * w:
             log.write(f"The {name} picture is {img.shape[1]} px wide, no sharper than the clip: not used\n")
             continue
-        ar = img.shape[1] / img.shape[0]
-        if abs(ar - w / h) > 0.03 * (w / h):  # a different shape: use the centre crop that matches the clip
-            if ar > w / h:
-                nw = int(round(img.shape[0] * w / h))
-                x0 = (img.shape[1] - nw) // 2
-                img = img[:, x0 : x0 + nw]
-            else:
-                nh = int(round(img.shape[1] * h / w))
-                y0 = (img.shape[0] - nh) // 2
-                img = img[y0 : y0 + nh]
-        pics[name] = img
-    if not pics:
+        pending[name] = img
+    if not pending:
         return None
     frames = np.lib.format.open_memmap(work / "anchor_frames.npy", mode="w+", dtype=np.uint8, shape=(total, h, w, 3))
     count = 0
@@ -129,6 +163,8 @@ def prepare(src_frames, total: int, w: int, h: int, refs: dict, work: Path, log)
         count += 1
     if count < 2:
         return None
+    for name, img in pending.items():
+        pics[name] = _fit(img, frames[0 if name == "first" else count - 1], log, name)
     hw, hh = w // 2, h // 2
     dis = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_MEDIUM)
     out = {}
