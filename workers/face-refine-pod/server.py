@@ -15,6 +15,8 @@ Every request needs "Authorization: Bearer <FACEREFINE_TOKEN>".
                               tiny_px (14): frames with no face found stay fixed when the
                               face would be smaller than this (too small to detect), and go
                               back to the source when it would be larger (turned away);
+                              self_ref "off": do not use a still of the clip's own biggest
+                              face (when it is 100 px or taller) as the first reference;
                               select: "biggest" (default) follows the face that is largest
                               anywhere in the clip (pick.py), "first" the largest at frame 0
   GET    /jobs/{id}           {"id", "state", "stage", "error", "seconds"}
@@ -46,6 +48,7 @@ COMFY = ROOT / "ComfyUI"
 COMFY_URL = "http://127.0.0.1:8188"
 TOKEN = os.environ.get("FACEREFINE_TOKEN", "")
 IDLE_MINUTES = float(os.environ.get("FACEREFINE_IDLE_MINUTES", "20"))
+SELF_REF_MIN_PX = 100  # face height from which a still of the clip itself is a good reference
 COMFY_LOG = ROOT / "comfy.log"
 MODELS_READY = ROOT / "models.ready"
 
@@ -121,6 +124,7 @@ def run_job(job: dict) -> None:
         prefix = f"sf_{jid}"
         params = dict(job.get("params") or {})
         detector_env = {**os.environ, "FACE_DETECTOR": str(COMFY / "models" / "ultralytics" / "bbox" / graph.DETECTOR)}
+        pick = None
         if str(params.get("select", "biggest")) == "biggest":
             job.update(stage="finding the subject")
             r = subprocess.run([str(ROOT / "venv" / "bin" / "python"), str(Path(__file__).parent / "pick.py"), str(COMFY / "input" / job["video"])],
@@ -130,9 +134,23 @@ def run_job(job: dict) -> None:
                 lf.write(f"pick: {pick} {r.stderr[-1500:] if r.returncode else ''}\n")
             if pick:
                 params["pick"] = pick
+        refs = list(job["refs"])
+        # The clip's own clearest view of the subject is the best likeness there is: where the
+        # picked face is big enough, a still of it becomes Picture 1 and any photos sent follow.
+        if pick and pick["height"] >= SELF_REF_MIN_PX and str(params.get("self_ref", "auto")) != "off":
+            name = f"selfref_{jid}.png"
+            side = 3 * pick["height"]
+            crop = f"crop='min({side},iw)':'min({side},ih)':'max(0,min(iw-ow,{pick['X']}-ow/2))':'max(0,min(ih-oh,{pick['Y']}-oh/2))'"
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(COMFY / "input" / job["video"]), "-vf", f"select=eq(n\\,{pick['frame_index']}),{crop}",
+                            "-frames:v", "1", str(COMFY / "input" / name)], check=True)
+            refs.insert(0, name)
+            with open(COMFY_LOG, "a") as lf:
+                lf.write(f"self reference: frame {pick['frame_index']}, {side}px around the face\n")
+        if not refs:
+            raise RuntimeError("No picture of the face to copy from: the clip has no clear close view of the subject, so send a character photo")
         padded = f"padded_{jid}.mp4"
         real_frames = pad_to_grid(COMFY / "input" / job["video"], COMFY / "input" / padded)
-        g = graph.build(padded, job["refs"], job["prompt"], prefix, params)
+        g = graph.build(padded, refs, job["prompt"] or "The person in Picture 1", prefix, params)
         (job_dir / "prompt.json").write_text(json.dumps(g, indent=1))
         job.update(stage="generating")
         r = comfy("/prompt", {"prompt": g, "client_id": jid})

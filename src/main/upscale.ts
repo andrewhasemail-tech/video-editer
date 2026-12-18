@@ -29,6 +29,8 @@ export interface StoredUpscaleSettings {
   podId?: string
   token?: string
   engine?: UpscaleEngine
+  /** Redraw small faces (workers/face-refine-pod) before upscaling. */
+  fixFaces?: boolean
 }
 
 export interface UpscaleDeps {
@@ -189,20 +191,27 @@ export class UpscaleService {
 
   constructor(private deps: UpscaleDeps) {}
 
-  private async resolved(): Promise<{ podId: string; token: string; fromTray: boolean; engine: UpscaleEngine }> {
+  private async resolved(): Promise<{ podId: string; token: string; fromTray: boolean; engine: UpscaleEngine; fixFaces: boolean }> {
     const s = await this.deps.readSettings()
     const tray = s.podId && s.token ? {} : await this.deps.trayAppSettings().catch(() => ({}) as { podId?: string; token?: string })
     const podId = s.podId || tray.podId || ''
     const token = s.token ? this.deps.decrypt(s.token) : tray.token || ''
-    return { podId, token, fromTray: !s.podId && !!tray.podId, engine: s.engine ?? 'seedvr2' }
+    return { podId, token, fromTray: !s.podId && !!tray.podId, engine: s.engine ?? 'seedvr2', fixFaces: !!s.fixFaces }
   }
 
   async settings(): Promise<UpscaleSettingsView> {
     const r = await this.resolved()
-    return { podId: r.podId, hasToken: !!r.token, fromTrayApp: r.fromTray, engine: r.engine, hasRunpodKey: !!(await this.deps.runpodKey()) }
+    return {
+      podId: r.podId,
+      hasToken: !!r.token,
+      fromTrayApp: r.fromTray,
+      engine: r.engine,
+      fixFaces: r.fixFaces,
+      hasRunpodKey: !!(await this.deps.runpodKey())
+    }
   }
 
-  async update(patch: { podId?: string; token?: string | null; engine?: UpscaleEngine }): Promise<UpscaleSettingsView> {
+  async update(patch: { podId?: string; token?: string | null; engine?: UpscaleEngine; fixFaces?: boolean }): Promise<UpscaleSettingsView> {
     const s = { ...(await this.deps.readSettings()) }
     if (typeof patch.podId === 'string') {
       const id = cleanPodId(patch.podId)
@@ -214,6 +223,7 @@ export class UpscaleService {
       else delete s.token
     }
     if (patch.engine && UPSCALE_ENGINES.includes(patch.engine)) s.engine = patch.engine
+    if (typeof patch.fixFaces === 'boolean') s.fixFaces = patch.fixFaces
     await this.deps.writeSettings(s)
     return this.settings()
   }

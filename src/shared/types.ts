@@ -90,6 +90,8 @@ export interface UpscaleSettingsView {
   /** Pod id and password were found in the Upscale4K tray app's settings. */
   fromTrayApp: boolean
   engine: UpscaleEngine
+  /** Redraw small, smeared faces before upscaling (needs the RunPod key). */
+  fixFaces: boolean
   hasRunpodKey: boolean
 }
 
@@ -159,7 +161,7 @@ export interface StoryframeApi {
   // 4K upscale of takes on the user's Upscale4K GPU worker (RunPod pod); see main/upscale.ts
   upscaleSettings(): Promise<UpscaleSettingsView>
   /** A password given as null is removed; it is stored encrypted and never comes back. */
-  upscaleUpdateSettings(patch: { podId?: string; token?: string | null; engine?: UpscaleEngine }): Promise<UpscaleSettingsView>
+  upscaleUpdateSettings(patch: { podId?: string; token?: string | null; engine?: UpscaleEngine; fixFaces?: boolean }): Promise<UpscaleSettingsView>
   /** Saves a 4K copy of the take next to it and returns the scene's takes. */
   upscaleTake(root: string, sceneId: string, file: string, engine?: UpscaleEngine): Promise<Take[]>
   upscaleCancel(file?: string): Promise<void>
