@@ -18,6 +18,7 @@ Every request needs "Authorization: Bearer <UPSCALE4K_TOKEN>".
                                  demesh  optional, 0 or 1: remove a generator's mesh pattern first (default 1)
                                  input_noise, latent_noise  optional, 0 to 1: make SeedVR2 redraw more texture
                                  pre_scale  optional, 0.25 to 1: shrink SeedVR2's input so it rebuilds more
+                                 rebuild  optional, 0 or 1: redraw detail everywhere but keep small faces faithful
                                  model   optional, a SeedVR2 model file (e.g. seedvr2_ema_3b_fp16.safetensors)
                                  -> the job (below)
   GET    /jobs                   [job, ...]
@@ -164,6 +165,7 @@ async def create_job(
     input_noise: float = 0,
     latent_noise: float = 0,
     pre_scale: float = 1,
+    rebuild: int = -1,
     model: str = "",
     _: None = Depends(auth),
 ):
@@ -197,7 +199,7 @@ async def create_job(
         # Optional per-job settings (tests and comparisons); missing ones use the server's defaults.
         "options": {"fidelity": fidelity if fidelity >= 0 else None, "faces": bool(faces) if faces >= 0 else None, "demesh": bool(demesh) if demesh >= 0 else None, "model": model or None,
                     "input_noise": min(1.0, max(0.0, input_noise)) or None, "latent_noise": min(1.0, max(0.0, latent_noise)) or None,
-                    "pre_scale": pre_scale if 0.25 <= pre_scale < 1 else None},
+                    "pre_scale": pre_scale if 0.25 <= pre_scale < 1 else None, "rebuild": bool(rebuild) if rebuild >= 0 else None},
         "state": "uploading",
         "progress": 0.0,
         "stage": "receiving the file",

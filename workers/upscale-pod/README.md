@@ -50,6 +50,7 @@ pod can only restart on its own machine, whose GPU is often taken.
 | `SEEDVR2_MODEL` | `seedvr2_ema_7b_fp16.safetensors` | Or `seedvr2_ema_3b_fp16.safetensors`: faster, but it redraws small faces in motion |
 | `UPSCALE4K_FIDELITY` | 0.25 | Share of the plain enlargement of the original mixed into the AI result (0 to 1). Higher keeps faces and shapes truer to the source; lower keeps more invented detail |
 | `UPSCALE4K_DEMESH` | 1 | Removes the fine regular mesh some generators lay over plants and ground before upscaling, in the frames where it is found (`demesh.py`). 0 turns it off; `demesh=0` or `1` on a job overrides it |
+| `UPSCALE4K_REBUILD` | 0 | 1 redraws detail everywhere: SeedVR2 gets a half-size input, which it treats as blurry and rebuilds with real texture (leaves, bark, ground), and none of the original is mixed back in. Faces under about 100 px cannot take that, so a window round each is upscaled the faithful way and blended over. `rebuild=1` on a job does the same |
 | `UPSCALE4K_FACES` | 0 | 1 rebuilds small faces from tracked close-ups (`faces.py`). Off: in the 1I_take1 trial it made faces worse than the whole-frame pass |
 | `SEEDVR2_BATCH` | 9 | Frames SeedVR2 looks at together (4n+1). On running out of GPU memory a job retries with batch 5, then with part of the model in system RAM |
 | `SEEDVR2_CHUNK` | 0 | Frames per chunk for long clips (0 = whole clip at once); needs RAM for the clip at 4K |

@@ -51,6 +51,11 @@ JOB: dict = {}
 # Mesh removal (demesh.py): filters out the fine regular pattern some generators lay over plants and
 # ground before upscaling, where it is found. UPSCALE4K_DEMESH=0, or demesh=0 on a job, turns it off.
 DEMESH = os.environ.get("UPSCALE4K_DEMESH", "1") != "0"
+# Rebuild detail (rebuild=1 on a job, or UPSCALE4K_REBUILD=1): see run(). In the tree test on a Seedance
+# forest clip a half-size input gave real fern leaves and bark where the full-size input stayed painted.
+REBUILD = os.environ.get("UPSCALE4K_REBUILD", "0") == "1"
+REBUILD_SCALE = 0.5
+KEEP_FACE_FULL, KEEP_FACE_NONE = 100.0, 160.0  # face size in source px: kept faithful below, left to the rebuild above
 CROP_FACTOR_LIMIT = 6  # skip faces already bigger than a sixth of the frame's short side
 
 BOXES = {"4k": (3840, 2160), "1440p": (2560, 1440), "1080p": (1920, 1080)}
@@ -216,8 +221,15 @@ def run(src: Path, out: Path, work: Path, engine: str, preset: str, target: str,
     """options may set "fidelity" (0 to 1), "faces" (bool), "demesh" (bool), "model" (a SeedVR2 model file), and for SeedVR2
     "input_noise" and "latent_noise" (0 to 1) and "pre_scale" (0.25 to 1, shrinks its input) for this job."""
     global JOB
-    JOB = {"fidelity": FIDELITY, "faces": FACES, "demesh": DEMESH, "model": SEEDVR2_MODEL}
+    JOB = {"fidelity": FIDELITY, "faces": FACES, "demesh": DEMESH, "rebuild": REBUILD, "model": SEEDVR2_MODEL}
     JOB.update({k: v for k, v in (options or {}).items() if v is not None})
+    if JOB.get("rebuild"):
+        # "Rebuild detail": SeedVR2 gets a half-size input, which it reads as blurry and redraws with real
+        # texture (leaves, bark, ground), and none of the original is mixed back in. Small faces
+        # cannot take that, so they are upscaled separately the faithful way (keep_faces).
+        JOB.setdefault("pre_scale", REBUILD_SCALE)
+        JOB["face_fidelity"] = float(JOB["fidelity"])
+        JOB["fidelity"] = 0.0
     info = probe(src)
     w, h = target_size(info["width"], info["height"], target)
     log.write(f"Input {info['width']}x{info['height']} {info['fps']:.3f} fps, {info['frames']} frames, audio={info['audio']}\n")
@@ -320,6 +332,18 @@ def run_seedvr2(src: Path, out: Path, work: Path, info: dict, w: int, h: int, fm
         log.write(f"SeedVR2 input shrunk to {sw}x{sh}\n")
     pngs = seedvr2_frames(cli, sv_src, work / "frames", info, w, h, span(progress, 0, main_end), log, tile, batch)
 
+    keeps = []
+    if JOB.get("rebuild"):
+        for k, (t, side) in enumerate(keep_faces(src, info, log)):
+            clip = work / f"keep{k}.mp4"
+            write_native_crop(src, info, t, side, clip)
+            cinfo = dict(info, width=side, height=side, frames=len(t.cx))
+            out_side = int(round(side * w / info["width"]))
+            log.write(f"== Small face {k + 1}: frames {t.start}-{t.end - 1}, {t.size.min():.0f} to {t.size.max():.0f} px, kept faithful in a {side} px window\n")
+            kp = seedvr2_frames(cli, clip, work / f"keep{k}", cinfo, out_side, out_side,
+                                lambda f, st: progress(main_end, "keeping small faces"), log, tile, batch)
+            keeps.append((t, side, clip, kp))
+
     closeups: list[list[Path]] = []
     for k, t in enumerate(tracks):
         lo = main_end + (0.9 - main_end) * k / len(tracks)
@@ -333,8 +357,110 @@ def run_seedvr2(src: Path, out: Path, work: Path, info: dict, w: int, h: int, fm
                             lambda f, s, lo=lo, hi=hi, stage=stage: progress(lo + (hi - lo) * f, f"rebuilding {stage}"), log, faces.CROP_OUT, batch)
         closeups.append(cp)
 
-    finish_frames(pngs, src, info, w, h, tracks, closeups, progress, log)
+    finish_frames(pngs, src, info, w, h, tracks, closeups, progress, log, keeps)
     mux_frames(str(pngs[0].parent / "*.png"), src, out, info, w, h, fmt, progress, log)
+
+
+def keep_faces(src: Path, info: dict, log) -> list:
+    """Tracks of faces small enough to need protecting from a rebuild, each with the side (source px)
+    of the square window round it that is upscaled the faithful way. The detector runs at a low
+    score, because a face of 10 px scores low, and each track is carried to the ends of the clip
+    for up to a second, where the face is usually just too small to detect."""
+    import numpy as np
+
+    old = faces.MIN_SCORE
+    try:
+        faces.MIN_SCORE = 0.4
+        tracks = faces.build_tracks(faces.detect(src, info["width"], info["height"], MODELS))
+    except Exception as e:  # a bonus step: never fail the job over it
+        log.write(f"Small-face protection skipped: {e}\n")
+        return []
+    finally:
+        faces.MIN_SCORE = old
+    # At a low score the detector flickers and one face can come back as several overlapping
+    # tracks: keep the longest and drop any that mostly shadow one already kept.
+    kept: list = []
+    for t in sorted(tracks, key=lambda t: -len(t.cx)):
+        def shadows(k) -> bool:
+            a, b = max(t.start, k.start), min(t.end, k.end)
+            if b - a < 0.6 * len(t.cx):
+                return False
+            d = np.hypot(t.cx[a - t.start : b - t.start] - k.cx[a - k.start : b - k.start], t.cy[a - t.start : b - t.start] - k.cy[a - k.start : b - k.start])
+            return float(np.median(d)) < float(np.median(k.size[a - k.start : b - k.start]))
+        if not any(shadows(k) for k in kept):
+            kept.append(t)
+    out = []
+    for t in kept:
+        if t.size.min() >= KEEP_FACE_NONE:
+            continue
+        idx = np.nonzero(t.size < KEEP_FACE_NONE)[0]  # only the stretch where the face is small
+        t = faces.Track(t.start + int(idx[0]), *(a[idx[0] : idx[-1] + 1] for a in (t.cx, t.cy, t.size)))
+        pre = min(t.start, 24) if t.size[0] < KEEP_FACE_FULL else 0
+        post = min(info["frames"] - t.end, 24) if t.size[-1] < KEEP_FACE_FULL else 0
+        t = faces.Track(t.start - pre, *(np.concatenate([np.full(pre, a[0]), a, np.full(post, a[-1])]) for a in (t.cx, t.cy, t.size)))
+        small = t.size[t.size < KEEP_FACE_NONE]
+        side = int(min(480, max(192, 3 * small.max())) // 16 * 16)
+        out.append((t, side))
+    log.write(f"Small faces kept faithful: {len(out)}\n")
+    log.flush()
+    return out[:MAX_FACES]
+
+
+def write_native_crop(src: Path, info: dict, track, side: int, dest: Path) -> None:
+    """The window round a tracked face as a video at its own size (no enlargement), nearly lossless."""
+    enc = subprocess.Popen(["ffmpeg", "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{side}x{side}",
+                            "-framerate", info["fps_str"], "-i", "-", "-c:v", "libx264", "-preset", "veryfast", "-crf", "6",
+                            "-pix_fmt", "yuv444p", str(dest)], stdin=subprocess.PIPE)
+    try:
+        for f, frame in enumerate(faces.read_frames(src, info["width"], info["height"])):
+            if f < track.start:
+                continue
+            if f >= track.end:
+                break
+            i = f - track.start
+            enc.stdin.write(faces._crop(frame, track.cx[i], track.cy[i], side, side).tobytes())
+    finally:
+        enc.stdin.close()
+    if enc.wait() != 0:
+        raise RuntimeError("Could not write the small-face window video")
+
+
+def paste_keep(img, frame_src, keep, n: int, sx: float, sy: float) -> None:
+    """Blends a faithfully upscaled small-face window over the rebuilt frame, in place."""
+    import cv2
+    import numpy as np
+
+    t, side, _, pngs = keep
+    i = n - t.start
+    if not (0 <= i < len(t.cx)) or i >= len(pngs):
+        return
+    size = float(t.size[i])
+    weight = float(np.clip((KEEP_FACE_NONE - size) / (KEEP_FACE_NONE - KEEP_FACE_FULL), 0, 1))
+    if weight <= 0:
+        return
+    m = int(round(side * sx))
+    up = cv2.imread(str(pngs[i]), cv2.IMREAD_COLOR)
+    if up.shape[0] != m:
+        up = cv2.resize(up, (m, m), interpolation=cv2.INTER_LANCZOS4)
+    fid = float(JOB.get("face_fidelity", FIDELITY))
+    if fid > 0:
+        plain = cv2.resize(faces._crop(frame_src, t.cx[i], t.cy[i], side, side), (m, m), interpolation=cv2.INTER_LANCZOS4)
+        up = cv2.addWeighted(up, 1 - fid, plain, fid, 0)
+    # Solid over the head (1.3 face sizes out), gone by 2.2 face sizes or the window's edge.
+    yy, xx = np.mgrid[0:m, 0:m].astype(np.float32)
+    r = np.hypot(xx - m / 2, yy - m / 2) / sx
+    r1 = min(2.2 * size, side / 2 - 4)
+    r0 = min(1.3 * size, r1 - 4)
+    a = np.clip((r1 - r) / (r1 - r0), 0, 1)
+    a = (a * a * (3 - 2 * a) * weight)[..., None]
+    x0, y0 = int(round(t.cx[i] * sx - m / 2)), int(round(t.cy[i] * sy - m / 2))
+    H, W = img.shape[:2]
+    ax0, ay0, ax1, ay1 = max(0, x0), max(0, y0), min(W, x0 + m), min(H, y0 + m)
+    if ax1 <= ax0 or ay1 <= ay0:
+        return
+    sl = (slice(ay0 - y0, ay1 - y0), slice(ax0 - x0, ax1 - x0))
+    dst = img[ay0:ay1, ax0:ax1].astype(np.float32)
+    img[ay0:ay1, ax0:ax1] = np.clip(dst * (1 - a[sl]) + up[sl].astype(np.float32) * a[sl], 0, 255).astype(np.uint8)
 
 
 def find_faces(src: Path, info: dict, log) -> list:
@@ -351,14 +477,14 @@ def find_faces(src: Path, info: dict, log) -> list:
     return tracks
 
 
-def finish_frames(pngs: list[Path], src: Path, info: dict, w: int, h: int, tracks: list, closeups: list[list[Path]], progress, log) -> None:
+def finish_frames(pngs: list[Path], src: Path, info: dict, w: int, h: int, tracks: list, closeups: list[list[Path]], progress, log, keeps=()) -> None:
     """Rewrites the upscaled PNG frames in place: mixes the job's fidelity share of the plain
     enlargement of the source in, then blends each rebuilt face over the frame."""
     import cv2
 
     fidelity = float(JOB.get("fidelity", FIDELITY))
 
-    if fidelity <= 0 and not tracks:
+    if fidelity <= 0 and not tracks and not keeps:
         return
     log.write(f"Mixing {fidelity:.0%} of the original back in; {len(tracks)} rebuilt faces\n")
     log.flush()
@@ -377,6 +503,8 @@ def finish_frames(pngs: list[Path], src: Path, info: dict, w: int, h: int, track
             i = n - t.start
             if 0 <= i < len(t.cx) and i < len(cp):
                 faces.paste(img, cv2.imread(str(cp[i]), cv2.IMREAD_COLOR), t, i, sx, sy)
+        for keep in keeps:
+            paste_keep(img, frame_src, keep, n, sx, sy)
         cv2.imwrite(str(pngs[n]), img, [cv2.IMWRITE_PNG_COMPRESSION, 1])
         if n % 10 == 0:
             progress(0.9 + 0.05 * n / total, "blending faces" if tracks else "mixing in the original")
