@@ -399,7 +399,7 @@ def keep_faces(src: Path, info: dict, log) -> list:
         post = min(info["frames"] - t.end, 24) if t.size[-1] < KEEP_FACE_FULL else 0
         t = faces.Track(t.start - pre, *(np.concatenate([np.full(pre, a[0]), a, np.full(post, a[-1])]) for a in (t.cx, t.cy, t.size)))
         small = t.size[t.size < KEEP_FACE_NONE]
-        side = int(min(480, max(192, 3 * small.max())) // 16 * 16)
+        side = int(min(480, max(320, 3 * small.max())) // 16 * 16)
         out.append((t, side))
     log.write(f"Small faces kept faithful: {len(out)}\n")
     log.flush()
@@ -446,11 +446,12 @@ def paste_keep(img, frame_src, keep, n: int, sx: float, sy: float) -> None:
     if fid > 0:
         plain = cv2.resize(faces._crop(frame_src, t.cx[i], t.cy[i], side, side), (m, m), interpolation=cv2.INTER_LANCZOS4)
         up = cv2.addWeighted(up, 1 - fid, plain, fid, 0)
-    # Solid over the head (1.3 face sizes out), gone by 2.2 face sizes or the window's edge.
+    # Solid over the head (1.3 face sizes out, at least 36 px so a tiny face's whole head is covered),
+    # gone by 2.2 face sizes (at least 64 px) or the window's edge.
     yy, xx = np.mgrid[0:m, 0:m].astype(np.float32)
     r = np.hypot(xx - m / 2, yy - m / 2) / sx
-    r1 = min(2.2 * size, side / 2 - 4)
-    r0 = min(1.3 * size, r1 - 4)
+    r1 = min(max(2.2 * size, 64.0), side / 2 - 4)
+    r0 = min(max(1.3 * size, 36.0), r1 - 4)
     a = np.clip((r1 - r) / (r1 - r0), 0, 1)
     a = (a * a * (3 - 2 * a) * weight)[..., None]
     x0, y0 = int(round(t.cx[i] * sx - m / 2)), int(round(t.cy[i] * sy - m / 2))
