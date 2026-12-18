@@ -11,7 +11,9 @@ Every request needs "Authorization: Bearer <FACEREFINE_TOKEN>".
   POST   /jobs                JSON {"video", "refs": [...], "prompt", "params": {...}} -> {"id"}
                               params: see graph.DEFAULTS, plus keep_from / keep_to
                               (60 / 90 px): faces this tall or taller are blended back to
-                              the source clip (fade.py); keep_to=0 turns that off
+                              the source clip (fade.py); keep_to=0 turns that off;
+                              select: "biggest" (default) follows the face that is largest
+                              anywhere in the clip (pick.py), "first" the largest at frame 0
   GET    /jobs/{id}           {"id", "state", "stage", "error", "seconds"}
                               state: queued | processing | done | failed
   GET    /jobs/{id}/log       {"log": "..."} (ComfyUI's output during the job)
@@ -92,7 +94,18 @@ def run_job(job: dict) -> None:
         while not (MODELS_READY.exists() and comfy_up()):
             time.sleep(5)
         prefix = f"sf_{jid}"
-        g = graph.build(job["video"], job["refs"], job["prompt"], prefix, job.get("params") or {})
+        params = dict(job.get("params") or {})
+        detector_env = {**os.environ, "FACE_DETECTOR": str(COMFY / "models" / "ultralytics" / "bbox" / graph.DETECTOR)}
+        if str(params.get("select", "biggest")) == "biggest":
+            job.update(stage="finding the subject")
+            r = subprocess.run([str(ROOT / "venv" / "bin" / "python"), str(Path(__file__).parent / "pick.py"), str(COMFY / "input" / job["video"])],
+                               capture_output=True, text=True, env=detector_env)
+            pick = json.loads((r.stdout.strip().splitlines() or ["null"])[-1]) if r.returncode == 0 else None
+            with open(COMFY_LOG, "a") as lf:
+                lf.write(f"pick: {pick} {r.stderr[-1500:] if r.returncode else ''}\n")
+            if pick:
+                params["pick"] = pick
+        g = graph.build(job["video"], job["refs"], job["prompt"], prefix, params)
         (job_dir / "prompt.json").write_text(json.dumps(g, indent=1))
         job.update(stage="generating")
         r = comfy("/prompt", {"prompt": g, "client_id": jid})
@@ -111,12 +124,11 @@ def run_job(job: dict) -> None:
         out_dir = COMFY / "output" / prefix
         src = COMFY / "input" / job["video"]
         fps = fps_of(src)
-        params = job.get("params") or {}
         keep_from, keep_to = float(params.get("keep_from", 60)), float(params.get("keep_to", 90))
         if keep_to > 0:
             job.update(stage="handing large faces back")
             r = subprocess.run([str(ROOT / "venv" / "bin" / "python"), str(Path(__file__).parent / "fade.py"), str(src), str(out_dir), str(keep_from), str(keep_to)],
-                               capture_output=True, text=True, env={**os.environ, "FACE_DETECTOR": str(COMFY / "models" / "ultralytics" / "bbox" / graph.DETECTOR)})
+                               capture_output=True, text=True, env=detector_env)
             with open(COMFY_LOG, "a") as lf:
                 lf.write(r.stdout + r.stderr[-3000:])
             if r.returncode != 0:

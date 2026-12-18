@@ -45,7 +45,7 @@ def build(video: str, refs: list[str], prompt: str, prefix: str, p: dict) -> dic
                 "smooth_method": "gaussian",
                 "size_mode": "per_frame",
                 "identity_track": False,
-                "select": "largest_face",
+                "select": "closest_to_xy" if p.get("pick") else "largest_face",
                 "cut_detection": "none",
             },
         },
@@ -110,6 +110,8 @@ def build(video: str, refs: list[str], prompt: str, prefix: str, p: dict) -> dic
         "save_in": {"class_type": "SaveImage", "inputs": {"images": ["track", 0], "filename_prefix": f"{prefix}/crops_in"}},
         "save_out": {"class_type": "SaveImage", "inputs": {"images": ["decode", 0], "filename_prefix": f"{prefix}/crops_out"}},
     }
+    if p.get("pick"):  # the subject found by pick.py: {"frame_index", "X", "Y"}
+        g["track"]["inputs"].update({k: int(p["pick"][k]) for k in ("frame_index", "X", "Y")})
     for i, r in enumerate(refs[:3]):
         g[f"ref{i}"] = {"class_type": "LoadImage", "inputs": {"image": r}}
         g["cond"]["inputs"][f"ref_images.ref_image_{i}"] = [f"ref{i}", 0]
