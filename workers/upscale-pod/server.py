@@ -15,6 +15,7 @@ Every request needs "Authorization: Bearer <UPSCALE4K_TOKEN>".
                                  batch   optional, SeedVR2 frames per batch, 4n+1
                                  fidelity optional, 0 to 1: share of the plain enlargement mixed in
                                  faces   optional, 0 or 1: rebuild small faces from close-ups
+                                 demesh  optional, 0 or 1: remove a generator's mesh pattern first (default 1)
                                  model   optional, a SeedVR2 model file (e.g. seedvr2_ema_3b_fp16.safetensors)
                                  -> the job (below)
   GET    /jobs                   [job, ...]
@@ -157,6 +158,7 @@ async def create_job(
     batch: int = 0,
     fidelity: float = -1,
     faces: int = -1,
+    demesh: int = -1,
     model: str = "",
     _: None = Depends(auth),
 ):
@@ -188,7 +190,7 @@ async def create_job(
         "tile": tile,
         "batch": batch,
         # Optional per-job settings (tests and comparisons); missing ones use the server's defaults.
-        "options": {"fidelity": fidelity if fidelity >= 0 else None, "faces": bool(faces) if faces >= 0 else None, "model": model or None},
+        "options": {"fidelity": fidelity if fidelity >= 0 else None, "faces": bool(faces) if faces >= 0 else None, "demesh": bool(demesh) if demesh >= 0 else None, "model": model or None},
         "state": "uploading",
         "progress": 0.0,
         "stage": "receiving the file",

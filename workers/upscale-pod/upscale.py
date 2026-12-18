@@ -23,6 +23,7 @@ import time
 import urllib.request
 from pathlib import Path
 
+import demesh
 import faces
 
 ROOT = Path(os.environ.get("UPSCALE4K_ROOT", "/workspace/upscale4k"))
@@ -47,6 +48,9 @@ FACES = os.environ.get("UPSCALE4K_FACES", "0") == "1"
 MAX_FACES = 4
 # The settings of the job being run: the defaults above, or a job's own (server.py, one job at a time).
 JOB: dict = {}
+# Mesh removal (demesh.py): filters out the fine regular pattern some generators lay over plants and
+# ground before upscaling, where it is found. UPSCALE4K_DEMESH=0, or demesh=0 on a job, turns it off.
+DEMESH = os.environ.get("UPSCALE4K_DEMESH", "1") != "0"
 CROP_FACTOR_LIMIT = 6  # skip faces already bigger than a sixth of the frame's short side
 
 BOXES = {"4k": (3840, 2160), "1440p": (2560, 1440), "1080p": (1920, 1080)}
@@ -209,9 +213,9 @@ def run_logged(cmd: list[str], log, on_line=None, cancel=None) -> None:
 
 def run(src: Path, out: Path, work: Path, engine: str, preset: str, target: str, fmt: str, progress, log, tile: int = 0, batch: int = 0,
         options: dict | None = None) -> None:
-    """options may set "fidelity" (0 to 1), "faces" (bool) and "model" (a SeedVR2 model file) for this job."""
+    """options may set "fidelity" (0 to 1), "faces" (bool), "demesh" (bool) and "model" (a SeedVR2 model file) for this job."""
     global JOB
-    JOB = {"fidelity": FIDELITY, "faces": FACES, "model": SEEDVR2_MODEL}
+    JOB = {"fidelity": FIDELITY, "faces": FACES, "demesh": DEMESH, "model": SEEDVR2_MODEL}
     JOB.update({k: v for k, v in (options or {}).items() if v is not None})
     info = probe(src)
     w, h = target_size(info["width"], info["height"], target)
@@ -219,6 +223,15 @@ def run(src: Path, out: Path, work: Path, engine: str, preset: str, target: str,
     log.write(f"Output {w}x{h} {fmt} with {engine} ({preset}) on {gpu_name()}\n")
     log.flush()
     work.mkdir(parents=True, exist_ok=True)
+    if JOB.get("demesh"):
+        progress(0, "checking for a mesh pattern")
+        try:
+            # Everything after this reads the cleaned clip, the share of the original mixed back in included.
+            if demesh.clean_video(src, work / "clean.mp4", info["fps"], log):
+                src = work / "clean.mp4"
+        except Exception as e:  # a bonus step: never fail the job over it
+            log.write(f"Mesh removal skipped: {e}\n")
+            log.flush()
     if engine == "seedvr2":
         run_seedvr2(src, out, work, info, w, h, fmt, progress, log, tile=tile or SEEDVR2_TILE, batch=batch or SEEDVR2_BATCH)
     else:
