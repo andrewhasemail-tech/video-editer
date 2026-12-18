@@ -15,6 +15,7 @@ DEFAULTS = {
     "face_px_small": 30.0,
     "face_px_large": 120.0,
     "crop_factor": 3.0,
+    "confidence": 0.35,  # face detector threshold; lower finds tinier faces
     "canvas": 768,
     "steps": 8,
     "seed": 42,
@@ -34,7 +35,7 @@ def build(video: str, refs: list[str], prompt: str, prefix: str, p: dict) -> dic
             "inputs": {
                 "images": ["parts", 0],
                 "detector": DETECTOR,
-                "confidence": 0.35,
+                "confidence": float(o["confidence"]),
                 "crop_factor": float(o["crop_factor"]),
                 "canvas_width": int(o["canvas"]),
                 "canvas_height": int(o["canvas"]),
