@@ -190,7 +190,7 @@ def encode_args(fmt: str) -> list[str]:
         return v + ["-c:a", "aac", "-b:a", "256k", "-movflags", "+faststart"]
     # mp4-hevc, 10-bit to avoid banding in skies and gradients
     if has_encoder("hevc_nvenc"):
-        v = ["-c:v", "hevc_nvenc", "-preset", "p6", "-rc", "vbr", "-cq", "19", "-b:v", "0", "-pix_fmt", "p010le", "-profile:v", "main10"]
+        v = ["-c:v", "hevc_nvenc", "-preset", "p6", "-rc", "vbr", "-cq", str(int(JOB.get("cq") or 19)), "-b:v", "0", "-pix_fmt", "p010le", "-profile:v", "main10"]
     else:
         v = ["-c:v", "libx265", "-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p10le", "-x265-params", "log-level=error"]
     return v + ["-tag:v", "hvc1", "-c:a", "aac", "-b:a", "256k", "-movflags", "+faststart"]
