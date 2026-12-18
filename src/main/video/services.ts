@@ -145,13 +145,13 @@ export interface SeedanceOptions {
 
 export function seedanceInput(
   job: Pick<GenerateJob, 'prompt' | 'seconds'>,
-  videoUrl: string,
+  videoUrl: string | null,
   imageUrls: string[],
   opts: Pick<SeedanceOptions, 'resolution' | 'audio'>
 ): Record<string, unknown> {
   return {
     prompt: job.prompt,
-    video_urls: [videoUrl],
+    ...(videoUrl ? { video_urls: [videoUrl] } : {}),
     ...(imageUrls.length ? { image_urls: imageUrls.slice(0, 9) } : {}),
     duration: String(Math.min(15, Math.max(4, Math.round(job.seconds)))),
     resolution: opts.resolution ?? '720p',
@@ -163,9 +163,10 @@ export function seedanceInput(
 export async function generateSeedance(fetch: Fetch, job: GenerateJob, opts: SeedanceOptions): Promise<GenerateResult> {
   const { signal, onStatus } = job
   const auth = { Authorization: `Key ${opts.key}` }
-  onStatus?.('Uploading the guide video')
-  if (!job.video) throw new Error('Seedance needs the guide video')
-  const videoUrl = await falUpload(fetch, opts.key, job.video, signal)
+  // Without a camera there is no guide video: Seedance works from the photos and prompt alone.
+  if (!job.video && !job.images.length) throw new Error('Seedance needs a guide video or at least one photo')
+  if (job.video) onStatus?.('Uploading the guide video')
+  const videoUrl = job.video ? await falUpload(fetch, opts.key, job.video, signal) : null
   const imageUrls: string[] = []
   for (const [i, img] of job.images.entries()) {
     onStatus?.(`Uploading photo ${i + 1} of ${job.images.length}`)
@@ -228,7 +229,7 @@ export interface AivideoapiOptions {
 
 export function aivideoapiInput(
   job: Pick<GenerateJob, 'prompt' | 'seconds'>,
-  videoUrl: string,
+  videoUrl: string | null,
   imageUrls: string[],
   opts: Pick<AivideoapiOptions, 'tier' | 'audio'>
 ): Record<string, unknown> {
@@ -237,7 +238,7 @@ export function aivideoapiInput(
     input: {
       prompt: job.prompt,
       generation_type: 'omni_reference',
-      video_urls: [videoUrl],
+      ...(videoUrl ? { video_urls: [videoUrl] } : {}),
       ...(imageUrls.length ? { image_urls: imageUrls.slice(0, 9) } : {}),
       duration: Math.min(15, Math.max(4, Math.round(job.seconds))),
       resolution: '720p',
@@ -258,9 +259,9 @@ interface AivideoapiTask {
 export async function generateSeedanceAivideoapi(fetch: Fetch, job: GenerateJob, opts: AivideoapiOptions): Promise<GenerateResult> {
   const { signal, onStatus } = job
   const auth = { Authorization: `Bearer ${opts.key}` }
-  onStatus?.('Uploading the guide video')
-  if (!job.video) throw new Error('Seedance needs the guide video')
-  const videoUrl = await falUpload(fetch, opts.falKey, job.video, signal)
+  if (!job.video && !job.images.length) throw new Error('Seedance needs a guide video or at least one photo')
+  if (job.video) onStatus?.('Uploading the guide video')
+  const videoUrl = job.video ? await falUpload(fetch, opts.falKey, job.video, signal) : null
   const imageUrls: string[] = []
   for (const [i, img] of job.images.entries()) {
     onStatus?.(`Uploading photo ${i + 1} of ${job.images.length}`)

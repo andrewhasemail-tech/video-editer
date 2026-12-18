@@ -503,3 +503,14 @@ describe('VideoService', () => {
     await fs.rm(root, { recursive: true, force: true })
   })
 })
+
+describe('Seedance without a camera', () => {
+  it('sends no guide video, drops the @Video1 line and bills only the clip', async () => {
+    const { seedanceInput, aivideoapiInput } = await import('../src/main/video/services')
+    expect(seedanceInput({ prompt: 'p', seconds: 5 }, null, ['a'], {})).not.toHaveProperty('video_urls')
+    expect((aivideoapiInput({ prompt: 'p', seconds: 5 }, null, ['a'], {}) as { input: object }).input).not.toHaveProperty('video_urls')
+    expect(composePrompt({ prompt: 'Go.', model: 'seedance', refs: ['References/a.png'], first: 'References/a.png', video: false })).not.toMatch(/@Video1/)
+    const withVideo = estimateCost('seedance', 5, { service: 'aivideoapi' }).low
+    expect(estimateCost('seedance', 5, { service: 'aivideoapi', noVideo: true }).low).toBeCloseTo(withVideo / 2)
+  })
+})

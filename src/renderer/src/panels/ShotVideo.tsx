@@ -71,13 +71,14 @@ export function ShotVideo({ root, sceneId, shot, edit, flush, onTake, busy }: Pr
   )
 
   const viaAivideoapi = settings?.seedanceService === 'aivideoapi'
-  const noGuide = model === 'ltx' && shot.guideFollow === 'none'
+  // LTX "No guide", or Seedance with no camera: no guide video, the clip comes from the photos and prompt.
+  const noGuide = (model === 'ltx' && shot.guideFollow === 'none') || (model === 'seedance' && !shot.camera)
   const ready =
     model === 'seedance' ? settings?.hasFalKey && (!viaAivideoapi || settings?.hasAivideoapiKey) : settings?.hasRunpodKey && !!settings?.runpodEndpoint
   const modelName = model === 'seedance' ? SEEDANCE_TIER_NAME[settings?.seedanceTier ?? 'standard'] : info.name
   const serviceName = model === 'seedance' && viaAivideoapi ? 'aivideoapi.ai' : info.service
   const seconds = clipSeconds(model, shot.length)
-  const cost = estimateCost(model, seconds, { service: settings?.seedanceService, tier: settings?.seedanceTier, ltxSize: settings?.ltxSize })
+  const cost = estimateCost(model, seconds, { service: settings?.seedanceService, tier: settings?.seedanceTier, ltxSize: settings?.ltxSize, noVideo: noGuide })
   // Small people lose their legs in AI video: warn when the walking figure is under about 120 px tall.
   const outHeight = model === 'ltx' ? LTX_SIZE_PX[settings?.ltxSize ?? '720p'].height : 720
   const sizeWarning = shot.walker && shot.camera ? figureSizeWarning(shot.walker, shot.camera, outHeight, shot.length) : null
@@ -88,13 +89,15 @@ export function ShotVideo({ root, sceneId, shot, edit, flush, onTake, busy }: Pr
       ? model === 'ltx'
         ? 'Set the camera in the 3D preview first (it becomes the guide video), or pick "No guide" under Follow the guide.'
         : 'Set the camera in the 3D preview first: Seedance follows its move (the guide video).'
-      : !shot.prompt?.trim()
-        ? 'Write a prompt first.'
-        : !ready
-          ? settings
-            ? `Add your ${serviceName} key in Video settings first.`
-            : 'Loading Video settings…'
-          : null
+      : model === 'seedance' && !shot.camera && !shotPhotos(model, shot).refs.length
+        ? 'Set the camera in the 3D preview, or pick a first frame or photo: Seedance needs one of them.'
+        : !shot.prompt?.trim()
+          ? 'Write a prompt first.'
+          : !ready
+            ? settings
+              ? `Add your ${serviceName} key in Video settings first.`
+              : 'Loading Video settings…'
+            : null
   const moveWarning = noGuide ? null : missingMoveWarning(shot)
   const costText = cost.low === cost.high ? `about ${money(cost.low)}` : `about ${money(cost.low)} to ${money(cost.high)}`
 
@@ -233,7 +236,9 @@ export function ShotVideo({ root, sceneId, shot, edit, flush, onTake, busy }: Pr
       </div>
       <p className="muted small">
         {model === 'seedance'
-          ? 'Seedance follows the guide video’s camera and keeps faces and places close to the photos.'
+          ? noGuide
+            ? 'This shot has no camera, so Seedance works from the photos and prompt alone: describe the camera move in the prompt. Set a camera in the 3D preview to have it follow a guide video instead.'
+            : 'Seedance follows the guide video’s camera and keeps faces and places close to the photos.'
           : 'LTX follows the guide video’s camera move. It starts the clip on the first frame (or ticked photo 1), so pick a picture framed like the shot’s opening, such as the scene reference the set was built from. It can’t copy faces from several photos the way Seedance can. ' +
             GUIDE_FOLLOW_INFO[shot.guideFollow ?? 'layout'].help +
             (noGuide
@@ -323,7 +328,10 @@ export function ShotVideo({ root, sceneId, shot, edit, flush, onTake, busy }: Pr
           <button
             className="btn small primary"
             disabled={!!blockedBy}
-            title={blockedBy ?? `Render the guide video, send it with the prompt and photos to ${modelName}, and add the clip to the takes (${costText})`}
+            title={
+              blockedBy ??
+              `${noGuide ? 'Send the prompt and photos' : 'Render the guide video, send it with the prompt and photos'} to ${modelName}, and add the clip to the takes (${costText})`
+            }
             onClick={() => void generate()}
           >
             Generate with {modelName}
