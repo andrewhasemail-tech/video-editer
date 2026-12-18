@@ -23,6 +23,9 @@ Every request needs "Authorization: Bearer <UPSCALE4K_TOKEN>".
                                  sensor  optional, 0 to 2: fine camera noise added at the end
                                  steady  optional, 0 to 0.95: carry redrawn detail along the motion so it does not shimmer
                                  overlap  optional, 1 to 16: frames shared by neighbouring SeedVR2 batches
+                                 photo_detail  optional, 0 to 1: how much fine detail to take from frame pictures sent with the clip
+                                               (attached pictures named ref_first.* and ref_last.* in a .mkv)
+                                 photo_sigma  optional, 2 to 20: detail finer than this many px (at 3840 wide) comes from the pictures
                                  model   optional, a SeedVR2 model file (e.g. seedvr2_ema_3b_fp16.safetensors)
                                  -> the job (below)
   GET    /jobs                   [job, ...]
@@ -174,6 +177,8 @@ async def create_job(
     sensor: float = 0,
     steady: float = 0,
     overlap: int = 0,
+    photo_detail: float = -1,
+    photo_sigma: float = 0,
     model: str = "",
     _: None = Depends(auth),
 ):
@@ -209,7 +214,8 @@ async def create_job(
                     "input_noise": min(1.0, max(0.0, input_noise)) or None, "latent_noise": min(1.0, max(0.0, latent_noise)) or None,
                     "pre_scale": pre_scale if 0.25 <= pre_scale < 1 else None, "rebuild": bool(rebuild) if rebuild >= 0 else None,
                     "bg_fidelity": min(1.0, max(0.0, bg_fidelity)) or None, "sensor": min(2.0, max(0.0, sensor)) or None,
-                    "steady": min(0.95, max(0.0, steady)) or None, "overlap": min(16, max(0, overlap)) or None},
+                    "steady": min(0.95, max(0.0, steady)) or None, "overlap": min(16, max(0, overlap)) or None,
+                    "photo_detail": min(1.0, photo_detail) if photo_detail >= 0 else None, "photo_sigma": min(20.0, max(0.0, photo_sigma)) or None},
         "state": "uploading",
         "progress": 0.0,
         "stage": "receiving the file",

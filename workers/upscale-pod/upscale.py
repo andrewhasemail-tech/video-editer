@@ -23,6 +23,7 @@ import time
 import urllib.request
 from pathlib import Path
 
+import anchor
 import demesh
 import faces
 
@@ -232,6 +233,9 @@ def run(src: Path, out: Path, work: Path, engine: str, preset: str, target: str,
         JOB.setdefault("pre_scale", REBUILD_SCALE)
         JOB["face_fidelity"] = float(JOB["fidelity"])
         JOB["fidelity"] = float(JOB.get("bg_fidelity") or 0)
+    work.mkdir(parents=True, exist_ok=True)
+    src, JOB["_refs"] = take_refs(src, work, log)
+    JOB["_work"] = work
     info = probe(src)
     w, h = target_size(info["width"], info["height"], target)
     log.write(f"Input {info['width']}x{info['height']} {info['fps']:.3f} fps, {info['frames']} frames, audio={info['audio']}\n")
@@ -252,6 +256,35 @@ def run(src: Path, out: Path, work: Path, engine: str, preset: str, target: str,
     else:
         model = "anime" if engine == "anime" or preset == "anime" else ("x2" if max(w / info["width"], h / info["height"]) <= 2 else "x4")
         run_esrgan(src, out, info, w, h, fmt, model, progress, log)
+
+
+def take_refs(src: Path, work: Path, log) -> tuple[Path, dict]:
+    """A clip can carry the shot's first and last frame pictures as attached pictures named
+    ref_first.* and ref_last.* (Matroska attachments). Returns the clip without them, and the pictures' paths."""
+    r = subprocess.run(["ffprobe", "-v", "error", "-print_format", "json", "-show_streams", str(src)], capture_output=True, text=True)
+    refs = {}
+    try:
+        streams = json.loads(r.stdout).get("streams", [])
+    except ValueError:
+        return src, refs
+    for s in streams:
+        name = str((s.get("tags") or {}).get("filename", "")).lower()
+        for key in ("first", "last"):
+            if name.startswith(f"ref_{key}.") and key not in refs:
+                dest = work / f"ref_{key}{Path(name).suffix or '.jpg'}"
+                x = subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", str(src), "-map", f"0:{s['index']}", "-c", "copy", "-frames:v", "1", "-f", "image2", str(dest)],
+                                   capture_output=True, text=True)
+                if x.returncode == 0 and dest.exists():
+                    refs[key] = dest
+    if not refs:
+        return src, refs
+    plain = work / "plain.mkv"
+    x = subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", str(src), "-map", "0:v:0", "-map", "0:a?", "-c", "copy", str(plain)], capture_output=True, text=True)
+    if x.returncode != 0:
+        log.write(f"The attached pictures could not be separated from the clip: {x.stderr.strip()[-200:]}\n")
+        return src, {}
+    log.write(f"Frame pictures sent with the clip: {', '.join(sorted(refs))}\n")
+    return plain, refs
 
 
 def mux_frames(frames_glob: str, src: Path, out: Path, info: dict, w: int, h: int, fmt: str, progress, log) -> None:
@@ -551,8 +584,17 @@ def finish_frames(pngs: list[Path], src: Path, info: dict, w: int, h: int, track
     sensor = float(JOB.get("sensor") or 0)
 
     steady = float(JOB.get("steady") or 0)
-    if fidelity <= 0 and not tracks and not keeps and sensor <= 0 and steady <= 0:
+    refs = JOB.get("_refs") or {}
+    if fidelity <= 0 and not tracks and not keeps and sensor <= 0 and steady <= 0 and not refs:
         return
+    anchors = None
+    if refs:
+        progress(0.9, "following the motion from the frame pictures")
+        try:
+            anchors = anchor.prepare(faces.read_frames(src, info["width"], info["height"]), info["frames"], info["width"], info["height"], refs, JOB["_work"], log)
+        except Exception as e:  # a bonus step: never fail the job over it
+            log.write(f"Frame pictures not used: {e}\n")
+    photo = float(JOB.get("photo_detail", 1) or 0)
     steadier = Steadier(steady) if steady > 0 else None
     if steadier:
         log.write(f"Steadying redrawn detail along the motion, amount {steadier.amount:.2f}\n")
@@ -573,6 +615,8 @@ def finish_frames(pngs: list[Path], src: Path, info: dict, w: int, h: int, track
             img = cv2.addWeighted(img, 1 - fidelity, plain, fidelity, 0)
         if steadier:
             img = steadier(img, frame_src)
+        if anchors and photo > 0:
+            img = anchors.apply(img, n, photo, float(JOB.get("photo_sigma") or anchor.DETAIL_SIGMA))
         for t, cp in zip(tracks, closeups):
             i = n - t.start
             if 0 <= i < len(t.cx) and i < len(cp):
