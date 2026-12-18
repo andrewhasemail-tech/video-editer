@@ -81,6 +81,20 @@ export function ShotVideo({ root, sceneId, shot, edit, flush, onTake, busy }: Pr
   // Small people lose their legs in AI video: warn when the walking figure is under about 120 px tall.
   const outHeight = model === 'ltx' ? LTX_SIZE_PX[settings?.ltxSize ?? '720p'].height : 720
   const sizeWarning = shot.walker && shot.camera ? figureSizeWarning(shot.walker, shot.camera, outHeight, shot.length) : null
+  // Why Generate is greyed out, shown beside it (not only on hover).
+  const blockedBy = busy
+    ? 'Wait for the render or export that is running for this scene.'
+    : !shot.camera && !noGuide
+      ? model === 'ltx'
+        ? 'Set the camera in the 3D preview first (it becomes the guide video), or pick "No guide" under Follow the guide.'
+        : 'Set the camera in the 3D preview first: Seedance follows its move (the guide video).'
+      : !shot.prompt?.trim()
+        ? 'Write a prompt first.'
+        : !ready
+          ? settings
+            ? `Add your ${serviceName} key in Video settings first.`
+            : 'Loading Video settings…'
+          : null
   const moveWarning = noGuide ? null : missingMoveWarning(shot)
   const costText = cost.low === cost.high ? `about ${money(cost.low)}` : `about ${money(cost.low)} to ${money(cost.high)}`
 
@@ -308,23 +322,16 @@ export function ShotVideo({ root, sceneId, shot, edit, flush, onTake, busy }: Pr
         ) : (
           <button
             className="btn small primary"
-            disabled={busy || (!shot.camera && !noGuide) || !shot.prompt?.trim() || !ready}
-            title={
-              !shot.camera && !noGuide
-                ? 'Set the camera in the 3D preview first; its move becomes the guide video'
-                : !shot.prompt?.trim()
-                  ? 'Write a prompt first'
-                  : !ready
-                    ? `Add your ${serviceName} details in Video settings first`
-                    : `Render the guide video, send it with the prompt and photos to ${modelName}, and add the clip to the takes (${costText})`
-            }
+            disabled={!!blockedBy}
+            title={blockedBy ?? `Render the guide video, send it with the prompt and photos to ${modelName}, and add the clip to the takes (${costText})`}
             onClick={() => void generate()}
           >
             Generate with {modelName}
           </button>
         )}
+        {blockedBy && <span className="warn small">{blockedBy}</span>}
         {!ready && settings && (
-          <button className="link small" onClick={() => setShowSettings(true)}>
+          <button className="link small" title={`Open Video settings to add your ${serviceName} key`} onClick={() => setShowSettings(true)}>
             Set up {serviceName}
           </button>
         )}
