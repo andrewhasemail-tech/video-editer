@@ -213,7 +213,8 @@ def run_logged(cmd: list[str], log, on_line=None, cancel=None) -> None:
 
 def run(src: Path, out: Path, work: Path, engine: str, preset: str, target: str, fmt: str, progress, log, tile: int = 0, batch: int = 0,
         options: dict | None = None) -> None:
-    """options may set "fidelity" (0 to 1), "faces" (bool), "demesh" (bool) and "model" (a SeedVR2 model file) for this job."""
+    """options may set "fidelity" (0 to 1), "faces" (bool), "demesh" (bool), "model" (a SeedVR2 model file), and for SeedVR2
+    "input_noise" and "latent_noise" (0 to 1) and "pre_scale" (0.25 to 1, shrinks its input) for this job."""
     global JOB
     JOB = {"fidelity": FIDELITY, "faces": FACES, "demesh": DEMESH, "model": SEEDVR2_MODEL}
     JOB.update({k: v for k, v in (options or {}).items() if v is not None})
@@ -307,7 +308,17 @@ def run_seedvr2(src: Path, out: Path, work: Path, info: dict, w: int, h: int, fm
     # Faces first (quick): if there are any, the main pass gets a smaller share of the progress bar.
     tracks = find_faces(src, info, log) if JOB.get("faces", FACES) else []
     main_end = 0.7 if tracks else 0.9
-    pngs = seedvr2_frames(cli, src, work / "frames", info, w, h, span(progress, 0, main_end), log, tile, batch)
+    # A smaller input reads as a blurrier one, so SeedVR2 rebuilds more of the picture itself.
+    # Only its own input shrinks: the share of the original mixed back in stays full size.
+    sv_src = src
+    scale = float(JOB.get("pre_scale") or 1)
+    if 0.25 <= scale < 1:
+        sv_src = work / "small.mp4"
+        sw, sh = int(info["width"] * scale) // 2 * 2, int(info["height"] * scale) // 2 * 2
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(src), "-an", "-vf", f"scale={sw}:{sh}:flags=area", "-c:v", "libx264", "-crf", "6",
+                        "-preset", "fast", "-pix_fmt", "yuv420p", str(sv_src)], check=True)
+        log.write(f"SeedVR2 input shrunk to {sw}x{sh}\n")
+    pngs = seedvr2_frames(cli, sv_src, work / "frames", info, w, h, span(progress, 0, main_end), log, tile, batch)
 
     closeups: list[list[Path]] = []
     for k, t in enumerate(tracks):
@@ -391,6 +402,11 @@ def seedvr2_once(cli: Path, src: Path, frames_dir: Path, info: dict, w: int, h: 
         cmd += ["--blocks_to_swap", str(swap), "--swap_io_components"]
     if SEEDVR2_CHUNK > 0:
         cmd += ["--chunk_size", str(SEEDVR2_CHUNK), "--temporal_overlap", "4"]
+    # Noise makes SeedVR2 redraw texture instead of keeping the input's smooth areas smooth.
+    if float(JOB.get("input_noise") or 0) > 0:
+        cmd += ["--input_noise_scale", str(float(JOB["input_noise"]))]
+    if float(JOB.get("latent_noise") or 0) > 0:
+        cmd += ["--latent_noise_scale", str(float(JOB["latent_noise"]))]
     if SEEDVR2_EXTRA:
         cmd += SEEDVR2_EXTRA.split()
     progress(0.01, "loading SeedVR2")
