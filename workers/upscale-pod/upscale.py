@@ -39,8 +39,11 @@ SEEDVR2_EXTRA = os.environ.get("SEEDVR2_EXTRA", "")
 # Generative upscalers invent texture and sometimes reshape faces; mixing some of the original
 # back in keeps shapes true to the source while keeping most of the added sharpness.
 FIDELITY = min(1.0, max(0.0, float(os.environ.get("UPSCALE4K_FIDELITY", "0.25"))))
-# Face recovery (faces.py): small faces are rebuilt from a close-up and blended back. 0 turns it off.
-FACES = os.environ.get("UPSCALE4K_FACES", "1") != "0"
+# Face recovery (faces.py): small faces rebuilt from a close-up and blended back. Off by default:
+# on 1I_take1 (faces 36 to 306 px) the close-ups came back closer to LTX's warped face than the
+# whole-frame 7B pass did, so it made faces worse. Kept for experiments (UPSCALE4K_FACES=1, or
+# faces=1 on a job).
+FACES = os.environ.get("UPSCALE4K_FACES", "0") == "1"
 MAX_FACES = 4
 # The settings of the job being run: the defaults above, or a job's own (server.py, one job at a time).
 JOB: dict = {}

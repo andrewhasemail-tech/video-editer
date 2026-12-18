@@ -49,6 +49,7 @@ pod can only restart on its own machine, whose GPU is often taken.
 | `UPSCALE4K_KEEP_HOURS` | 24 | Finished jobs nobody collected are deleted after this |
 | `SEEDVR2_MODEL` | `seedvr2_ema_7b_fp16.safetensors` | Or `seedvr2_ema_3b_fp16.safetensors`: faster, but it redraws small faces in motion |
 | `UPSCALE4K_FIDELITY` | 0.25 | Share of the plain enlargement of the original mixed into the AI result (0 to 1). Higher keeps faces and shapes truer to the source; lower keeps more invented detail |
+| `UPSCALE4K_FACES` | 0 | 1 rebuilds small faces from tracked close-ups (`faces.py`). Off: in the 1I_take1 trial it made faces worse than the whole-frame pass |
 | `SEEDVR2_BATCH` | 9 | Frames SeedVR2 looks at together (4n+1). On running out of GPU memory a job retries with batch 5, then with part of the model in system RAM |
 | `SEEDVR2_CHUNK` | 0 | Frames per chunk for long clips (0 = whole clip at once); needs RAM for the clip at 4K |
 | `SEEDVR2_EXTRA` | | Extra `inference_cli.py` arguments |
@@ -60,3 +61,13 @@ pod can only restart on its own machine, whose GPU is often taken.
 `pip install -r requirements.txt`, then
 `UPSCALE4K_ROOT=/tmp/u UPSCALE4K_TOKEN=test PORT=8000 python server.py`. Real-ESRGAN runs on the
 CPU (slowly); SeedVR2 needs an NVIDIA GPU.
+
+## Trying a branch on a GPU
+
+`scripts/upscale-trial.cjs` rents a pod running any branch of this worker, upscales one clip once
+per variant (jobs take optional `fidelity`, `faces` and `model`), saves each result and log, and
+deletes the pod. Run it with Story Creator's own Electron so it can read the saved RunPod key:
+
+```
+node_modules\electron\dist\electron.exe scripts\upscale-trial.cjs --src <clip.mp4> --out <folder> --branch <branch> --variant a:faces=0 --variant b:fidelity=0
+```
