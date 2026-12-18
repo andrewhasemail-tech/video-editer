@@ -73,6 +73,7 @@ files = [
     ("Comfy-Org/MiniMax-H3", "vae/minimax_h3_audio_vae_fp32.safetensors", "vae"),
     ("Comfy-Org/MiniMax-H3", "loras/minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors", "loras"),
     ("Bingsu/adetailer", "face_yolov8m.pt", "ultralytics/bbox"),
+    ("Bingsu/adetailer", "person_yolov8m-seg.pt", "ultralytics/bbox"),
 ]
 def get(f):
     repo, name, sub = f
@@ -92,4 +93,6 @@ fi
 
 echo "== Starting ComfyUI"
 cd "$C"
+# Lets the face tracker list both detectors (without this it only offers face_yolov8m.pt)
+printf 'storyframe:\n  base_path: %s\n  ultralytics_bbox: ultralytics/bbox\n' "$C/models" > "$C/extra_model_paths.yaml"
 exec "$ROOT/venv/bin/python" main.py --listen 127.0.0.1 --port 8188 --disable-auto-launch >> "$ROOT/comfy.log" 2>&1

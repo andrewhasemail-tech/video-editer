@@ -12,6 +12,9 @@ Every request needs "Authorization: Bearer <FACEREFINE_TOKEN>".
                               params: see graph.DEFAULTS, plus keep_from / keep_to
                               (32 / 42 px): faces this tall or taller are blended back to
                               the source clip (fade.py); keep_to=0 turns that off;
+                              tiny_px (14): frames with no face found stay fixed when the
+                              face would be smaller than this (too small to detect), and go
+                              back to the source when it would be larger (turned away);
                               select: "biggest" (default) follows the face that is largest
                               anywhere in the clip (pick.py), "first" the largest at frame 0
   GET    /jobs/{id}           {"id", "state", "stage", "error", "seconds"}
@@ -149,9 +152,10 @@ def run_job(job: dict) -> None:
         src = COMFY / "input" / job["video"]
         fps = fps_of(src)
         keep_from, keep_to = float(params.get("keep_from", 32)), float(params.get("keep_to", 42))
-        if keep_to > 0:
+        tiny_px = float(params.get("tiny_px", graph.DEFAULTS["tiny_px"]))
+        if keep_to > 0 or tiny_px > 0:
             job.update(stage="handing large faces back")
-            r = subprocess.run([str(ROOT / "venv" / "bin" / "python"), str(Path(__file__).parent / "fade.py"), str(src), str(out_dir), str(keep_from), str(keep_to)],
+            r = subprocess.run([str(ROOT / "venv" / "bin" / "python"), str(Path(__file__).parent / "fade.py"), str(src), str(out_dir), str(keep_from), str(keep_to), str(tiny_px)],
                                capture_output=True, text=True, env=detector_env)
             with open(COMFY_LOG, "a") as lf:
                 lf.write(r.stdout + r.stderr[-3000:])

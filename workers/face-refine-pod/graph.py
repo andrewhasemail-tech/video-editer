@@ -7,6 +7,7 @@ VIDEO_VAE = "minimax_h3_video_vae_fp16.safetensors"
 AUDIO_VAE = "minimax_h3_audio_vae_fp32.safetensors"
 TURBO_LORA = "minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors"
 DETECTOR = "face_yolov8m.pt"
+BODY_DETECTOR = "person_yolov8m-seg.pt"  # finds the head from the body where the face is too small to detect
 
 DEFAULTS = {
     "denoise": 0.4,  # base denoise; H3 Per-Frame Denoise scales it down for larger faces
@@ -22,11 +23,13 @@ DEFAULTS = {
     "mask_dilation": 24,
     "feather": 24,
     "paste_region": "face_only",
+    "tiny_px": 14.0,  # fix faces the detector cannot see when they would be under this height; 0 leaves every such frame alone
 }
 
 
 def build(video: str, refs: list[str], prompt: str, prefix: str, p: dict) -> dict:
     o = {**DEFAULTS, **{k: v for k, v in p.items() if k in DEFAULTS}}
+    tiny = float(o["tiny_px"]) > 0
     g = {
         "load": {"class_type": "LoadVideo", "inputs": {"file": video}},
         "parts": {"class_type": "GetVideoComponents", "inputs": {"video": ["load", 0]}},
@@ -47,6 +50,8 @@ def build(video: str, refs: list[str], prompt: str, prefix: str, p: dict) -> dic
                 "identity_track": False,
                 "select": "closest_to_xy" if p.get("pick") else "largest_face",
                 "cut_detection": "none",
+                "fallback_detector": BODY_DETECTOR if tiny else "none",
+                "fallback_head_frac": 0.7,
             },
         },
         "unet": {"class_type": "UNETLoader", "inputs": {"unet_name": MODEL, "weight_dtype": "default"}},
@@ -103,7 +108,7 @@ def build(video: str, refs: list[str], prompt: str, prefix: str, p: dict) -> dic
                 "feather": int(o["feather"]),
                 "colour_match": 1.0,
                 "blend": 1.0,
-                "undetected_frames": "fade_out",
+                "undetected_frames": "composite_anyway" if tiny else "fade_out",  # fade.py then hands turned-away heads back
             },
         },
         "save": {"class_type": "SaveImage", "inputs": {"images": ["stitch", 0], "filename_prefix": f"{prefix}/out"}},

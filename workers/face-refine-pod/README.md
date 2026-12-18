@@ -33,7 +33,7 @@ and fetch `/result` (the clip, source audio kept) and `/crops` (face crops befor
 
 `params` (all optional, see `graph.DEFAULTS`): `denoise` (0.4; higher re-draws more and can drift
 from the body), `small_face`/`large_face` (multipliers at `face_px_small`/`face_px_large`),
-`confidence` (0.35, face detector threshold), `crop_factor`, `canvas`, `steps`, `seed`, `mask_dilation`, `feather`, `paste_region`, and `keep_from`/`keep_to` (32/42 px: faces this tall or taller fade back to the source clip, see `fade.py`; `keep_to=0` turns that off).
+`confidence` (0.35, face detector threshold), `crop_factor`, `canvas`, `steps`, `seed`, `mask_dilation`, `feather`, `paste_region`, `tiny_px` (14: frames where no face is found are still fixed when the face would be under this height, so faces too small to detect get fixed while a head turned away is left alone; 0 turns that off), and `keep_from`/`keep_to` (32/42 px: faces this tall or taller fade back to the source clip, see `fade.py`; `keep_to=0` turns that off).
 
 ## Trying it
 
