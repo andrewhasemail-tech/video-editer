@@ -75,10 +75,32 @@ def has_audio(video: Path) -> bool:
     return bool(r.stdout.strip())
 
 
-def encode(frames: str, fps: str, out: Path, audio: Path | None = None) -> None:
+def frame_count(video: Path) -> int:
+    r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-count_frames", "-show_entries", "stream=nb_read_frames", "-of", "csv=p=0", str(video)],
+                       capture_output=True, text=True)
+    return int(r.stdout.strip() or 0)
+
+
+def pad_to_grid(src: Path, out: Path) -> int:
+    """H3 works on 17k+5 frames and its last frames come out broken, so the clip is lengthened
+    with copies of its last frame to the next grid length that leaves at least 5 spare frames;
+    the spare frames are thrown away afterwards. Returns the clip's real frame count."""
+    n = frame_count(src)
+    k = 0
+    while 17 * k + 5 < n + 5:
+        k += 1
+    pad = 17 * k + 5 - n
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(src), "-an", "-vf", f"tpad=stop_mode=clone:stop={pad}", "-frames:v", str(n + pad),
+                    "-c:v", "libx264", "-crf", "4", "-preset", "fast", "-pix_fmt", "yuv420p", str(out)], check=True)
+    return n
+
+
+def encode(frames: str, fps: str, out: Path, audio: Path | None = None, count: int = 0) -> None:
     cmd = ["ffmpeg", "-v", "error", "-y", "-framerate", fps, "-i", frames]
     if audio is not None:
         cmd += ["-i", str(audio), "-map", "0:v", "-map", "1:a", "-c:a", "copy", "-shortest"]
+    if count:
+        cmd += ["-frames:v", str(count)]
     cmd += ["-c:v", "libx264", "-crf", "12", "-preset", "slow", "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(out)]
     subprocess.run(cmd, check=True)
 
@@ -105,7 +127,9 @@ def run_job(job: dict) -> None:
                 lf.write(f"pick: {pick} {r.stderr[-1500:] if r.returncode else ''}\n")
             if pick:
                 params["pick"] = pick
-        g = graph.build(job["video"], job["refs"], job["prompt"], prefix, params)
+        padded = f"padded_{jid}.mp4"
+        real_frames = pad_to_grid(COMFY / "input" / job["video"], COMFY / "input" / padded)
+        g = graph.build(padded, job["refs"], job["prompt"], prefix, params)
         (job_dir / "prompt.json").write_text(json.dumps(g, indent=1))
         job.update(stage="generating")
         r = comfy("/prompt", {"prompt": g, "client_id": jid})
@@ -133,9 +157,9 @@ def run_job(job: dict) -> None:
                 lf.write(r.stdout + r.stderr[-3000:])
             if r.returncode != 0:
                 raise RuntimeError("fade step failed: " + r.stderr[-1500:])
-        encode(str(out_dir / "out_%05d_.png"), fps, job_dir / "result.mp4", src if has_audio(src) else None)
-        encode(str(out_dir / "crops_in_%05d_.png"), fps, job_dir / "crops_in.mp4")
-        encode(str(out_dir / "crops_out_%05d_.png"), fps, job_dir / "crops_out.mp4")
+        encode(str(out_dir / "out_%05d_.png"), fps, job_dir / "result.mp4", src if has_audio(src) else None, real_frames)
+        encode(str(out_dir / "crops_in_%05d_.png"), fps, job_dir / "crops_in.mp4", count=real_frames)
+        encode(str(out_dir / "crops_out_%05d_.png"), fps, job_dir / "crops_out.mp4", count=real_frames)
         subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(job_dir / "crops_in.mp4"), "-i", str(job_dir / "crops_out.mp4"),
                         "-filter_complex", "[0:v][1:v]scale2ref[a][b];[a][b]hstack", "-c:v", "libx264", "-crf", "14", "-pix_fmt", "yuv420p",
                         str(job_dir / "crops.mp4")], check=True)
