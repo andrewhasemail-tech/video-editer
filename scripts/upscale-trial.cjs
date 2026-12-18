@@ -33,7 +33,12 @@ function args() {
     else if (a[i] === '--target') o.target = a[++i]
     else if (a[i] === '--variant') {
       const [name, rest = ''] = a[++i].split(':')
-      const params = Object.fromEntries(rest.split(',').filter(Boolean).map((kv) => kv.split('=')))
+      const params = Object.fromEntries(
+        rest
+          .split(',')
+          .filter(Boolean)
+          .map((kv) => kv.split('='))
+      )
       o.variants.push({ name, params })
     }
   }
@@ -141,7 +146,14 @@ async function main() {
     }
     const data = fs.readFileSync(o.src)
     for (const v of o.variants) {
-      const q = new URLSearchParams({ filename: path.basename(o.src), engine: 'seedvr2', preset: 'live-action', target: o.target || '4k', fmt: 'mp4-hevc', ...v.params })
+      const q = new URLSearchParams({
+        filename: path.basename(o.src),
+        engine: 'seedvr2',
+        preset: 'live-action',
+        target: o.target || '4k',
+        fmt: 'mp4-hevc',
+        ...v.params
+      })
       say(`Variant ${v.name}: ${q}`)
       const t = Date.now()
       const res = await fetch(`${base}/jobs?${q}`, { method: 'POST', headers: { ...auth, 'Content-Type': 'application/octet-stream' }, body: data })
@@ -159,7 +171,9 @@ async function main() {
         last = line
         if (job.state === 'done' || job.state === 'failed') break
       }
-      const lg = await fetch(`${base}/jobs/${id}/log`, { headers: auth }).then((r) => r.json()).catch(() => ({ log: '' }))
+      const lg = await fetch(`${base}/jobs/${id}/log`, { headers: auth })
+        .then((r) => r.json())
+        .catch(() => ({ log: '' }))
       fs.writeFileSync(path.join(o.out, `${v.name}.log.txt`), lg.log || '')
       if (job.state === 'failed') {
         say(`  FAILED: ${job.error}`)
