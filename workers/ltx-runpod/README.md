@@ -22,5 +22,9 @@ the clip. The request and reply are described at the top of `handler.py`.
 The first job after setting up downloads the models (10 to 20 minutes, billed as GPU time on
 some data centres). After that a cold start loads them from the volume in a minute or two.
 
+Sizes: Storyframe asks for 720p, 1080p or 1440p (Video settings → Size). 1440p is generated at
+2560 x 1536 and takes roughly 2.5 times the GPU time of 1080p; a 10-second 1440p clip should still finish
+well inside the 1800 s execution timeout, but raise it if jobs time out.
+
 Optional environment variables: `LTX_QUANTIZATION` (`fp8-cast` by default, `none` for full
 precision), `LTX_CONTROL_STRENGTH` and `LTX_LORA_STRENGTH` (both 1.0).

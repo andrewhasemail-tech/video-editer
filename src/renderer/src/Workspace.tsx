@@ -14,6 +14,7 @@ import { PhotosPanel } from './panels/Photos'
 import { ViewportPanel } from './panels/Viewport'
 import { AgentPanel } from './panels/Agent'
 import { PanelBoundary } from './PanelBoundary'
+import { UpdateButton } from './UpdateButton'
 
 const guard =
   (id: PanelId, Panel: (p: IDockviewPanelProps) => ReactNode) =>
@@ -223,6 +224,7 @@ export function Workspace(): ReactNode {
         <span className={`save ${saveState}`} title={error ?? undefined}>
           {saveState === 'saving' ? 'Saving…' : saveState === 'error' ? `Not saved: ${error}` : 'All changes saved'}
         </span>
+        <UpdateButton wait={saveState === 'saving'} />
         <button className="btn" onClick={close}>
           Close project
         </button>

@@ -47,7 +47,8 @@ pod can only restart on its own machine, whose GPU is often taken.
 | `UPSCALE4K_IDLE_STOP_MINUTES` | 30 | The pod stops itself after this long with nothing to do (0 = never) |
 | `UPSCALE4K_IDLE_ACTION` | `stop` | `terminate` deletes the pod instead of stopping it (Story Creator's rented pods) |
 | `UPSCALE4K_KEEP_HOURS` | 24 | Finished jobs nobody collected are deleted after this |
-| `SEEDVR2_MODEL` | `seedvr2_ema_3b_fp16.safetensors` | Or `seedvr2_ema_7b_fp16.safetensors` on an 80 GB GPU for the best quality |
+| `SEEDVR2_MODEL` | `seedvr2_ema_7b_fp16.safetensors` | Or `seedvr2_ema_3b_fp16.safetensors`: faster, but it redraws small faces in motion |
+| `UPSCALE4K_FIDELITY` | 0.25 | Share of the plain enlargement of the original mixed into the AI result (0 to 1). Higher keeps faces and shapes truer to the source; lower keeps more invented detail |
 | `SEEDVR2_BATCH` | 9 | Frames SeedVR2 looks at together (4n+1). On running out of GPU memory a job retries with batch 5, then with part of the model in system RAM |
 | `SEEDVR2_CHUNK` | 0 | Frames per chunk for long clips (0 = whole clip at once); needs RAM for the clip at 4K |
 | `SEEDVR2_EXTRA` | | Extra `inference_cli.py` arguments |

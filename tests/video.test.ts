@@ -238,6 +238,7 @@ describe('Seedance on aivideoapi.ai', () => {
     expect(estimateCost('seedance', 10, { service: 'aivideoapi', tier: 'fast' }).low).toBeCloseTo(2)
     expect(estimateCost('seedance', 10).low).toBeCloseTo(3.72, 1)
     expect(estimateCost('ltx', 10, { ltxSize: '1080p' }).high).toBeGreaterThan(estimateCost('ltx', 10).high * 2)
+    expect(estimateCost('ltx', 10, { ltxSize: '1440p' }).high).toBeGreaterThan(estimateCost('ltx', 10, { ltxSize: '1080p' }).high * 2)
   })
 })
 
@@ -410,6 +411,7 @@ describe('VideoService', () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'sf-video-'))
     await fs.mkdir(path.join(root, 'refs'))
     await fs.writeFile(path.join(root, 'refs', 'court.png'), 'court')
+    const sides: number[] = []
     let input: Record<string, unknown> = {}
     const net = fakeNet([
       [/\/run$/, (_u, init) => ((input = JSON.parse(String(init!.body)).input), json({ id: 'j' }))],
@@ -429,7 +431,7 @@ describe('VideoService', () => {
       guideVideo: async () => {
         throw new Error('should not render a guide')
       },
-      shrinkImage: (d) => d,
+      shrinkImage: (d, max) => (sides.push(max), d),
       addTake: async () => undefined,
       tempFile: (ext) => path.join(root, 'tmp', `clip.${ext}`),
       progress: () => undefined,
@@ -438,6 +440,8 @@ describe('VideoService', () => {
     await svc.generate(root, 'sc', 's1')
     expect(input.guide_video).toBeUndefined()
     expect(input).toMatchObject({ width: 1920, height: 1080 })
+    // The first frame goes at the output size (with room for a crop), not shrunk to 1280 px.
+    expect(sides).toEqual([2400])
     expect(input.guide_strength).toBeUndefined()
     expect(Buffer.from(String(input.first_frame), 'base64').toString()).toBe('court')
     await fs.rm(root, { recursive: true, force: true })

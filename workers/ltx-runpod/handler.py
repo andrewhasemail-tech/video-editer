@@ -21,9 +21,10 @@ Input (job["input"]), as sent by Storyframe (src/main/video/services.ts, ltxInpu
   pose_only    bool   draw the skeleton alone on black, without the guide video
   seconds      float  clip length, 1 to 10
   fps          int    24
-  width,height int    output size (Storyframe sends 1280 x 720). LTX's two-stage pipeline needs
-                      sides that are multiples of 128, so the clip is made at the size rounded up
-                      (1280 x 768) and scaled back; pictures and guide are stretched to match
+  width,height int    output size (Storyframe sends 1280 x 720, 1920 x 1080 or 2560 x 1440; each side
+                      at most 3840). LTX's two-stage pipeline needs sides that are multiples of 128, so
+                      the clip is made at the size rounded up (1280 x 768, 1920 x 1152, 2560 x 1536)
+                      and scaled back; pictures and guide are stretched to match
   seed         int    optional
 
 Output: {"video": base64 MP4, "seed": int, "seconds": float}  or  {"error": "..."}
@@ -192,7 +193,8 @@ def snap(v: int, m: int = 128) -> int:
 
 
 def even(v: int) -> int:
-    return max(64, min(1920, v)) // 2 * 2
+    # Up to 2560 x 1440 runs untiled on the 80 GB GPU; 4K would need LTX's --tile path and a reply larger than 14 MB.
+    return max(64, min(3840, v)) // 2 * 2
 
 
 def handler(job):

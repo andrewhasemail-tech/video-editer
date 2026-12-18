@@ -19,7 +19,7 @@ npm run typecheck
 npm run build      # production build into out/
 ```
 
-On Windows, `powershell -ExecutionPolicy Bypass -File scripts\desktop-shortcut.ps1` builds the app and puts a Storyframe shortcut with its icon on the desktop. Run it again after pulling a new version.
+On Windows, `powershell -ExecutionPolicy Bypass -File scripts\desktop-shortcut.ps1` builds the app and puts a Storyframe shortcut with its icon on the desktop. After that, **Update app** in the top bar (or on the welcome screen) pulls the newest version of the branch, rebuilds and restarts Story Creator for you.
 
 ## What works now
 

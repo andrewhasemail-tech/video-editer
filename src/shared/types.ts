@@ -242,4 +242,28 @@ export interface StoryframeApi {
   removeReference(root: string, sceneId: string, file: string): Promise<{ file: string; url: string }[]>
   /** The path of a file dropped on the window. */
   pathForFile(file: File): string
+
+  // Updating the app itself from its code folder (main/updater.ts)
+  /** Fetches the branch Story Creator runs from and says whether a newer version is there. */
+  appUpdateStatus(): Promise<AppUpdateStatus>
+  /** Downloads and builds the newer version, then restarts the app. Resolves false when it was already current. */
+  appUpdate(): Promise<boolean>
+  onAppUpdateProgress(cb: (p: AppUpdateProgress) => void): () => void
+}
+
+export interface AppUpdateStatus {
+  /** available: newer commits are waiting; unavailable: not running from a git checkout. */
+  state: 'available' | 'current' | 'unavailable' | 'error'
+  text: string
+  branch?: string
+  upstream?: string
+  /** How many commits the code folder is behind its branch. */
+  behind?: number
+  /** The newest commit's title. */
+  latest?: string
+}
+
+export interface AppUpdateProgress {
+  step: 'download' | 'install' | 'build' | 'restart'
+  text: string
 }
