@@ -13,6 +13,9 @@ Every request needs "Authorization: Bearer <UPSCALE4K_TOKEN>".
                                  fmt     mp4-hevc | mp4-h264 | mov-prores
                                  tile    optional, SeedVR2 VAE tile size in px (default 1024)
                                  batch   optional, SeedVR2 frames per batch, 4n+1
+                                 fidelity optional, 0 to 1: share of the plain enlargement mixed in
+                                 faces   optional, 0 or 1: rebuild small faces from close-ups
+                                 model   optional, a SeedVR2 model file (e.g. seedvr2_ema_3b_fp16.safetensors)
                                  -> the job (below)
   GET    /jobs                   [job, ...]
   GET    /jobs/{id}              {"id", "filename", "state", "progress" (0 to 1), "stage", "error", ...}
@@ -152,6 +155,9 @@ async def create_job(
     fmt: str = "mp4-hevc",
     tile: int = 0,
     batch: int = 0,
+    fidelity: float = -1,
+    faces: int = -1,
+    model: str = "",
     _: None = Depends(auth),
 ):
     for value, allowed, name in ((engine, ENGINES, "engine"), (preset, PRESETS, "preset"), (target, TARGETS, "target"), (fmt, FORMATS, "fmt")):
@@ -161,6 +167,10 @@ async def create_job(
         raise HTTPException(400, "tile must be 256 to 4096")
     if batch and (batch < 1 or batch > 121 or (batch - 1) % 4):
         raise HTTPException(400, "batch must be 4n+1 (1, 5, 9, ...), at most 121")
+    if fidelity > 1:
+        raise HTTPException(400, "fidelity must be 0 to 1")
+    if model and not re.fullmatch(r"seedvr2_[\w.]+\.(safetensors|gguf)", model):
+        raise HTTPException(400, "model must be a SeedVR2 model file name")
     touch()
     job_id = secrets.token_hex(8)
     d = JOBS / job_id
@@ -177,6 +187,8 @@ async def create_job(
         "fmt": fmt,
         "tile": tile,
         "batch": batch,
+        # Optional per-job settings (tests and comparisons); missing ones use the server's defaults.
+        "options": {"fidelity": fidelity if fidelity >= 0 else None, "faces": bool(faces) if faces >= 0 else None, "model": model or None},
         "state": "uploading",
         "progress": 0.0,
         "stage": "receiving the file",
@@ -281,7 +293,8 @@ def run_job(job: dict) -> None:
         try:
             update(job, state="processing", progress=0.0, stage="starting", started=time.time())
             t = time.time()
-            upscale.run(src, out, d / "work", job["engine"], job["preset"], job["target"], job["fmt"], progress, log, tile=job.get("tile") or 0, batch=job.get("batch") or 0)
+            upscale.run(src, out, d / "work", job["engine"], job["preset"], job["target"], job["fmt"], progress, log, tile=job.get("tile") or 0, batch=job.get("batch") or 0,
+                        options=job.get("options"))
             shutil.rmtree(d / "work", ignore_errors=True)
             src.unlink(missing_ok=True)
             log.write(f"Finished in {time.time() - t:.0f}s\n")

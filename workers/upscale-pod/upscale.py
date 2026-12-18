@@ -23,6 +23,8 @@ import time
 import urllib.request
 from pathlib import Path
 
+import faces
+
 ROOT = Path(os.environ.get("UPSCALE4K_ROOT", "/workspace/upscale4k"))
 MODELS = ROOT / "models"
 SEEDVR2_DIR = Path(os.environ.get("SEEDVR2_DIR", str(ROOT / "seedvr2")))
@@ -37,6 +39,12 @@ SEEDVR2_EXTRA = os.environ.get("SEEDVR2_EXTRA", "")
 # Generative upscalers invent texture and sometimes reshape faces; mixing some of the original
 # back in keeps shapes true to the source while keeping most of the added sharpness.
 FIDELITY = min(1.0, max(0.0, float(os.environ.get("UPSCALE4K_FIDELITY", "0.25"))))
+# Face recovery (faces.py): small faces are rebuilt from a close-up and blended back. 0 turns it off.
+FACES = os.environ.get("UPSCALE4K_FACES", "1") != "0"
+MAX_FACES = 4
+# The settings of the job being run: the defaults above, or a job's own (server.py, one job at a time).
+JOB: dict = {}
+CROP_FACTOR_LIMIT = 6  # skip faces already bigger than a sixth of the frame's short side
 
 BOXES = {"4k": (3840, 2160), "1440p": (2560, 1440), "1080p": (1920, 1080)}
 
@@ -196,7 +204,12 @@ def run_logged(cmd: list[str], log, on_line=None, cancel=None) -> None:
 # ---------- the job ----------
 
 
-def run(src: Path, out: Path, work: Path, engine: str, preset: str, target: str, fmt: str, progress, log, tile: int = 0, batch: int = 0) -> None:
+def run(src: Path, out: Path, work: Path, engine: str, preset: str, target: str, fmt: str, progress, log, tile: int = 0, batch: int = 0,
+        options: dict | None = None) -> None:
+    """options may set "fidelity" (0 to 1), "faces" (bool) and "model" (a SeedVR2 model file) for this job."""
+    global JOB
+    JOB = {"fidelity": FIDELITY, "faces": FACES, "model": SEEDVR2_MODEL}
+    JOB.update({k: v for k, v in (options or {}).items() if v is not None})
     info = probe(src)
     w, h = target_size(info["width"], info["height"], target)
     log.write(f"Input {info['width']}x{info['height']} {info['fps']:.3f} fps, {info['frames']} frames, audio={info['audio']}\n")
@@ -210,32 +223,24 @@ def run(src: Path, out: Path, work: Path, engine: str, preset: str, target: str,
         run_esrgan(src, out, info, w, h, fmt, model, progress, log)
 
 
-def fidelity_filter(w: int, h: int, fps: str, fidelity: float) -> str:
-    """filter_complex for input 0 (upscaled frames) and input 1 (the source), output [v]: the upscaled
-    frames with `fidelity` of the source's plain lanczos enlargement mixed in."""
-    def fit(i: int) -> str:
-        # Frame-number timestamps, so frame n of the result always meets frame n of the source.
-        return f"[{i}:v]scale={w}:{h}:flags=lanczos,setsar=1,format=gbrp,setpts=N/({fps})/TB"
-    if fidelity <= 0:
-        return fit(0) + "[v]"
-    return f"{fit(0)}[ai];{fit(1)}[orig];[ai][orig]blend=all_mode=normal:all_opacity={1 - fidelity:.3f}:shortest=1[v]"
-
-
 def mux_frames(frames_glob: str, src: Path, out: Path, info: dict, w: int, h: int, fmt: str, progress, log) -> None:
-    progress(0.92, "encoding")
+    progress(0.95, "encoding")
     total = info["frames"]
-    log.write(f"Mixing {FIDELITY:.0%} of the original back in (UPSCALE4K_FIDELITY)\n")
     cmd = ["ffmpeg", "-y", "-v", "error", "-stats_period", "2", "-progress", "pipe:1", "-framerate", info["fps_str"],
-           "-pattern_type", "glob", "-i", frames_glob, "-i", str(src),
-           "-filter_complex", fidelity_filter(w, h, info["fps_str"], FIDELITY), "-map", "[v]", "-map", "1:a?",
-           ] + encode_args(fmt) + ["-r", info["fps_str"], str(out)]
+           "-pattern_type", "glob", "-i", frames_glob, "-i", str(src), "-map", "0:v", "-map", "1:a?",
+           "-vf", f"scale={w}:{h}:flags=lanczos,setsar=1"] + encode_args(fmt) + ["-r", info["fps_str"], str(out)]
 
     def on_line(line: str) -> None:
         m = re.match(r"frame=(\d+)", line)
         if m:
-            progress(0.92 + 0.08 * min(1.0, int(m.group(1)) / max(1, total)), "encoding")
+            progress(0.95 + 0.05 * min(1.0, int(m.group(1)) / max(1, total)), "encoding")
 
     run_logged(cmd, log, on_line)
+
+
+def span(progress, lo: float, hi: float):
+    """A progress callback that maps 0..1 onto lo..hi of the whole job."""
+    return lambda f, stage: progress(lo + (hi - lo) * min(1.0, max(0.0, f)), stage)
 
 
 class OutOfMemory(RuntimeError):
@@ -256,13 +261,10 @@ def seedvr2_plans(batch: int, total: int) -> list[tuple[int, int]]:
     return plans
 
 
-def run_seedvr2(src: Path, out: Path, work: Path, info: dict, w: int, h: int, fmt: str, progress, log, tile: int, batch: int) -> None:
-    cli = SEEDVR2_DIR / "inference_cli.py"
-    if not cli.exists():
-        raise RuntimeError("SeedVR2 is not installed on this server (start.sh installs it)")
+def seedvr2_frames(cli: Path, src: Path, frames_dir: Path, info: dict, w: int, h: int, progress, log, tile: int, batch: int) -> list[Path]:
+    """Runs SeedVR2 over `src` to w x h PNG frames in frames_dir, retrying with less GPU memory."""
     plans = seedvr2_plans(batch, info["frames"])
     for i, (b, swap) in enumerate(plans):
-        frames_dir = work / "frames"
         shutil.rmtree(frames_dir, ignore_errors=True)
         frames_dir.mkdir(parents=True, exist_ok=True)
         try:
@@ -274,11 +276,83 @@ def run_seedvr2(src: Path, out: Path, work: Path, info: dict, w: int, h: int, fm
             nb, ns = plans[i + 1]
             log.write(f"\n== Out of GPU memory at batch {b}{f', {swap} blocks swapped' if swap else ''}; trying batch {nb}{f' with {ns} blocks in system RAM' if ns else ''}\n")
             log.flush()
-            progress(0.02, f"SeedVR2 needed less memory, trying again (batch {nb})")
-    pngs = sorted((work / "frames").rglob("*.png"))
+            progress(0.0, f"SeedVR2 needed less memory, trying again (batch {nb})")
+    pngs = sorted(frames_dir.rglob("*.png"))
     if not pngs:
         raise RuntimeError("SeedVR2 finished but wrote no frames")
+    return pngs
+
+
+def run_seedvr2(src: Path, out: Path, work: Path, info: dict, w: int, h: int, fmt: str, progress, log, tile: int, batch: int) -> None:
+    cli = SEEDVR2_DIR / "inference_cli.py"
+    if not cli.exists():
+        raise RuntimeError("SeedVR2 is not installed on this server (start.sh installs it)")
+
+    # Faces first (quick): if there are any, the main pass gets a smaller share of the progress bar.
+    tracks = find_faces(src, info, log) if JOB.get("faces", FACES) else []
+    main_end = 0.7 if tracks else 0.9
+    pngs = seedvr2_frames(cli, src, work / "frames", info, w, h, span(progress, 0, main_end), log, tile, batch)
+
+    closeups: list[list[Path]] = []
+    for k, t in enumerate(tracks):
+        lo = main_end + (0.9 - main_end) * k / len(tracks)
+        hi = main_end + (0.9 - main_end) * (k + 1) / len(tracks)
+        stage = f"face {k + 1} of {len(tracks)}"
+        clip = work / f"face{k}.mp4"
+        faces.write_crop_video(src, info, t, clip)
+        cinfo = dict(info, width=faces.CROP_IN, height=faces.CROP_IN, frames=len(t.cx))
+        log.write(f"== Face {k + 1}: frames {t.start}-{t.end - 1}, {t.size.min():.0f} to {t.size.max():.0f} px\n")
+        cp = seedvr2_frames(cli, clip, work / f"face{k}", cinfo, faces.CROP_OUT, faces.CROP_OUT,
+                            lambda f, s, lo=lo, hi=hi, stage=stage: progress(lo + (hi - lo) * f, f"rebuilding {stage}"), log, faces.CROP_OUT, batch)
+        closeups.append(cp)
+
+    finish_frames(pngs, src, info, w, h, tracks, closeups, progress, log)
     mux_frames(str(pngs[0].parent / "*.png"), src, out, info, w, h, fmt, progress, log)
+
+
+def find_faces(src: Path, info: dict, log) -> list:
+    try:
+        dets = faces.detect(src, info["width"], info["height"], MODELS)
+        tracks = faces.build_tracks(dets)
+    except Exception as e:  # face recovery is a bonus: never fail the job over it
+        log.write(f"Face detection skipped: {e}\n")
+        return []
+    # Faces filling much of the frame need no close-up; SeedVR2 sees them well already.
+    tracks = [t for t in tracks if t.size.min() * CROP_FACTOR_LIMIT < min(info["width"], info["height"])][:MAX_FACES]
+    log.write(f"Faces to rebuild: {len(tracks)}\n")
+    log.flush()
+    return tracks
+
+
+def finish_frames(pngs: list[Path], src: Path, info: dict, w: int, h: int, tracks: list, closeups: list[list[Path]], progress, log) -> None:
+    """Rewrites the upscaled PNG frames in place: mixes the job's fidelity share of the plain
+    enlargement of the source in, then blends each rebuilt face over the frame."""
+    import cv2
+
+    fidelity = float(JOB.get("fidelity", FIDELITY))
+
+    if fidelity <= 0 and not tracks:
+        return
+    log.write(f"Mixing {fidelity:.0%} of the original back in; {len(tracks)} rebuilt faces\n")
+    log.flush()
+    sx, sy = w / info["width"], h / info["height"]
+    total = len(pngs)
+    for n, frame_src in enumerate(faces.read_frames(src, info["width"], info["height"])):
+        if n >= total:
+            break
+        img = cv2.imread(str(pngs[n]), cv2.IMREAD_COLOR)
+        if img.shape[1] != w or img.shape[0] != h:
+            img = cv2.resize(img, (w, h), interpolation=cv2.INTER_LANCZOS4)
+        if fidelity > 0:
+            plain = cv2.resize(frame_src, (w, h), interpolation=cv2.INTER_LANCZOS4)
+            img = cv2.addWeighted(img, 1 - fidelity, plain, fidelity, 0)
+        for t, cp in zip(tracks, closeups):
+            i = n - t.start
+            if 0 <= i < len(t.cx) and i < len(cp):
+                faces.paste(img, cv2.imread(str(cp[i]), cv2.IMREAD_COLOR), t, i, sx, sy)
+        cv2.imwrite(str(pngs[n]), img, [cv2.IMWRITE_PNG_COMPRESSION, 1])
+        if n % 10 == 0:
+            progress(0.9 + 0.05 * n / total, "blending faces" if tracks else "mixing in the original")
 
 
 def seedvr2_once(cli: Path, src: Path, frames_dir: Path, info: dict, w: int, h: int, progress, log, tile: int, batch: int, swap: int) -> None:
@@ -287,7 +361,7 @@ def seedvr2_once(cli: Path, src: Path, frames_dir: Path, info: dict, w: int, h: 
         sys.executable, str(cli), str(src),
         "--output", str(frames_dir), "--output_format", "png",
         "--model_dir", str(MODELS / "SEEDVR2"),
-        "--dit_model", SEEDVR2_MODEL,
+        "--dit_model", JOB.get("model", SEEDVR2_MODEL),
         "--resolution", str(min(w, h)), "--max_resolution", str(max(w, h)),
         "--batch_size", str(batch),
         "--color_correction", "lab",
@@ -453,9 +527,10 @@ def run_esrgan(src: Path, out: Path, info: dict, w: int, h: int, fmt: str, key: 
                 y = upscale_tiled(model, x, tile)
                 if (y.shape[3], y.shape[2]) != (w, h):
                     y = F.interpolate(y.float(), size=(h, w), mode="bicubic", antialias=True, align_corners=False)
-                if FIDELITY > 0 and key != "anime":
+                fidelity = float(JOB.get("fidelity", FIDELITY))
+                if fidelity > 0 and key != "anime":
                     plain = F.interpolate(x.float(), size=(h, w), mode="bicubic", align_corners=False)
-                    y = y.float() * (1 - FIDELITY) + plain * FIDELITY
+                    y = y.float() * (1 - fidelity) + plain * fidelity
                 y = (y.clamp(0, 1) * 255.0).round().to(torch.uint8)[0].permute(1, 2, 0).contiguous().cpu().numpy()
                 enc.stdin.write(y.tobytes())  # type: ignore[union-attr]
                 n += 1
