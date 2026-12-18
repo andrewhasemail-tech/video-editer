@@ -42,11 +42,21 @@ function args() {
   return o
 }
 
+// When the console that started this script goes away (a closed terminal or a background launch
+// whose pipe ends), writing to it fails with EPIPE. Electron would show that as a "JavaScript
+// error occurred" dialog and freeze the run while the pod keeps billing, so ignore console
+// write errors: trial.log still gets every line.
+for (const s of [process.stdout, process.stderr]) if (s) s.on('error', () => undefined)
+
 let logFile = null
 function say(t) {
   const line = `[${new Date().toISOString().slice(11, 19)}] ${t}`
-  console.log(line)
   if (logFile) fs.appendFileSync(logFile, line + '\n')
+  try {
+    console.log(line)
+  } catch {
+    // console gone; the line is already in trial.log
+  }
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 

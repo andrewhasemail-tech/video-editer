@@ -51,10 +51,19 @@ function args() {
 }
 
 let logFile = null
+// When the console that started this script goes away, writing to it fails with EPIPE, which
+// Electron shows as a "JavaScript error occurred" dialog that freezes the run while the pod keeps
+// billing. So console write errors are ignored: trial.log still gets every line.
+for (const s of [process.stdout, process.stderr]) if (s) s.on('error', () => undefined)
+
 function say(t) {
   const line = `[${new Date().toISOString().slice(11, 19)}] ${t}`
-  console.log(line)
   if (logFile) fs.appendFileSync(logFile, line + '\n')
+  try {
+    console.log(line)
+  } catch {
+    // console gone; the line is already in trial.log
+  }
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
