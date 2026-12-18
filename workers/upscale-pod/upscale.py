@@ -615,14 +615,16 @@ def finish_frames(pngs: list[Path], src: Path, info: dict, w: int, h: int, track
             img = cv2.addWeighted(img, 1 - fidelity, plain, fidelity, 0)
         if steadier:
             img = steadier(img, frame_src)
-        if anchors and photo > 0:
-            img = anchors.apply(img, n, photo, float(JOB.get("photo_sigma") or anchor.DETAIL_SIGMA))
         for t, cp in zip(tracks, closeups):
             i = n - t.start
             if 0 <= i < len(t.cx) and i < len(cp):
                 faces.paste(img, cv2.imread(str(cp[i]), cv2.IMREAD_COLOR), t, i, sx, sy)
         for keep in keeps:
             paste_keep(img, frame_src, keep, n, sx, sy)
+        # After the face windows, so the ground around a small face gets the picture's detail too;
+        # the face itself has moved since the picture, so it does not match and is left alone.
+        if anchors and photo > 0:
+            img = anchors.apply(img, n, photo, float(JOB.get("photo_sigma") or anchor.DETAIL_SIGMA))
         if sensor > 0:
             img = sensor_noise(img, sensor, n)
         cv2.imwrite(str(pngs[n]), img, [cv2.IMWRITE_PNG_COMPRESSION, 1])
