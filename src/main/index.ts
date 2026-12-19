@@ -878,22 +878,24 @@ function registerIpc(): void {
     const src = project.takePath(root, metaFor(root), sceneId, t)
     // Saved beside the take; a take approved meanwhile takes its 4K copy along (see approveTake).
     const tmpDest = cacheFile('mp4')
-    let from = src
+    await upscaler.upscale(src, tmpDest, file, sceneId, { ...(engine ? { engine } : {}), frames: await framePhotos(root, sceneId, t.shotId) })
+    let faceError = ''
     if ((await upscaler.settings()).fixFaces) {
-      // Faces first: the upscaler sharpens whatever it is given, a smeared face included.
+      // Faces after the upscale: at 4K a far-off face is three times as tall, so the redraw has
+      // room for eyes and a mouth, and nothing sharpens it afterwards. The worker cuts a window
+      // round the small-face stretch and puts it back (workers/face-refine-pod/window.py).
       const fixed = cacheFile('mp4')
       const status = (text: string): void => sendAll('upscaleProgress', { sceneId, key: file, text })
       try {
-        from = await faceRefiner.refine({ src, dest: fixed, ...(await facePhotos(root, sceneId, t.shotId)) }, file, status)
+        await faceRefiner.refine({ src: tmpDest, dest: fixed, ...(await facePhotos(root, sceneId, t.shotId)) }, file, status)
+        await fs.copyFile(fixed, tmpDest)
       } catch (e) {
+        // The 4K copy is paid for and good: keep it, and say the faces were left as they were.
+        faceError = e instanceof Error ? e.message : String(e)
+      } finally {
         status('')
-        throw e
+        await fs.rm(fixed, { force: true })
       }
-    }
-    try {
-      await upscaler.upscale(from, tmpDest, file, sceneId, { ...(engine ? { engine } : {}), frames: await framePhotos(root, sceneId, t.shotId) })
-    } finally {
-      if (from !== src) await fs.rm(from, { force: true })
     }
     return serial(root, async () => {
       const now = (await project.readTakes(root, metaFor(root), sceneId)).find((x) => x.file === file)
@@ -904,6 +906,7 @@ function registerIpc(): void {
       const dest = project.upscaledTakePath(root, metaFor(root), sceneId, now)
       await fs.copyFile(tmpDest, dest)
       await fs.rm(tmpDest, { force: true })
+      if (faceError && faceError !== 'Cancelled') throw new Error(`The 4K copy is saved, but its faces were not fixed. ${faceError}`)
       return withUrl(root, sceneId, await project.readTakes(root, metaFor(root), sceneId))
     })
   })

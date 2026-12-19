@@ -49,6 +49,7 @@ COMFY_URL = "http://127.0.0.1:8188"
 TOKEN = os.environ.get("FACEREFINE_TOKEN", "")
 IDLE_MINUTES = float(os.environ.get("FACEREFINE_IDLE_MINUTES", "20"))
 SELF_REF_MIN_PX = 100  # face height from which a still of the clip itself is a good reference
+BIG_WIDTH = 1920  # wider clips (upscaled takes) get the fix in a window round the small face
 COMFY_LOG = ROOT / "comfy.log"
 MODELS_READY = ROOT / "models.ready"
 
@@ -74,6 +75,11 @@ def comfy_up() -> bool:
 def fps_of(video: Path) -> str:
     r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=r_frame_rate", "-of", "csv=p=0", str(video)], capture_output=True, text=True)
     return r.stdout.strip() or "24"
+
+
+def width_of(video: Path) -> int:
+    r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width", "-of", "csv=p=0", str(video)], capture_output=True, text=True)
+    return int(r.stdout.strip() or 0)
 
 
 def has_audio(video: Path) -> bool:
@@ -124,10 +130,36 @@ def run_job(job: dict) -> None:
         prefix = f"sf_{jid}"
         params = dict(job.get("params") or {})
         detector_env = {**os.environ, "FACE_DETECTOR": str(COMFY / "models" / "ultralytics" / "bbox" / graph.DETECTOR)}
+        py, here = str(ROOT / "venv" / "bin" / "python"), Path(__file__).parent
+        full = COMFY / "input" / job["video"]  # the clip as sent
+        clip = job["video"]  # what the fix works on: the clip, or a window cut from it
+        plan = None
+        if width_of(full) > BIG_WIDTH and str(params.get("window", "auto")) != "off":
+            # An upscaled take: fix the small face at this size, in a window round it (window.py).
+            job.update(stage="finding the small face")
+            r = subprocess.run([py, str(here / "window.py"), str(full)], capture_output=True, text=True, env=detector_env)
+            plan = json.loads((r.stdout.strip().splitlines() or ["null"])[-1]) if r.returncode == 0 else None
+            with open(COMFY_LOG, "a") as lf:
+                lf.write(f"window: {plan} {r.stderr[-1500:] if r.returncode else ''}\n")
+            if r.returncode != 0:
+                raise RuntimeError("Finding the face failed: " + r.stderr[-1200:])
+            if plan is None:
+                # No stretch with a small face, or it travels too far for one window: nothing to fix.
+                shutil.copyfile(full, job_dir / "result.mp4")
+                job.update(state="done", stage="done", note="No small face to fix; the clip is unchanged")
+                return
+            clip = f"window_{jid}.mp4"
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(full), "-an",
+                            "-vf", f"select='between(n\\,{plan['start']}\\,{plan['end']})',setpts=N/FRAME_RATE/TB,crop={plan['w']}:{plan['h']}:{plan['x']}:{plan['y']}",
+                            "-c:v", "libx264", "-crf", "6", "-preset", "fast", "-pix_fmt", "yuv420p", str(COMFY / "input" / clip)], check=True)
+            # Sizes are in the clip's own pixels, and an upscaled face is three times a 720p one.
+            k = width_of(full) / 1280
+            for name, value in (("keep_from", 39.0), ("keep_to", 43.0), ("tiny_px", 14.0), ("face_px_small", 30.0), ("face_px_large", 120.0)):
+                params.setdefault(name, round(value * k, 1))
         pick = None
         if str(params.get("select", "biggest")) == "biggest":
             job.update(stage="finding the subject")
-            r = subprocess.run([str(ROOT / "venv" / "bin" / "python"), str(Path(__file__).parent / "pick.py"), str(COMFY / "input" / job["video"])],
+            r = subprocess.run([py, str(here / "pick.py"), str(COMFY / "input" / clip)],
                                capture_output=True, text=True, env=detector_env)
             pick = json.loads((r.stdout.strip().splitlines() or ["null"])[-1]) if r.returncode == 0 else None
             with open(COMFY_LOG, "a") as lf:
@@ -137,19 +169,21 @@ def run_job(job: dict) -> None:
         refs = list(job["refs"])
         # The clip's own clearest view of the subject is the best likeness there is: where the
         # picked face is big enough, a still of it becomes Picture 1 and any photos sent follow.
-        if pick and pick["height"] >= SELF_REF_MIN_PX and str(params.get("self_ref", "auto")) != "off":
+        # With a window, the clearest view is usually outside it (the close-up later in the shot), so it comes from the whole clip.
+        best, best_src = (plan["self_ref"], full) if plan and plan.get("self_ref") else (pick, COMFY / "input" / clip)
+        if best and best["height"] >= SELF_REF_MIN_PX and str(params.get("self_ref", "auto")) != "off":
             name = f"selfref_{jid}.png"
-            side = 3 * pick["height"]
-            crop = f"crop='min({side},iw)':'min({side},ih)':'max(0,min(iw-ow,{pick['X']}-ow/2))':'max(0,min(ih-oh,{pick['Y']}-oh/2))'"
-            subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(COMFY / "input" / job["video"]), "-vf", f"select=eq(n\\,{pick['frame_index']}),{crop}",
+            side = 3 * best["height"]
+            crop = f"crop='min({side},iw)':'min({side},ih)':'max(0,min(iw-ow,{best['X']}-ow/2))':'max(0,min(ih-oh,{best['Y']}-oh/2))'"
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(best_src), "-vf", f"select=eq(n\\,{best['frame_index']}),{crop},scale='min(1024,iw)':-2",
                             "-frames:v", "1", str(COMFY / "input" / name)], check=True)
             refs.insert(0, name)
             with open(COMFY_LOG, "a") as lf:
-                lf.write(f"self reference: frame {pick['frame_index']}, {side}px around the face\n")
+                lf.write(f"self reference: frame {best['frame_index']}, {side}px around the face\n")
         if not refs:
             raise RuntimeError("No picture of the face to copy from: the clip has no clear close view of the subject, so send a character photo")
         padded = f"padded_{jid}.mp4"
-        real_frames = pad_to_grid(COMFY / "input" / job["video"], COMFY / "input" / padded)
+        real_frames = pad_to_grid(COMFY / "input" / clip, COMFY / "input" / padded)
         g = graph.build(padded, refs, job["prompt"] or "The person in Picture 1", prefix, params)
         (job_dir / "prompt.json").write_text(json.dumps(g, indent=1))
         job.update(stage="generating")
@@ -167,19 +201,29 @@ def run_job(job: dict) -> None:
                     break
         job.update(stage="encoding")
         out_dir = COMFY / "output" / prefix
-        src = COMFY / "input" / job["video"]
+        src = COMFY / "input" / clip
         fps = fps_of(src)
         keep_from, keep_to = float(params.get("keep_from", 32)), float(params.get("keep_to", 42))
         tiny_px = float(params.get("tiny_px", graph.DEFAULTS["tiny_px"]))
         if keep_to > 0 or tiny_px > 0:
             job.update(stage="handing large faces back")
-            r = subprocess.run([str(ROOT / "venv" / "bin" / "python"), str(Path(__file__).parent / "fade.py"), str(src), str(out_dir), str(keep_from), str(keep_to), str(tiny_px)],
+            r = subprocess.run([py, str(here / "fade.py"), str(src), str(out_dir), str(keep_from), str(keep_to), str(tiny_px)],
                                capture_output=True, text=True, env=detector_env)
             with open(COMFY_LOG, "a") as lf:
                 lf.write(r.stdout + r.stderr[-3000:])
             if r.returncode != 0:
                 raise RuntimeError("fade step failed: " + r.stderr[-1500:])
-        encode(str(out_dir / "out_%05d_.png"), fps, job_dir / "result.mp4", src if has_audio(src) else None, real_frames)
+        if plan:
+            job.update(stage="putting the fixed face back")
+            for extra in sorted(out_dir.glob("out_*.png"))[real_frames:]:  # the padding frames
+                extra.unlink()
+            r = subprocess.run([py, str(here / "composite.py"), str(full), str(out_dir), json.dumps(plan), str(job_dir / "result.mp4")], capture_output=True, text=True)
+            with open(COMFY_LOG, "a") as lf:
+                lf.write(r.stdout + r.stderr[-3000:])
+            if r.returncode != 0:
+                raise RuntimeError("Putting the fixed face back failed: " + r.stderr[-1500:])
+        else:
+            encode(str(out_dir / "out_%05d_.png"), fps, job_dir / "result.mp4", src if has_audio(src) else None, real_frames)
         encode(str(out_dir / "crops_in_%05d_.png"), fps, job_dir / "crops_in.mp4", count=real_frames)
         encode(str(out_dir / "crops_out_%05d_.png"), fps, job_dir / "crops_out.mp4", count=real_frames)
         subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(job_dir / "crops_in.mp4"), "-i", str(job_dir / "crops_out.mp4"),

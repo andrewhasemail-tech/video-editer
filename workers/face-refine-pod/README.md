@@ -35,6 +35,18 @@ and fetch `/result` (the clip, source audio kept) and `/crops` (face crops befor
 from the body), `small_face`/`large_face` (multipliers at `face_px_small`/`face_px_large`),
 `confidence` (0.35, face detector threshold), `crop_factor`, `canvas`, `steps`, `seed`, `mask_dilation`, `feather`, `paste_region`, `tiny_px` (14: frames where no face is found are still fixed when the face would be under this height, so faces too small to detect get fixed while a head turned away is left alone; 0 turns that off), and `keep_from`/`keep_to` (32/42 px: faces this tall or taller fade back to the source clip, see `fade.py`; `keep_to=0` turns that off).
 
+## Upscaled clips
+
+A clip wider than 1920 px is treated as an upscaled take. A far-off face is three times as tall
+there, so the redraw has room for eyes and a mouth. `window.py` follows the subject, takes the
+longest stretch where the face is small (under 130 px at 3840 wide) and plans one fixed window
+round it (1280×720, or 1920×1080 when the face travels further). The fix runs on that window, with
+`keep_from`, `keep_to`, `tiny_px`, `face_px_small` and `face_px_large` scaled to the clip's width,
+and `composite.py` puts the fixed window back into the full clip with a soft rim and a short fade
+at the end of the stretch. The result is HEVC at the clip's own size. When no stretch has a small
+face, the clip comes back unchanged and the job carries a `note`. `params.window = "off"` runs
+the whole frame as before.
+
 ## Trying it
 
 From Story Creator's code folder on Windows (it uses Story Creator's saved RunPod key):
