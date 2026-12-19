@@ -15,6 +15,7 @@ takes the nearer one in time that still matches.
 
 prepare() runs once per job and writes the maps to disk; Anchors.apply() is called per frame.
 """
+import os
 from pathlib import Path
 
 import cv2
@@ -26,6 +27,10 @@ ERR_LO, ERR_HI = 9.0, 22.0  # colour difference (0-255, blurred) where a spot co
 STEP_LO, STEP_HI = 10.0, 28.0  # the same for one step of motion (frame to frame)
 CUT_SHARE = 0.2  # a step where less than this share of the frame follows the motion is a cut
 DETAIL_SIGMA = 5.0  # px at 3840 wide: detail finer than this comes from the picture
+STEADY_ERR = 0.8  # px at clip size: the background counts as one steady view when a single camera model places it this well
+FILL_REACH, FILL_MAX = 0.6, 0.1  # how far round a person the picture fills in: this share of the person's size, at most this share of the width
+FILL_LO, FILL_HI = 8.0, 22.0  # colour difference from the picture's background where a spot counts as background, and as the person
+FILL_LIKE = 60.0  # ... and only colours this near the person's own count as the person (hair, not a green smear)
 
 
 def _grid(w: int, h: int):
@@ -51,6 +56,135 @@ def _matching(warped_ref, frame):
     err = np.abs(_low(warped_ref) - _low(frame)).max(axis=2)
     err = cv2.GaussianBlur(err, (0, 0), 3)
     return np.clip(1 - (err - ERR_LO) / (ERR_HI - ERR_LO), 0, 1)
+
+
+def people_masks(frames, count: int, work: Path, log):
+    """How much of each pixel of each frame is a person (count, h, w, uint8), or None without the outline model."""
+    try:
+        from ultralytics import YOLO
+
+        path = os.environ.get("PERSON_SEG") or ""
+        if not path or not Path(path).exists():
+            from huggingface_hub import hf_hub_download
+
+            path = hf_hub_download("Bingsu/adetailer", "person_yolov8m-seg.pt")
+        model = YOLO(path)
+    except Exception as e:  # no model, no fill: the rest of the upscale is unchanged
+        log.write(f"No person outline model ({type(e).__name__}: {e}): the area round people is not filled from the pictures\n")
+        return None
+    h, w = frames.shape[1:3]
+    out = np.lib.format.open_memmap(work / "anchor_people.npy", mode="w+", dtype=np.uint8, shape=(count, h, w))
+    for n in range(count):
+        r = model(np.ascontiguousarray(frames[n]), conf=0.25, imgsz=max(640, (w + 31) // 32 * 32), verbose=False, retina_masks=True)[0]
+        out[n] = 0 if r.masks is None else (cv2.resize(r.masks.data.float().cpu().numpy().max(axis=0), (w, h)) * 255).astype(np.uint8)
+    return out
+
+
+def _plate(img, taken):
+    """The picture with its own people covered: smooth colour from round them, texture from beside them.
+    taken is the people mask at any size."""
+    if not taken.any():
+        return img
+    H, W = img.shape[:2]
+    k = W / taken.shape[1]
+    ys, xs = np.nonzero(taken)
+    bw = int(xs.max() + 1 - xs.min())
+    small = cv2.resize(img, (taken.shape[1], taken.shape[0]), interpolation=cv2.INTER_AREA)
+    low = cv2.inpaint(small, cv2.dilate(taken, np.ones((5, 5), np.uint8)) * 255, 7, cv2.INPAINT_TELEA)
+    low = cv2.GaussianBlur(cv2.resize(low, (W, H), interpolation=cv2.INTER_CUBIC).astype(np.float32), (0, 0), 2 * k)
+    full = img.astype(np.float32)
+    shift = int((bw + 14) * k) * (1 if xs.min() - bw - 14 >= 0 else -1)
+    fine = np.roll(full - cv2.GaussianBlur(full, (0, 0), 2 * k), shift, axis=1)
+    m = cv2.resize(cv2.dilate(taken, np.ones((5, 5), np.uint8)), (W, H), interpolation=cv2.INTER_NEAREST).astype(np.float32)
+    m = np.clip(cv2.GaussianBlur(m, (0, 0), 1.3 * k) * 1.5, 0, 1)[..., None]
+    return np.clip(full * (1 - m) + (low + fine) * m, 0, 255).astype(np.uint8)
+
+
+def _warp(M, x, y):
+    den = M[2, 0] * x + M[2, 1] * y + M[2, 2]
+    return ((M[0, 0] * x + M[0, 1] * y + M[0, 2]) / den).astype(np.float32), ((M[1, 0] * x + M[1, 1] * y + M[1, 2]) / den).astype(np.float32)
+
+
+def _fill(frames, img, order, maps, valid, people, work, log, name):
+    """A generator smears the ground round a fast mover, and that smear matches no picture, so it stays
+    soft. Where the background holds still enough for one camera model to place the picture (a locked
+    or gently moving camera), the picture itself shows what is behind the smear. Returns (plate, gain,
+    offset, models, weight): the picture with its people covered, its colour change to the clip, one
+    3x3 model per frame (NaN where there is none) and, per frame, how much of each pixel to take from
+    the picture: round the people only, and never the people themselves or their hair."""
+    h, w = frames.shape[1:3]
+    hw, hh = maps.shape[3], maps.shape[2]
+    own = order[0]
+    taken = cv2.dilate((people[own] > 25).astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15)))
+    small_person = float(taken.mean()) < 0.02  # a small figure can be covered over; behind a large one nothing is known
+    plate = _plate(img, taken) if small_person else img
+    hidden = None if small_person else cv2.GaussianBlur(taken.astype(np.float32), (0, 0), 3)
+    r, f0 = cv2.resize(img, (w, h), interpolation=cv2.INTER_AREA).astype(np.float32), frames[own].astype(np.float32)
+    gain = np.float32([float(f0[..., c].std()) / (float(r[..., c].std()) or 1.0) for c in range(3)])
+    offset = np.float32([float(f0[..., c].mean()) - gain[c] * float(r[..., c].mean()) for c in range(3)])
+    ref_c = np.clip(cv2.resize(plate, (w, h), interpolation=cv2.INTER_AREA).astype(np.float32) * gain + offset, 0, 255)
+    ref_soft = cv2.GaussianBlur(ref_c, (0, 0), 12)
+    models = np.full((len(frames), 3, 3), np.nan, np.float64)
+    weight = np.lib.format.open_memmap(work / f"anchor_{name}_fill.npy", mode="w+", dtype=np.uint8, shape=(len(frames), h, w))
+    weight[:] = 0
+    gx, gy = _grid(w, h)
+    sx, sy = _grid(hw, hh)
+    sx, sy = (sx + 0.5) * (w / hw) - 0.5, (sy + 0.5) * (h / hh) - 0.5
+    rng = np.random.default_rng(0)
+    prev, used = None, 0
+    for n in order:
+        a = people[n].astype(np.float32) / 255
+        area = float((a > 0.5).sum())
+        if area < 50:
+            prev = None
+            continue
+        away = cv2.dilate((cv2.resize(people[n], (hw, hh)) > 25).astype(np.uint8), np.ones((31, 31), np.uint8)) == 0
+        ok = (np.asarray(valid[n]) > 200) & away
+        if int(ok.sum()) < 0.2 * hw * hh:
+            prev = None
+            continue
+        pick = rng.choice(int(ok.sum()), min(6000, int(ok.sum())), replace=False)
+        src = np.stack([sx[ok][pick], sy[ok][pick]], 1)
+        dst = np.stack([maps[n, 0][ok][pick], maps[n, 1][ok][pick]], 1).astype(np.float32)
+        M, inl = cv2.findHomography(src, dst, cv2.RANSAC, 1.5)
+        if M is None or float(inl.mean()) < 0.85:
+            prev = None
+            continue
+        px, py = _warp(M, src[:, 0], src[:, 1])
+        if float(np.median(np.hypot(px - dst[:, 0], py - dst[:, 1]))) > STEADY_ERR:
+            prev = None
+            continue
+        mx, my = _warp(M, gx, gy)
+        fl = _low(frames[n], 2)
+        d = np.minimum(
+            np.abs(fl - cv2.remap(ref_soft, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)).max(axis=2),
+            np.abs(fl - _low(cv2.remap(ref_c, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE), 2)).max(axis=2)
+        )
+        own_px = fl[a > 0.9]
+        if len(own_px) > 50:  # the person's own colours: a spot far from all of them is not their hair
+            own_px = own_px[rng.choice(len(own_px), min(4000, len(own_px)), replace=False)].astype(np.float32)
+            _, _, cen = cv2.kmeans(own_px, min(6, len(own_px)), None, (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 20, 1.0), 2, cv2.KMEANS_PP_CENTERS)
+            far = np.min(np.stack([np.abs(fl - c).max(axis=2) for c in cen]), axis=0)
+            d = d * np.clip((FILL_LIKE - far) / (FILL_LIKE * 0.5), 0, 1)
+        reach = max(6.0, min(FILL_REACH * area**0.5, FILL_MAX * w))
+        k = int(reach)
+        zone = cv2.GaussianBlur(cv2.dilate((a > 0.1).astype(np.float32), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * k + 1, 2 * k + 1))), (0, 0), reach / 3)
+        person = np.maximum(cv2.GaussianBlur(cv2.dilate(a, np.ones((5, 5), np.uint8)), (0, 0), 1) * 1.4, (d - FILL_LO) / (FILL_HI - FILL_LO))
+        person = cv2.GaussianBlur(cv2.dilate(np.clip(person, 0, 1), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))), (0, 0), 1.2)
+        inside = ((mx > 1) & (mx < w - 2) & (my > 1) & (my < h - 2)).astype(np.float32)
+        wgt = np.clip(zone * 1.6, 0, 1) * (1 - person) * inside
+        if hidden is not None:
+            wgt *= 1 - np.clip(cv2.remap(hidden, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=1) * 2, 0, 1)
+        if prev is not None:
+            wgt = 0.5 * wgt + 0.5 * prev
+        prev = wgt
+        models[n] = M
+        weight[n] = np.clip(wgt * 255 + 0.5, 0, 255).astype(np.uint8)
+        used += 1
+    if not used:
+        return None
+    log.write(f"The area round people is filled from the {name} frame picture on {used} frames (steady background)\n")
+    return plate, gain, offset, models, weight
 
 
 def _fit(img, frame, log, name):
@@ -140,7 +274,7 @@ def _chain(frames, ref_small, order, dis, maps, valid, log, name):
     return True
 
 
-def prepare(src_frames, total: int, w: int, h: int, refs: dict, work: Path, log):
+def prepare(src_frames, total: int, w: int, h: int, refs: dict, work: Path, log, fill: bool = True):
     """refs maps "first" and/or "last" to picture files. Returns an Anchors, or None when no picture is usable.
     src_frames yields the clip's frames (BGR, w x h)."""
     pics, pending = {}, {}
@@ -167,7 +301,8 @@ def prepare(src_frames, total: int, w: int, h: int, refs: dict, work: Path, log)
         pics[name] = _fit(img, frames[0 if name == "first" else count - 1], log, name)
     hw, hh = w // 2, h // 2
     dis = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_MEDIUM)
-    out = {}
+    out, fills = {}, {}
+    people = people_masks(frames, count, work, log) if fill else None
     for name, img in pics.items():
         maps = np.lib.format.open_memmap(work / f"anchor_{name}_map.npy", mode="w+", dtype=np.float16, shape=(count, 2, hh, hw))
         valid = np.lib.format.open_memmap(work / f"anchor_{name}_valid.npy", mode="w+", dtype=np.uint8, shape=(count, hh, hw))
@@ -178,18 +313,24 @@ def prepare(src_frames, total: int, w: int, h: int, refs: dict, work: Path, log)
             share = [float(valid[n].mean()) / 255 for n in (order[0], order[len(order) // 2], order[-1])]
             log.write(f"Detail from the {name} frame picture ({img.shape[1]}x{img.shape[0]}): covers {share[0]:.0%} of its own frame, {share[1]:.0%} halfway, {share[2]:.0%} at the far end\n")
             out[name] = (img, maps, valid)
+            if people is not None:
+                got = _fill(frames[:count], img, order, maps, valid, people, work, log, name)
+                if got:
+                    fills[name] = got
         log.flush()
     del frames
     try:
         (work / "anchor_frames.npy").unlink()
     except OSError:
         pass
-    return Anchors(out, count, w, h) if out else None
+    return Anchors(out, count, w, h, fills) if out else None
 
 
 class Anchors:
-    def __init__(self, items: dict, count: int, w: int, h: int):
+    def __init__(self, items: dict, count: int, w: int, h: int, fills: dict | None = None):
         self.items, self.count, self.w, self.h = items, count, w, h
+        self.fills = fills or {}  # name -> (plate, gain, offset, models, weight), see _fill
+        self.plates = {}  # name -> the covered picture at output size, in the clip's colours
         self.detail = {}  # name -> the picture's fine detail at output size (float32), built on first use
         self.grid = None
 
@@ -224,10 +365,41 @@ class Anchors:
             acc += d * wgt[..., None]
             wsum += wgt
             cover = np.maximum(cover, vv)
-        if not cover.any():
+        if cover.any():
+            cur = img.astype(np.float32)
+            d_cur = cur - cv2.GaussianBlur(cur, (0, 0), sigma)
+            d_ref = acc / np.maximum(wsum, 1e-6)[..., None]
+            a = (np.clip(amount, 0, 1) * cover)[..., None]
+            img = np.clip(cur + a * (d_ref - d_cur) + 0.5, 0, 255).astype(np.uint8)
+        return self.fill(img, n, amount)
+
+    def fill(self, img, n: int, amount: float = 1.0):
+        """Returns frame n with the smeared area round its people taken from the pictures (see _fill)."""
+        if n >= self.count or not self.fills:
             return img
-        cur = img.astype(np.float32)
-        d_cur = cur - cv2.GaussianBlur(cur, (0, 0), sigma)
-        d_ref = acc / np.maximum(wsum, 1e-6)[..., None]
-        a = (np.clip(amount, 0, 1) * cover)[..., None]
-        return np.clip(cur + a * (d_ref - d_cur) + 0.5, 0, 255).astype(np.uint8)
+        H, W = img.shape[:2]
+        s = W / self.w
+        t = n / max(1, self.count - 1)
+        left = None
+        for name in sorted(self.fills, key=lambda k: t if k == "first" else 1 - t):  # the nearer picture first
+            plate, gain, offset, models, weight = self.fills[name]
+            wn = weight[n]
+            if np.isnan(models[n, 0, 0]) or int(wn.max()) < 3:
+                continue
+            ys, xs = np.nonzero(wn > 2)
+            x0, x1 = int(xs.min() * s), min(W, int((xs.max() + 1) * s) + 1)
+            y0, y1 = int(ys.min() * s), min(H, int((ys.max() + 1) * s) + 1)
+            if name not in self.plates:
+                self.plates[name] = np.clip(cv2.resize(plate, (W, H), interpolation=cv2.INTER_LANCZOS4).astype(np.float32) * gain + offset, 0, 255)
+            a = cv2.resize(wn.astype(np.float32) / 255, (W, H), interpolation=cv2.INTER_LINEAR)[y0:y1, x0:x1] * float(np.clip(amount, 0, 1))
+            if left is not None:
+                a = a * left[y0:y1, x0:x1]
+            gx, gy = np.meshgrid(np.arange(x0, x1, dtype=np.float32), np.arange(y0, y1, dtype=np.float32))
+            qx, qy = _warp(models[n], (gx + 0.5) / s - 0.5, (gy + 0.5) / s - 0.5)
+            pic = cv2.remap(self.plates[name], (qx + 0.5) * s - 0.5, (qy + 0.5) * s - 0.5, cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
+            img = img.copy()
+            img[y0:y1, x0:x1] = np.clip(img[y0:y1, x0:x1] * (1 - a[..., None]) + pic * a[..., None] + 0.5, 0, 255).astype(np.uint8)
+            if left is None:
+                left = np.ones((H, W), np.float32)
+            left[y0:y1, x0:x1] *= 1 - a
+        return img

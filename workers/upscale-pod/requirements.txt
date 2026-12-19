@@ -4,3 +4,4 @@ starlette>=0.40
 spandrel>=0.4
 numpy
 huggingface_hub[hf_transfer]
+ultralytics

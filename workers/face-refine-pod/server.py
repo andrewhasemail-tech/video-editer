@@ -225,7 +225,7 @@ def run_job(job: dict) -> None:
             job.update(stage="putting the fixed face back")
             for extra in sorted(out_dir.glob("out_*.png"))[real_frames:]:  # the padding frames
                 extra.unlink()
-            r = subprocess.run([py, str(here / "composite.py"), str(full), str(out_dir), json.dumps(plan), str(job_dir / "result.mp4")], capture_output=True, text=True)
+            r = subprocess.run([py, str(here / "composite.py"), str(full), str(out_dir), json.dumps({**plan, "blend": params.get("blend") or "sharper"}), str(job_dir / "result.mp4")], capture_output=True, text=True)
             with open(COMFY_LOG, "a") as lf:
                 lf.write(r.stdout + r.stderr[-3000:])
             if r.returncode != 0:

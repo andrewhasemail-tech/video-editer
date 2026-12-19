@@ -89,3 +89,11 @@ motion through the clip, and puts the picture's detail wherever it still matches
 not a frame of the clip is detected and left out. Job options: `photo_detail` (0 to 1, how much),
 `photo_sigma` (how fine, 5 px at 3840 wide by default), `steady` (0 to 0.95, carries the upscaler's
 own detail along the motion where no picture reaches; 0.75 when pictures are sent).
+
+Generators also smear the ground round a fast mover (a soft halo round a runner's head), and that
+smear matches no picture, so the step above leaves it soft. Where the background holds still enough
+for one camera model to place the picture (a locked or gently moving camera, checked per frame),
+`anchor.py` fills the area round each person from the picture itself: `person_yolov8m-seg.pt` finds
+the people, a small figure in the picture is covered over first, and anything in the person's own
+colours that differs from the picture's background (hair in motion) is left alone. Without the
+outline model, or when the camera moves too freely, nothing is filled. The log says which.
