@@ -3,9 +3,11 @@
 AI video is usually made from a first (and often a last) frame picture that is much sharper than
 the clip. An upscaler has to invent fine detail, and invents it again for every batch of frames,
 which shows as shimmer and a painted look. When the picture is available there is nothing to
-invent: this module follows the motion through the clip (optical flow at source size, chained
-frame to frame), so for every pixel of every frame it knows where that spot is in the picture,
-and puts the picture's own fine detail there. The detail is the same from frame to frame, moved
+invent: this module lays the picture over every frame (one camera model per frame, found against
+the picture itself so a long zoom or push in does not drift, plus a small smooth correction), so
+for every pixel of every frame it knows where that spot is in the picture, and puts the picture's
+own fine detail there. The picture is kept at up to eight times the clip's size and read at the
+size each frame needs, so a 4K still keeps giving real detail deep into a zoom. The detail is the same from frame to frame, moved
 with the image, so it cannot shimmer.
 
 Only fine detail is taken (what the clip is too small to hold). Colour, light and shapes stay the
@@ -26,6 +28,8 @@ MIN_START = 0.35  # share of the frame the picture must match on its own frame, 
 ERR_LO, ERR_HI = 9.0, 22.0  # colour difference (0-255, blurred) where a spot counts as matching, and as not
 STEP_LO, STEP_HI = 10.0, 28.0  # the same for one step of motion (frame to frame)
 CUT_SHARE = 0.2  # a step where less than this share of the frame follows the motion is a cut
+GAIN_LO, GAIN_HI = 1.1, 1.5  # a picture is used where it is this much finer than the clip's frame (a zoom in outgrows it)
+FIT_MAX, FIT_WIDE = 8.0, 10240  # a picture is kept at up to this many times the clip's size, and at most this wide
 DETAIL_SIGMA = 5.0  # px at 3840 wide: detail finer than this comes from the picture
 STEADY_ERR = 0.8  # px at clip size: the background counts as one steady view when a single camera model places it this well
 FILL_REACH, FILL_MAX = 0.6, 0.1  # how far round a person the picture fills in: this share of the person's size, at most this share of the width
@@ -243,15 +247,20 @@ def _fit(img, frame, log, name):
             M, inl = cv2.estimateAffinePartial2D(src, dst, method=cv2.RANSAC, ransacReprojThreshold=4.0)
             if M is not None and int(inl.sum()) >= 20:
                 scale = float(np.hypot(M[0, 0], M[1, 0]))  # picture px per clip px
-                gain = min(3.0, scale)
+                gain = min(FIT_MAX, scale, FIT_WIDE / w)
                 if gain < MIN_GAIN:
-                    return img
+                    return img, None
                 # frame px (at gain x) -> picture px
                 A = M.copy()
                 A[:, :2] /= gain
-                out = cv2.warpAffine(img, A, (int(round(w * gain)), int(round(h * gain))), flags=cv2.INTER_LANCZOS4 | cv2.WARP_INVERSE_MAP, borderMode=cv2.BORDER_REPLICATE)
+                size = (int(round(w * gain)), int(round(h * gain)))
+                out = cv2.warpAffine(img, A, size, flags=cv2.INTER_LANCZOS4 | cv2.WARP_INVERSE_MAP, borderMode=cv2.BORDER_REPLICATE)
+                # An upright picture reaches only a strip of a wide frame: which part of the frame it really shows.
+                B = M.copy()
+                B[:, :2] *= w / 320
+                have = cv2.warpAffine(np.full(img.shape[:2], 255, np.uint8), B, (320, int(round(320 * h / w))), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
                 log.write(f"The {name} picture sits in its frame at {scale:.2f}x ({int(inl.sum())} matching points)\n")
-                return out
+                return out, have
     except cv2.error:
         pass
     ar = img.shape[1] / img.shape[0]
@@ -264,50 +273,114 @@ def _fit(img, frame, log, name):
             nh = int(round(img.shape[1] * h / w))
             y0 = (img.shape[0] - nh) // 2
             img = img[y0 : y0 + nh]
-    return img
+    return img, None
 
 
-def _chain(frames, ref_small, order, dis, maps, valid, log, name):
-    """Walks the clip from the picture's own frame outwards. maps[n] (2, h/2, w/2, float16) gets, for
-    each pixel of frame n, where that spot is in the picture; valid[n] (h/2, w/2, uint8) how far to trust it."""
+def _levels(canvas):
+    """The picture at full, half, quarter... size, so a far view of it is read without shimmer."""
+    out = [canvas]
+    while out[-1].shape[1] > 1600:
+        out.append(cv2.resize(out[-1], None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA))
+    return out
+
+
+def _level(levels, per_px: float):
+    """(image, scale) of the level to read when one output pixel spans per_px pixels of the full picture."""
+    n = int(np.clip(np.floor(np.log2(max(per_px, 1.0))), 0, len(levels) - 1))
+    return levels[n], 0.5**n
+
+
+def _render(levels, c: float, H, w: int, h: int):
+    """The picture as a frame would see it. H takes a frame pixel to its place in the picture at clip size;
+    c is the picture's size over the clip's."""
+    lv, f = _level(levels, c * float(abs(np.linalg.det(H[:2, :2]))) ** 0.5)
+    k = c * f
+    S = np.float64([[k, 0, 0.5 * k - 0.5], [0, k, 0.5 * k - 0.5], [0, 0, 1]])
+    return cv2.warpPerspective(lv, S @ H, (w, h), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP, borderMode=cv2.BORDER_REPLICATE)
+
+
+def _follow(frames, canvas, have, order, dis, maps, valid, log, name):
+    """Lays the picture over every frame: one camera model per frame (a zoom, a pan, a push in), found
+    against the picture itself and not against the frame before, so nothing drifts over a long move, then
+    a small smooth correction for what a single model cannot hold (the side of a building). maps[n]
+    (2, h/2, w/2) gets, for each pixel of frame n, where that spot is in the picture at clip size;
+    valid[n] (h/2, w/2, uint8) how far to trust it."""
     h, w = frames.shape[1:3]
+    hw, hh = maps.shape[3], maps.shape[2]
+    c = canvas.shape[1] / w
+    levels = _levels(canvas)
     gx, gy = _grid(w, h)
+    have = np.full((h, w), 1, np.float32) if have is None else cv2.resize(have, (w, h), interpolation=cv2.INTER_LINEAR).astype(np.float32) / 255
     first = frames[order[0]]
-    ref_c = _match_colour(ref_small, first)
-    gray = cv2.cvtColor(first, cv2.COLOR_BGR2GRAY)
-    f = dis.calc(gray, cv2.cvtColor(ref_c.astype(np.uint8), cv2.COLOR_BGR2GRAY), None)
-    mx, my = gx + f[..., 0], gy + f[..., 1]
-    alive = np.ones((h, w), np.float32)
-    start = float(_matching(cv2.remap(ref_c, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE), first).mean())
-    if start < MIN_START:
-        log.write(f"The {name} picture matches only {start:.0%} of its frame: not used\n")
+    small = cv2.resize(levels[-1], (w, h), interpolation=cv2.INTER_AREA).astype(np.float32)
+    m = have > 0.9
+    if int(m.sum()) < 0.05 * w * h:
+        log.write(f"The {name} picture reaches too little of its frame: not used\n")
         return False
-    prev_gray, shown = gray, None
+    f0 = first.astype(np.float32)
+    gain = np.float32([float(f0[..., i][m].std()) / (float(small[..., i][m].std()) or 1.0) for i in range(3)])
+    offset = np.float32([float(f0[..., i][m].mean()) - gain[i] * float(small[..., i][m].mean()) for i in range(3)])
+    H = np.eye(3)
+    pick = (slice(4, None, 8), slice(4, None, 8))
+    px0, py0 = gx[pick].ravel(), gy[pick].ravel()
+    prev_gray, shown, done = None, None, 0
     for k, n in enumerate(order):
         frame = frames[n]
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
         if k:
-            f = dis.calc(gray, prev_gray, None)  # for each pixel of this frame, where it was in the one before
-            px, py = gx + f[..., 0], gy + f[..., 1]
-            back = cv2.remap(prev_gray, px, py, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+            f = dis.calc(gray, prev_gray, None)
+            back = cv2.remap(prev_gray, gx + f[..., 0], gy + f[..., 1], cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
             err = cv2.GaussianBlur(cv2.absdiff(back, gray).astype(np.float32), (0, 0), 2)
-            step = np.clip(1 - (err - STEP_LO) / (STEP_HI - STEP_LO), 0, 1)
-            if float(step.mean()) < CUT_SHARE:
+            if float(np.clip(1 - (err - STEP_LO) / (STEP_HI - STEP_LO), 0, 1).mean()) < CUT_SHARE:
                 log.write(f"The {name} picture is followed up to a cut at frame {n}\n")
                 break
-            mx = cv2.remap(mx, px, py, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
-            my = cv2.remap(my, px, py, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
-            alive = cv2.remap(alive, px, py, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0) * step
+        lost = False
+        for _ in range(3):
+            pred = np.clip(_render(levels, c, H, w, h).astype(np.float32) * gain + offset, 0, 255)
+            f = dis.calc(gray, cv2.cvtColor(pred.astype(np.uint8), cv2.COLOR_BGR2GRAY), None)
+            seen = cv2.warpPerspective(have, H, (w, h), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+            ok = (_matching(cv2.remap(pred, gx + f[..., 0], gy + f[..., 1], cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE), frame) * seen)[pick].ravel() > 0.6
+            if int(ok.sum()) < 150:
+                lost = True
+                break
+            qx, qy = _warp(H, px0[ok] + f[pick][..., 0].ravel()[ok], py0[ok] + f[pick][..., 1].ravel()[ok])
+            Hn, inl = cv2.findHomography(np.stack([px0[ok], py0[ok]], 1), np.stack([qx, qy], 1).astype(np.float32), cv2.RANSAC, 2.5)
+            if Hn is None or float(inl.mean()) < 0.25:
+                lost = True
+                break
+            moved = float(np.abs(f[pick].reshape(-1, 2)[ok][inl.ravel() > 0]).mean())
+            H = Hn
+            if moved < 0.15:
+                break
+        if lost:
+            log.write(f"The {name} picture is followed up to frame {n}, where the view no longer lines up with it\n")
+            break
+        pred = np.clip(_render(levels, c, H, w, h).astype(np.float32) * gain + offset, 0, 255)
+        f = dis.calc(gray, cv2.cvtColor(pred.astype(np.uint8), cv2.COLOR_BGR2GRAY), None)
+        now = _matching(cv2.remap(pred, gx + f[..., 0], gy + f[..., 1], cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE), frame)
+        # The correction is kept smooth and only where it found a match: a jittery one bends straight lines.
+        fx = cv2.GaussianBlur(f[..., 0] * now, (0, 0), 5) / (cv2.GaussianBlur(now, (0, 0), 5) + 1e-3)
+        fy = cv2.GaussianBlur(f[..., 1] * now, (0, 0), 5) / (cv2.GaussianBlur(now, (0, 0), 5) + 1e-3)
+        mx, my = _warp(H, gx + fx, gy + fy)
+        mx, my = mx.astype(np.float32), my.astype(np.float32)
         inside = ((mx > 1) & (mx < w - 2) & (my > 1) & (my < h - 2)).astype(np.float32)
-        now = _matching(cv2.remap(ref_c, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE), frame) * alive * inside
-        # Trust changes slowly along the motion, so a spot does not flip between the picture and the upscale.
-        shown = now if shown is None else np.minimum(now + 0.15, 0.7 * cv2.remap(shown, px, py, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0) + 0.3 * now)
-        hw, hh = maps.shape[3], maps.shape[2]
+        seen = cv2.remap(have, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+        # How many of the picture's pixels each pixel of this frame gets: after a zoom in, fewer than its own.
+        finer = c * float(abs(np.linalg.det(H[:2, :2]))) ** 0.5
+        now = now * inside * seen * float(np.clip((finer - GAIN_LO) / (GAIN_HI - GAIN_LO), 0, 1))
+        # Trust changes slowly, so a spot does not flip between the picture and the upscale.
+        shown = now if shown is None else np.minimum(now + 0.15, 0.7 * shown + 0.3 * now)
+        if k == 0:
+            start = float(now.sum()) / max(float((inside * seen).sum()), 0.1 * w * h)
+            if start < MIN_START:
+                log.write(f"The {name} picture matches only {start:.0%} of the part of its frame it reaches: not used\n")
+                return False
         maps[n, 0] = cv2.resize(mx, (hw, hh), interpolation=cv2.INTER_AREA)
         maps[n, 1] = cv2.resize(my, (hw, hh), interpolation=cv2.INTER_AREA)
         valid[n] = np.clip(cv2.resize(shown, (hw, hh), interpolation=cv2.INTER_AREA) * 255, 0, 255).astype(np.uint8)
         prev_gray = gray
-    return True
+        done += 1
+    return done > 0
 
 
 def prepare(src_frames, total: int, w: int, h: int, refs: dict, work: Path, log, fill: bool = True):
@@ -339,13 +412,13 @@ def prepare(src_frames, total: int, w: int, h: int, refs: dict, work: Path, log,
     dis = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_MEDIUM)
     out, fills = {}, {}
     people = people_masks(frames, count, work, log) if fill else None
-    for name, img in pics.items():
-        maps = np.lib.format.open_memmap(work / f"anchor_{name}_map.npy", mode="w+", dtype=np.float16, shape=(count, 2, hh, hw))
+    for name, (img, have) in pics.items():
+        maps = np.lib.format.open_memmap(work / f"anchor_{name}_map.npy", mode="w+", dtype=np.float32, shape=(count, 2, hh, hw))
         valid = np.lib.format.open_memmap(work / f"anchor_{name}_valid.npy", mode="w+", dtype=np.uint8, shape=(count, hh, hw))
         valid[:] = 0
         order = list(range(count)) if name == "first" else list(range(count - 1, -1, -1))
         small = cv2.resize(img, (w, h), interpolation=cv2.INTER_AREA)
-        if _chain(frames, small, order, dis, maps, valid, log, name):
+        if _follow(frames, img, have, order, dis, maps, valid, log, name):
             share = [float(valid[n].mean()) / 255 for n in (order[0], order[len(order) // 2], order[-1])]
             log.write(f"Detail from the {name} frame picture ({img.shape[1]}x{img.shape[0]}): covers {share[0]:.0%} of its own frame, {share[1]:.0%} halfway, {share[2]:.0%} at the far end\n")
             out[name] = (img, maps, valid)
@@ -371,14 +444,22 @@ class Anchors:
         self.items, self.count, self.w, self.h = items, count, w, h
         self.fills = fills or {}  # name -> (plate, gain, offset, models, weight), see _fill
         self.plates = {}  # name -> the covered picture at output size, in the clip's colours
-        self.detail = {}  # name -> the picture's fine detail at output size (float32), built on first use
+        self.levels = {}  # name -> the picture at full, half, quarter... size, built on first use
         self.grid = None
 
-    def _detail(self, name: str, W: int, H: int, sigma: float):
-        if self.detail.get(name, (0, None))[0] != sigma:
-            big = cv2.resize(self.items[name][0], (W, H), interpolation=cv2.INTER_LANCZOS4).astype(np.float32)
-            self.detail[name] = (sigma, big - cv2.GaussianBlur(big, (0, 0), sigma))
-        return self.detail[name][1]
+    def _picture(self, name: str, n: int, W: int, H: int):
+        """The picture laid over frame n at output size (float32), read at the size that suits how far
+        the frame has zoomed, so a 4K still keeps giving real detail deep into a zoom."""
+        img, maps, _ = self.items[name]
+        if name not in self.levels:
+            self.levels[name] = _levels(img)
+        c = img.shape[1] / self.w
+        mx = cv2.resize(np.asarray(maps[n, 0], np.float32), (W, H), interpolation=cv2.INTER_LINEAR)
+        my = cv2.resize(np.asarray(maps[n, 1], np.float32), (W, H), interpolation=cv2.INTER_LINEAR)
+        step = float(np.median(np.abs(np.diff(mx[:: H // 8 or 1], axis=1)))) + float(np.median(np.abs(np.diff(my[:, :: W // 8 or 1], axis=0))))
+        lv, f = _level(self.levels[name], c * step / 2)  # picture pixels per output pixel
+        k = c * f
+        return cv2.remap(lv, (mx + 0.5) * k - 0.5, (my + 0.5) * k - 0.5, cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE).astype(np.float32)
 
     def apply(self, img, n: int, amount: float = 1.0, detail_sigma: float = DETAIL_SIGMA):
         """Returns frame n (the upscaled BGR image) with the pictures' fine detail where they match."""
@@ -386,21 +467,19 @@ class Anchors:
             return img
         H, W = img.shape[:2]
         sigma = detail_sigma * W / 3840
-        sx, sy = W / self.w, H / self.h
         acc = np.zeros((H, W, 3), np.float32)
         wsum = np.zeros((H, W), np.float32)
         cover = np.zeros((H, W), np.float32)
         for name, (_, maps, valid) in self.items.items():
             v = valid[n]
-            if not v.any():
+            if int(v.max()) < 8:
                 continue
             # Nearer in time counts for more; the fourth power makes each spot take one picture, not a blur of two.
             t = n / max(1, self.count - 1)
             near = (1 - t) if name == "first" else t
             vv = cv2.resize(v.astype(np.float32) / 255, (W, H), interpolation=cv2.INTER_LINEAR)
-            mx = cv2.resize(maps[n, 0].astype(np.float32), (W, H), interpolation=cv2.INTER_LINEAR) * sx
-            my = cv2.resize(maps[n, 1].astype(np.float32), (W, H), interpolation=cv2.INTER_LINEAR) * sy
-            d = cv2.remap(self._detail(name, W, H, sigma), mx, my, cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
+            pic = self._picture(name, n, W, H)
+            d = pic - cv2.GaussianBlur(pic, (0, 0), sigma)
             wgt = (vv * (0.15 + near)) ** 4
             acc += d * wgt[..., None]
             wsum += wgt
