@@ -39,12 +39,14 @@ from the body), `small_face`/`large_face` (multipliers at `face_px_small`/`face_
 
 A clip wider than 1920 px is treated as an upscaled take. A far-off face is three times as tall
 there, so the redraw has room for eyes and a mouth. `window.py` follows the subject, takes the
-longest stretch where the face is small (under 130 px at 3840 wide) and plans one fixed window
+longest stretch where the face is small (under 240 px at 3840 wide, never across a cut) and plans one fixed window
 round it (1280×720, or 1920×1080 when the face travels further). The fix runs on that window, with
 `keep_from`, `keep_to`, `tiny_px`, `face_px_small` and `face_px_large` scaled to the clip's width,
 and `composite.py` puts the fixed window back into the full clip with a soft rim and a short fade
 at the end of the stretch. The result is HEVC at the clip's own size. When no stretch has a small
-face, the clip comes back unchanged and the job carries a `note`. `params.window = "off"` runs
+face, the clip comes back unchanged and the job carries a `note`. In this mode the whole redrawn area round the head is pasted back (`paste_region=full_crop`,
+`feather=60`), not only the face: a generator smears the background next to someone who moves
+fast, and beside a sharp upscale that shows as a soft patch following their head and hair. `params.window = "off"` runs
 the whole frame as before.
 
 ## Trying it
