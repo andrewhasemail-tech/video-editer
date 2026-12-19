@@ -97,3 +97,11 @@ for one camera model to place the picture (a locked or gently moving camera, che
 the people, a small figure in the picture is covered over first, and anything in the person's own
 colours that differs from the picture's background (hair in motion) is left alone. Without the
 outline model, or when the camera moves too freely, nothing is filled. The log says which.
+
+## People are never blurrier than the source
+
+SeedVR2 reads a fast-moving person's motion as blur and smooths their face and hair, most of all
+in rebuild mode, and leaves a soft halo round them. `NoAddedBlur` in `upscale.py` finds each person
+(`person_yolov8m-seg.pt`) and, on and just round them, puts the plain enlargement of the source back
+wherever the upscaled frame holds less detail than the source frame did. `guard=0` on a job, or
+`UPSCALE4K_GUARD=0`, turns it off.

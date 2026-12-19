@@ -58,8 +58,8 @@ def _matching(warped_ref, frame):
     return np.clip(1 - (err - ERR_LO) / (ERR_HI - ERR_LO), 0, 1)
 
 
-def people_masks(frames, count: int, work: Path, log):
-    """How much of each pixel of each frame is a person (count, h, w, uint8), or None without the outline model."""
+def people_model(log):
+    """The person outline model (person_yolov8m-seg.pt), or None when it cannot be loaded."""
     try:
         from ultralytics import YOLO
 
@@ -68,15 +68,30 @@ def people_masks(frames, count: int, work: Path, log):
             from huggingface_hub import hf_hub_download
 
             path = hf_hub_download("Bingsu/adetailer", "person_yolov8m-seg.pt")
-        model = YOLO(path)
-    except Exception as e:  # no model, no fill: the rest of the upscale is unchanged
-        log.write(f"No person outline model ({type(e).__name__}: {e}): the area round people is not filled from the pictures\n")
+        return YOLO(path)
+    except Exception as e:  # no model: the steps that need people are skipped, the rest of the upscale is unchanged
+        log.write(f"No person outline model ({type(e).__name__}: {e}): steps that need people's outlines are skipped\n")
+        return None
+
+
+def person_mask(model, frame):
+    """How much of each pixel of a frame is a person (h, w, uint8)."""
+    h, w = frame.shape[:2]
+    r = model(np.ascontiguousarray(frame), conf=0.25, imgsz=max(640, (w + 31) // 32 * 32), verbose=False, retina_masks=True)[0]
+    if r.masks is None:
+        return np.zeros((h, w), np.uint8)
+    return (cv2.resize(r.masks.data.float().cpu().numpy().max(axis=0), (w, h)) * 255).astype(np.uint8)
+
+
+def people_masks(frames, count: int, work: Path, log):
+    """How much of each pixel of each frame is a person (count, h, w, uint8), or None without the outline model."""
+    model = people_model(log)
+    if model is None:
         return None
     h, w = frames.shape[1:3]
     out = np.lib.format.open_memmap(work / "anchor_people.npy", mode="w+", dtype=np.uint8, shape=(count, h, w))
     for n in range(count):
-        r = model(np.ascontiguousarray(frames[n]), conf=0.25, imgsz=max(640, (w + 31) // 32 * 32), verbose=False, retina_masks=True)[0]
-        out[n] = 0 if r.masks is None else (cv2.resize(r.masks.data.float().cpu().numpy().max(axis=0), (w, h)) * 255).astype(np.uint8)
+        out[n] = person_mask(model, frames[n])
     return out
 
 

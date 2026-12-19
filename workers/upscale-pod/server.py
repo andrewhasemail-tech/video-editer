@@ -19,6 +19,7 @@ Every request needs "Authorization: Bearer <UPSCALE4K_TOKEN>".
                                  input_noise, latent_noise  optional, 0 to 1: make SeedVR2 redraw more texture
                                  pre_scale  optional, 0.25 to 1: shrink SeedVR2's input so it rebuilds more
                                  rebuild  optional, 0 or 1: redraw detail everywhere but keep small faces faithful
+                                 guard    optional, 0 or 1 (default 1): keep people at least as sharp as the source
                                  bg_fidelity  optional, 0 to 1: with rebuild, the share of the original kept outside small faces
                                  sensor  optional, 0 to 2: fine camera noise added at the end
                                  steady  optional, 0 to 0.95: carry redrawn detail along the motion so it does not shimmer
@@ -178,6 +179,7 @@ async def create_job(
     bg_fidelity: float = 0,
     sensor: float = 0,
     steady: float = 0,
+    guard: int = -1,
     overlap: int = 0,
     photo_detail: float = -1,
     photo_sigma: float = 0,
@@ -219,7 +221,7 @@ async def create_job(
                     "input_noise": min(1.0, max(0.0, input_noise)) or None, "latent_noise": min(1.0, max(0.0, latent_noise)) or None,
                     "pre_scale": pre_scale if 0.25 <= pre_scale < 1 else None, "rebuild": bool(rebuild) if rebuild >= 0 else None,
                     "bg_fidelity": min(1.0, max(0.0, bg_fidelity)) or None, "sensor": min(2.0, max(0.0, sensor)) or None,
-                    "steady": min(0.95, max(0.0, steady)) or None, "overlap": min(16, max(0, overlap)) or None,
+                    "steady": min(0.95, max(0.0, steady)) or None, "guard": guard if guard >= 0 else None, "overlap": min(16, max(0, overlap)) or None,
                     "photo_detail": min(1.0, photo_detail) if photo_detail >= 0 else None, "photo_sigma": min(20.0, max(0.0, photo_sigma)) or None,
                     "cq": min(30, max(10, cq)) if cq else None,
                     "ref_first": ref_file(ref_first), "ref_last": ref_file(ref_last)},
