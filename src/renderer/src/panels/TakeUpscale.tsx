@@ -61,6 +61,11 @@ export function TakeUpscale({ root, sceneId, take, onTakes }: { root: string; sc
     } catch (e) {
       const msg = errText(e)
       if (msg !== 'Cancelled') setError(msg)
+      // A failed face fix still leaves the 4K copy saved.
+      void window.storyframe
+        .listTakes(root, sceneId)
+        .then(onTakes)
+        .catch(() => undefined)
     } finally {
       setBusy(false)
       setStatus(null)
@@ -94,7 +99,7 @@ export function TakeUpscale({ root, sceneId, take, onTakes }: { root: string; sc
         <div className="row">
           <button
             className="btn small"
-            title="Makes a 3840×2160 copy of this take on your RunPod GPU and saves it next to the take as _4k.mp4. Starts the GPU if it is stopped, and stops it again when done."
+            title="Makes a 3840×2160 copy of this take on your RunPod GPU and saves it next to the take as _4k.mp4. Starts the GPU if it is stopped, and stops it again when done. With Fix faces ticked in Settings, small faces are then redrawn at 4K size."
             onClick={() => void start()}
           >
             Upscale to 4K
@@ -143,6 +148,16 @@ export function TakeUpscale({ root, sceneId, take, onTakes }: { root: string; sc
                 </option>
               ))}
             </select>
+          </label>
+          <label className="small row">
+            <input
+              type="checkbox"
+              checked={setup.fixFaces}
+              disabled={!setup.hasRunpodKey}
+              title="After the upscale, redraws small, smeared faces at 4K size from the clip's own close view of the person (or the shot's character photos). Rents a second GPU for about 10 minutes and deletes it when done. Needs your RunPod API key."
+              onChange={(e) => void window.storyframe.upscaleUpdateSettings({ fixFaces: e.target.checked }).then(setSetup)}
+            />
+            Fix faces
           </label>
           <div className="row">
             <button className="btn small primary" title="Save the pod id and password" onClick={() => void saveSetup()}>

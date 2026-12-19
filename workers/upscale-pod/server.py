@@ -13,6 +13,21 @@ Every request needs "Authorization: Bearer <UPSCALE4K_TOKEN>".
                                  fmt     mp4-hevc | mp4-h264 | mov-prores
                                  tile    optional, SeedVR2 VAE tile size in px (default 1024)
                                  batch   optional, SeedVR2 frames per batch, 4n+1
+                                 fidelity optional, 0 to 1: share of the plain enlargement mixed in
+                                 faces   optional, 0 or 1: rebuild small faces from close-ups
+                                 demesh  optional, 0 or 1: remove a generator's mesh pattern first (default 1)
+                                 input_noise, latent_noise  optional, 0 to 1: make SeedVR2 redraw more texture
+                                 pre_scale  optional, 0.25 to 1: shrink SeedVR2's input so it rebuilds more
+                                 rebuild  optional, 0 or 1: redraw detail everywhere but keep small faces faithful
+                                 bg_fidelity  optional, 0 to 1: with rebuild, the share of the original kept outside small faces
+                                 sensor  optional, 0 to 2: fine camera noise added at the end
+                                 steady  optional, 0 to 0.95: carry redrawn detail along the motion so it does not shimmer
+                                 overlap  optional, 1 to 16: frames shared by neighbouring SeedVR2 batches
+                                 photo_detail  optional, 0 to 1: how much fine detail to take from frame pictures sent with the clip
+                                               (attached pictures named ref_first.* and ref_last.* in a .mkv)
+                                 cq  optional, 10 to 30: HEVC quality (lower keeps more fine texture, bigger file; 19 by default)
+                                 photo_sigma  optional, 2 to 20: detail finer than this many px (at 3840 wide) comes from the pictures
+                                 model   optional, a SeedVR2 model file (e.g. seedvr2_ema_3b_fp16.safetensors)
                                  -> the job (below)
   GET    /jobs                   [job, ...]
   GET    /jobs/{id}              {"id", "filename", "state", "progress" (0 to 1), "stage", "error", ...}
@@ -45,6 +60,7 @@ import upscale
 
 ROOT = Path(os.environ.get("UPSCALE4K_ROOT", "/workspace/upscale4k"))
 JOBS = ROOT / "jobs"
+REFS = ROOT / "refs"  # frame pictures sent ahead of a job (POST /refs)
 TOKEN = os.environ.get("UPSCALE4K_TOKEN", "")
 IDLE_STOP_MINUTES = float(os.environ.get("UPSCALE4K_IDLE_STOP_MINUTES", "30"))
 # "stop" keeps the pod for Upscale4K.exe to start again; "terminate" deletes it (pods Story Creator rents)
@@ -152,6 +168,23 @@ async def create_job(
     fmt: str = "mp4-hevc",
     tile: int = 0,
     batch: int = 0,
+    fidelity: float = -1,
+    faces: int = -1,
+    demesh: int = -1,
+    input_noise: float = 0,
+    latent_noise: float = 0,
+    pre_scale: float = 1,
+    rebuild: int = -1,
+    bg_fidelity: float = 0,
+    sensor: float = 0,
+    steady: float = 0,
+    overlap: int = 0,
+    photo_detail: float = -1,
+    photo_sigma: float = 0,
+    cq: int = 0,
+    ref_first: str = "",
+    ref_last: str = "",
+    model: str = "",
     _: None = Depends(auth),
 ):
     for value, allowed, name in ((engine, ENGINES, "engine"), (preset, PRESETS, "preset"), (target, TARGETS, "target"), (fmt, FORMATS, "fmt")):
@@ -161,6 +194,10 @@ async def create_job(
         raise HTTPException(400, "tile must be 256 to 4096")
     if batch and (batch < 1 or batch > 121 or (batch - 1) % 4):
         raise HTTPException(400, "batch must be 4n+1 (1, 5, 9, ...), at most 121")
+    if fidelity > 1:
+        raise HTTPException(400, "fidelity must be 0 to 1")
+    if model and not re.fullmatch(r"seedvr2_[\w.]+\.(safetensors|gguf)", model):
+        raise HTTPException(400, "model must be a SeedVR2 model file name")
     touch()
     job_id = secrets.token_hex(8)
     d = JOBS / job_id
@@ -177,6 +214,15 @@ async def create_job(
         "fmt": fmt,
         "tile": tile,
         "batch": batch,
+        # Optional per-job settings (tests and comparisons); missing ones use the server's defaults.
+        "options": {"fidelity": fidelity if fidelity >= 0 else None, "faces": bool(faces) if faces >= 0 else None, "demesh": bool(demesh) if demesh >= 0 else None, "model": model or None,
+                    "input_noise": min(1.0, max(0.0, input_noise)) or None, "latent_noise": min(1.0, max(0.0, latent_noise)) or None,
+                    "pre_scale": pre_scale if 0.25 <= pre_scale < 1 else None, "rebuild": bool(rebuild) if rebuild >= 0 else None,
+                    "bg_fidelity": min(1.0, max(0.0, bg_fidelity)) or None, "sensor": min(2.0, max(0.0, sensor)) or None,
+                    "steady": min(0.95, max(0.0, steady)) or None, "overlap": min(16, max(0, overlap)) or None,
+                    "photo_detail": min(1.0, photo_detail) if photo_detail >= 0 else None, "photo_sigma": min(20.0, max(0.0, photo_sigma)) or None,
+                    "cq": min(30, max(10, cq)) if cq else None,
+                    "ref_first": ref_file(ref_first), "ref_last": ref_file(ref_last)},
         "state": "uploading",
         "progress": 0.0,
         "stage": "receiving the file",
@@ -210,6 +256,37 @@ async def create_job(
     wake.set()
     touch()
     return public(job)
+
+
+def ref_file(ref_id: str) -> str | None:
+    """The stored picture for an id from POST /refs, or None."""
+    if not re.fullmatch(r"[0-9a-f]{16}", ref_id or ""):
+        return None
+    f = REFS / f"{ref_id}.img"
+    return str(f) if f.exists() else None
+
+
+@app.post("/refs")
+async def add_ref(request: Request, _: None = Depends(auth)):
+    """Stores a picture of the shot (its first or last frame picture; the body is the image file) and returns
+    {"id"}. Pass the id as ref_first or ref_last when posting the job; the picture is deleted with the job."""
+    touch()
+    REFS.mkdir(parents=True, exist_ok=True)
+    ref_id = secrets.token_hex(8)
+    f = REFS / f"{ref_id}.img"
+    size = 0
+    with open(f, "wb") as out:
+        async for chunk in request.stream():
+            size += len(chunk)
+            if size > 60 * 1024 * 1024:
+                out.close()
+                f.unlink(missing_ok=True)
+                raise HTTPException(413, "The picture is over 60 MB")
+            out.write(chunk)
+    if size == 0:
+        f.unlink(missing_ok=True)
+        raise HTTPException(400, "The upload was empty")
+    return {"id": ref_id}
 
 
 @app.get("/jobs")
@@ -281,7 +358,8 @@ def run_job(job: dict) -> None:
         try:
             update(job, state="processing", progress=0.0, stage="starting", started=time.time())
             t = time.time()
-            upscale.run(src, out, d / "work", job["engine"], job["preset"], job["target"], job["fmt"], progress, log, tile=job.get("tile") or 0, batch=job.get("batch") or 0)
+            upscale.run(src, out, d / "work", job["engine"], job["preset"], job["target"], job["fmt"], progress, log, tile=job.get("tile") or 0, batch=job.get("batch") or 0,
+                        options=job.get("options"))
             shutil.rmtree(d / "work", ignore_errors=True)
             src.unlink(missing_ok=True)
             log.write(f"Finished in {time.time() - t:.0f}s\n")
@@ -294,6 +372,11 @@ def run_job(job: dict) -> None:
             shutil.rmtree(d / "work", ignore_errors=True)
             msg = str(e) or e.__class__.__name__
             update(job, state="failed", stage="failed", error=msg[-1500:], finished=time.time())
+        finally:
+            for k in ("ref_first", "ref_last"):
+                f = (job.get("options") or {}).get(k)
+                if f:
+                    Path(f).unlink(missing_ok=True)
 
 
 def worker_loop() -> None:

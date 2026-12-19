@@ -16,7 +16,7 @@ mkdir -p "$ROOT"
 echo "== Upscale4K worker starting $(date -u)"
 
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq && apt-get install -y -qq --no-install-recommends ffmpeg git ca-certificates >/dev/null
+apt-get update -qq && apt-get install -y -qq --no-install-recommends ffmpeg git ca-certificates libgl1 libglib2.0-0 >/dev/null
 command -v nvidia-smi >/dev/null && nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader || true
 
 # This worker's own code: a fresh copy of workers/upscale-pod on every start.

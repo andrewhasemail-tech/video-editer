@@ -49,6 +49,9 @@ pod can only restart on its own machine, whose GPU is often taken.
 | `UPSCALE4K_KEEP_HOURS` | 24 | Finished jobs nobody collected are deleted after this |
 | `SEEDVR2_MODEL` | `seedvr2_ema_7b_fp16.safetensors` | Or `seedvr2_ema_3b_fp16.safetensors`: faster, but it redraws small faces in motion |
 | `UPSCALE4K_FIDELITY` | 0.25 | Share of the plain enlargement of the original mixed into the AI result (0 to 1). Higher keeps faces and shapes truer to the source; lower keeps more invented detail |
+| `UPSCALE4K_DEMESH` | 1 | Removes the fine regular mesh some generators lay over plants and ground before upscaling, in the frames where it is found (`demesh.py`). 0 turns it off; `demesh=0` or `1` on a job overrides it |
+| `UPSCALE4K_REBUILD` | 0 | 1 redraws detail everywhere: SeedVR2 gets a half-size input, which it treats as blurry and rebuilds with real texture (leaves, bark, ground), and none of the original is mixed back in. Faces under about 100 px cannot take that, so a window round each is upscaled the faithful way and blended over. `rebuild=1` on a job does the same |
+| `UPSCALE4K_FACES` | 0 | 1 rebuilds small faces from tracked close-ups (`faces.py`). Off: in the 1I_take1 trial it made faces worse than the whole-frame pass |
 | `SEEDVR2_BATCH` | 9 | Frames SeedVR2 looks at together (4n+1). On running out of GPU memory a job retries with batch 5, then with part of the model in system RAM |
 | `SEEDVR2_CHUNK` | 0 | Frames per chunk for long clips (0 = whole clip at once); needs RAM for the clip at 4K |
 | `SEEDVR2_EXTRA` | | Extra `inference_cli.py` arguments |
@@ -60,3 +63,29 @@ pod can only restart on its own machine, whose GPU is often taken.
 `pip install -r requirements.txt`, then
 `UPSCALE4K_ROOT=/tmp/u UPSCALE4K_TOKEN=test PORT=8000 python server.py`. Real-ESRGAN runs on the
 CPU (slowly); SeedVR2 needs an NVIDIA GPU.
+
+## Trying a branch on a GPU
+
+`scripts/upscale-trial.cjs` rents a pod running any branch of this worker, upscales one clip once
+per variant (jobs take optional `fidelity`, `faces` and `model`), saves each result and log, and
+deletes the pod. Run it with Story Creator's own Electron so it can read the saved RunPod key:
+
+```
+node_modules\electron\dist\electron.exe scripts\upscale-trial.cjs --src <clip.mp4> --out <folder> --branch <branch> --variant a:faces=0 --variant b:fidelity=0
+```
+
+## Frame pictures (detail from the shot's own photos)
+
+AI video is usually made from a first and often a last frame picture that is far sharper than the
+clip. Send them and the worker takes fine detail from them instead of inventing it:
+
+1. `POST /refs` with the image file as the body returns `{"id"}`. Do it once per picture.
+2. Post the job with `ref_first=<id>` and/or `ref_last=<id>`.
+
+(For tests, a `.mkv` clip with attached pictures named `ref_first.*` and `ref_last.*` works too.)
+
+`anchor.py` finds where each picture sits in its frame (generators crop and scale), follows the
+motion through the clip, and puts the picture's detail wherever it still matches. A picture that is
+not a frame of the clip is detected and left out. Job options: `photo_detail` (0 to 1, how much),
+`photo_sigma` (how fine, 5 px at 3840 wide by default), `steady` (0 to 0.95, carries the upscaler's
+own detail along the motion where no picture reaches; 0.75 when pictures are sent).

@@ -29,6 +29,8 @@ export interface StoredUpscaleSettings {
   podId?: string
   token?: string
   engine?: UpscaleEngine
+  /** Redraw small faces (workers/face-refine-pod) before upscaling. */
+  fixFaces?: boolean
 }
 
 export interface UpscaleDeps {
@@ -189,20 +191,27 @@ export class UpscaleService {
 
   constructor(private deps: UpscaleDeps) {}
 
-  private async resolved(): Promise<{ podId: string; token: string; fromTray: boolean; engine: UpscaleEngine }> {
+  private async resolved(): Promise<{ podId: string; token: string; fromTray: boolean; engine: UpscaleEngine; fixFaces: boolean }> {
     const s = await this.deps.readSettings()
     const tray = s.podId && s.token ? {} : await this.deps.trayAppSettings().catch(() => ({}) as { podId?: string; token?: string })
     const podId = s.podId || tray.podId || ''
     const token = s.token ? this.deps.decrypt(s.token) : tray.token || ''
-    return { podId, token, fromTray: !s.podId && !!tray.podId, engine: s.engine ?? 'seedvr2' }
+    return { podId, token, fromTray: !s.podId && !!tray.podId, engine: s.engine ?? 'seedvr2', fixFaces: !!s.fixFaces }
   }
 
   async settings(): Promise<UpscaleSettingsView> {
     const r = await this.resolved()
-    return { podId: r.podId, hasToken: !!r.token, fromTrayApp: r.fromTray, engine: r.engine, hasRunpodKey: !!(await this.deps.runpodKey()) }
+    return {
+      podId: r.podId,
+      hasToken: !!r.token,
+      fromTrayApp: r.fromTray,
+      engine: r.engine,
+      fixFaces: r.fixFaces,
+      hasRunpodKey: !!(await this.deps.runpodKey())
+    }
   }
 
-  async update(patch: { podId?: string; token?: string | null; engine?: UpscaleEngine }): Promise<UpscaleSettingsView> {
+  async update(patch: { podId?: string; token?: string | null; engine?: UpscaleEngine; fixFaces?: boolean }): Promise<UpscaleSettingsView> {
     const s = { ...(await this.deps.readSettings()) }
     if (typeof patch.podId === 'string') {
       const id = cleanPodId(patch.podId)
@@ -214,6 +223,7 @@ export class UpscaleService {
       else delete s.token
     }
     if (patch.engine && UPSCALE_ENGINES.includes(patch.engine)) s.engine = patch.engine
+    if (typeof patch.fixFaces === 'boolean') s.fixFaces = patch.fixFaces
     await this.deps.writeSettings(s)
     return this.settings()
   }
@@ -421,7 +431,17 @@ export class UpscaleService {
   }
 
   /** Upscales `src` and saves the 4K copy as `dest`. `key` names the job for progress and cancel. */
-  async upscale(src: string, dest: string, key: string, sceneId: string, opts: { engine?: UpscaleEngine } = {}): Promise<string> {
+  /**
+   * `opts.frames` are the shot's first and last frame pictures: the server takes fine detail from them (see
+   * workers/upscale-pod/anchor.py). A server from before that feature answers 404 and the take is upscaled without them.
+   */
+  async upscale(
+    src: string,
+    dest: string,
+    key: string,
+    sceneId: string,
+    opts: { engine?: UpscaleEngine; frames?: { first?: Buffer; last?: Buffer } } = {}
+  ): Promise<string> {
     if (this.running.has(key)) throw new Error('This take is already being upscaled')
     const ctrl = new AbortController()
     const signal = ctrl.signal
@@ -438,8 +458,26 @@ export class UpscaleService {
       status('Checking the GPU')
       await this.ensureUp(c, status, signal)
       const data = await fs.readFile(src)
-      status('Sending the take', 0)
       const q = new URLSearchParams({ filename: path.basename(src), engine, preset: 'live-action', target: '4k', fmt: 'mp4-hevc' })
+      for (const which of ['first', 'last'] as const) {
+        const picture = opts.frames?.[which]
+        if (!picture) continue
+        status(`Sending the ${which} frame picture`)
+        const r = await this.deps
+          .fetch(`${c.base}/refs`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${c.token}`, 'Content-Type': 'application/octet-stream' },
+            body: new Uint8Array(picture),
+            signal
+          })
+          .catch((e) => {
+            if (signal.aborted) throw e
+            return null
+          })
+        const id = r && r.ok ? ((await r.json().catch(() => ({}))) as { id?: string }).id : undefined
+        if (id) q.set(`ref_${which}`, id)
+      }
+      status('Sending the take', 0)
       const res = await this.deps.fetch(`${c.base}/jobs?${q}`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${c.token}`, 'Content-Type': 'application/octet-stream' },

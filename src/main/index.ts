@@ -18,6 +18,8 @@ import { listReferenceFiles, referencesDir } from './agent/tools'
 import type { ProviderId } from '../shared/agent'
 import { VideoService, type StoredVideoSettings } from './video/generate'
 import { UpscaleService, readTrayAppSettings, type StoredUpscaleSettings } from './upscale'
+import { FaceRefineService } from './faceRefine'
+import { REF_PHOTO, splitRef } from '../shared/video'
 import { AppUpdater } from './updater'
 
 /** The last saved meta per open project root; scene reads and writes resolve file names through it. */
@@ -42,7 +44,10 @@ async function remember(root: string): Promise<void> {
 const queues = new Map<string, Promise<unknown>>()
 function serial<T>(root: string, job: () => Promise<T>): Promise<T> {
   const run = (queues.get(root) ?? Promise.resolve()).then(job, job)
-  queues.set(root, run.catch(() => undefined))
+  queues.set(
+    root,
+    run.catch(() => undefined)
+  )
   return run
 }
 
@@ -121,7 +126,11 @@ const withUrl = (root: string, sceneId: string, takes: Take[]): Take[] =>
   takes.map((t) => ({
     ...t,
     url: `media://take/${Buffer.from(project.takePath(root, metaFor(root), sceneId, t)).toString('base64url')}?v=${encodeURIComponent(t.at)}`,
-    ...(t.upscaled ? { upscaledUrl: `media://take/${Buffer.from(project.upscaledTakePath(root, metaFor(root), sceneId, t)).toString('base64url')}?v=${encodeURIComponent(t.at)}` } : {})
+    ...(t.upscaled
+      ? {
+          upscaledUrl: `media://take/${Buffer.from(project.upscaledTakePath(root, metaFor(root), sceneId, t)).toString('base64url')}?v=${encodeURIComponent(t.at)}`
+        }
+      : {})
   }))
 
 async function blenderStatus(): Promise<BlenderStatus> {
@@ -143,7 +152,12 @@ const cacheDir = (): string => path.join(app.getPath('temp'), 'storyframe-cache'
 const cacheFile = (ext: string): string => path.join(cacheDir(), `${Date.now()}-${Math.random().toString(36).slice(2)}.${ext}`)
 
 /** Renders one frame in Blender from a camera key; EEVEE crashes fall back to Cycles. */
-async function renderFrameFor(root: string, sceneId: string, rawKey: CamKey, size?: { width: number; height: number }): Promise<{ png: Buffer; engine: string }> {
+async function renderFrameFor(
+  root: string,
+  sceneId: string,
+  rawKey: CamKey,
+  size?: { width: number; height: number }
+): Promise<{ png: Buffer; engine: string }> {
   const key = parseKey(rawKey)
   if (!key) throw new Error('That camera position is not valid')
   const b = await getBridge()
@@ -151,7 +165,11 @@ async function renderFrameFor(root: string, sceneId: string, rawKey: CamKey, siz
   const blend = await serial(root, async () => setPath(root, sceneId))
   const out = cacheFile('png')
   const render = (engine?: string): Promise<{ engine: string }> =>
-    b.request('render_frame', { blend, starter: STARTER_SET, key: roundKey(key), out, width: size?.width ?? 1280, height: size?.height ?? 720, engine }, 600_000)
+    b.request(
+      'render_frame',
+      { blend, starter: STARTER_SET, key: roundKey(key), out, width: size?.width ?? 1280, height: size?.height ?? 720, engine },
+      600_000
+    )
   try {
     let result: { engine: string }
     try {
@@ -188,7 +206,12 @@ function setPath(root: string, sceneId: string): string {
 }
 
 /** Set when the IPC handlers are registered; the agent's export_shot tool uses it too. */
-let exportShotFor: (root: string, sceneId: string, shotId: string, opts: { lastStill?: boolean; quality?: ExportQuality }) => Promise<{ folder: string; files: string[]; locked?: string[] }> = async () => {
+let exportShotFor: (
+  root: string,
+  sceneId: string,
+  shotId: string,
+  opts: { lastStill?: boolean; quality?: ExportQuality }
+) => Promise<{ folder: string; files: string[]; locked?: string[] }> = async () => {
   throw new Error('Not ready yet')
 }
 
@@ -317,19 +340,68 @@ const video = new VideoService({
 })
 
 // "Upscale to 4K" for takes, on the user's Upscale4K GPU worker on RunPod (see upscale.ts).
+const runpodKey = async (): Promise<string | null> => {
+  const k = (await readSettings()).video?.runpodKey
+  if (!k) return null
+  // A key pasted with a space or line break is refused by RunPod, so drop any whitespace.
+  const key = (k.startsWith('plain:') ? Buffer.from(k.slice(6), 'base64').toString('utf8') : safeStorage.decryptString(Buffer.from(k, 'base64'))).replace(
+    /\s+/g,
+    ''
+  )
+  return key || null
+}
+/**
+ * The shot's first and last frame pictures, as files, for the upscaler to take fine detail from. A picture that
+ * is not a frame of the clip (a character photo used as a start) does no harm: the server checks each against its frame.
+ */
+async function framePhotos(root: string, sceneId: string, shotId: string): Promise<{ first?: Buffer; last?: Buffer }> {
+  const shot = (await project.readShots(root, metaFor(root), sceneId).catch(() => [])).find((s) => s.id === shotId)
+  const out: { first?: Buffer; last?: Buffer } = {}
+  if (!shot) return out
+  for (const [which, ref] of [
+    ['first', shot.firstFrame],
+    ['last', shot.lastFrame]
+  ] as const) {
+    if (!ref || !REF_PHOTO.test(ref)) continue
+    const { kind, group, file } = splitRef(ref)
+    const dir =
+      kind === 'references'
+        ? referencesDir(root, sceneFileName(root, sceneId))
+        : path.join(root, 'Photos', kind === 'characters' ? 'Characters' : 'Locations', path.basename(group))
+    const data = await fs.readFile(path.join(dir, path.basename(file))).catch(() => null)
+    if (data && data.length <= 50 * 1024 * 1024) out[which] = data
+  }
+  return out
+}
+// "Fix faces" before the upscale, on a pod rented for it (see faceRefine.ts).
+const faceRefiner = new FaceRefineService({ fetch: (url, init) => net.fetch(url, init), runpodKey })
+/** The shot's character photos (first frame first) and its prompt, for the face fix to copy the face from. */
+async function facePhotos(root: string, sceneId: string, shotId: string): Promise<{ photos: { name: string; data: Buffer }[]; prompt?: string }> {
+  const shot = (await project.readShots(root, metaFor(root), sceneId).catch(() => [])).find((s) => s.id === shotId)
+  if (!shot) return { photos: [] }
+  const refs = [...new Set([shot.firstFrame, ...(shot.refPhotos ?? [])])].filter(
+    (r): r is string => !!r && REF_PHOTO.test(r) && splitRef(r).kind === 'characters'
+  )
+  const photos: { name: string; data: Buffer }[] = []
+  for (const ref of refs.slice(0, 2)) {
+    const { group, file } = splitRef(ref)
+    const data = await fs.readFile(path.join(root, 'Photos', 'Characters', path.basename(group), path.basename(file))).catch(() => null)
+    const img = data ? nativeImage.createFromBuffer(data) : null
+    if (!img || img.isEmpty()) continue
+    const { width, height } = img.getSize()
+    const scale = Math.min(1, 1280 / Math.max(width, height))
+    const out = scale < 1 ? img.resize({ width: Math.round(width * scale), height: Math.round(height * scale), quality: 'good' }) : img
+    photos.push({ name: `photo${photos.length + 1}.jpg`, data: out.toJPEG(90) })
+  }
+  return { photos, ...(shot.prompt?.trim() ? { prompt: shot.prompt.trim() } : {}) }
+}
 const upscaler = new UpscaleService({
   fetch: (url, init) => net.fetch(url, init),
   encrypt: (t) => (safeStorage.isEncryptionAvailable() ? safeStorage.encryptString(t).toString('base64') : `plain:${Buffer.from(t).toString('base64')}`),
   decrypt: (b) => (b.startsWith('plain:') ? Buffer.from(b.slice(6), 'base64').toString('utf8') : safeStorage.decryptString(Buffer.from(b, 'base64'))),
   readSettings: async () => (await readSettings()).upscale ?? {},
   writeSettings: async (u) => writeSettings({ ...(await readSettings()), upscale: u }),
-  runpodKey: async () => {
-    const k = (await readSettings()).video?.runpodKey
-    if (!k) return null
-    // A key pasted with a space or line break is refused by RunPod, so drop any whitespace.
-    const key = (k.startsWith('plain:') ? Buffer.from(k.slice(6), 'base64').toString('utf8') : safeStorage.decryptString(Buffer.from(k, 'base64'))).replace(/\s+/g, '')
-    return key || null
-  },
+  runpodKey,
   trayAppSettings: () => readTrayAppSettings(process.env.APPDATA),
   progress: (p) => sendAll('upscaleProgress', p),
   tempFile: (ext) => cacheFile(ext)
@@ -344,7 +416,8 @@ const phone = new PhoneLink({
 })
 
 const IMAGE_TYPES: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif' }
-const mediaUrl = (file: string, stamp = ''): string => `media://file/${Buffer.from(file).toString('base64url')}${stamp ? `?v=${encodeURIComponent(stamp)}` : ''}`
+const mediaUrl = (file: string, stamp = ''): string =>
+  `media://file/${Buffer.from(file).toString('base64url')}${stamp ? `?v=${encodeURIComponent(stamp)}` : ''}`
 
 function sceneFileName(root: string, sceneId: string): string {
   const node = findNode(metaFor(root).binder, sceneId)
@@ -441,10 +514,22 @@ function registerAgentIpc(): void {
   }
   ipcMain.handle('photosList', (_e, root: string) => photoList(root))
   ipcMain.handle('photosAddGroup', async (_e, root: string, kind: unknown, name: string) => (await photos.addGroup(root, kindOf(kind), name), photoList(root)))
-  ipcMain.handle('photosRenameGroup', async (_e, root: string, kind: unknown, from: string, to: string) => (await photos.renameGroup(root, kindOf(kind), from, to), photoList(root)))
-  ipcMain.handle('photosRemoveGroup', async (_e, root: string, kind: unknown, name: string) => (await photos.removeGroup(root, kindOf(kind), name), photoList(root)))
-  ipcMain.handle('photosSetNotes', async (_e, root: string, kind: unknown, name: string, notes: string) => (await photos.setNotes(root, kindOf(kind), name, notes), photoList(root)))
-  ipcMain.handle('photosRemove', async (_e, root: string, kind: unknown, name: string, file: string) => (await photos.removePhoto(root, kindOf(kind), name, file), photoList(root)))
+  ipcMain.handle(
+    'photosRenameGroup',
+    async (_e, root: string, kind: unknown, from: string, to: string) => (await photos.renameGroup(root, kindOf(kind), from, to), photoList(root))
+  )
+  ipcMain.handle(
+    'photosRemoveGroup',
+    async (_e, root: string, kind: unknown, name: string) => (await photos.removeGroup(root, kindOf(kind), name), photoList(root))
+  )
+  ipcMain.handle(
+    'photosSetNotes',
+    async (_e, root: string, kind: unknown, name: string, notes: string) => (await photos.setNotes(root, kindOf(kind), name, notes), photoList(root))
+  )
+  ipcMain.handle(
+    'photosRemove',
+    async (_e, root: string, kind: unknown, name: string, file: string) => (await photos.removePhoto(root, kindOf(kind), name, file), photoList(root))
+  )
   ipcMain.handle('photosImport', async (e, root: string, kind: unknown, name: string, paths?: string[]) => {
     let files = paths ?? []
     if (!paths) {
@@ -476,9 +561,21 @@ function registerAgentIpc(): void {
     for (const src of files.slice(0, 50)) {
       const ext = path.extname(src).toLowerCase()
       if (!IMAGE_TYPES[ext]) continue
-      const base = path.basename(src, path.extname(src)).replace(/[\\/:*?"<>|]/g, '_').slice(0, 80) || 'reference'
+      const base =
+        path
+          .basename(src, path.extname(src))
+          .replace(/[\\/:*?"<>|]/g, '_')
+          .slice(0, 80) || 'reference'
       let name = `${base}${ext}`
-      for (let i = 2; await fs.stat(path.join(dir, name)).then(() => true, () => false); i++) name = `${base} ${i}${ext}`
+      for (
+        let i = 2;
+        await fs.stat(path.join(dir, name)).then(
+          () => true,
+          () => false
+        );
+        i++
+      )
+        name = `${base} ${i}${ext}`
       await fs.copyFile(src, path.join(dir, name))
     }
     return referenceList(root, sceneId)
@@ -544,19 +641,11 @@ function registerIpc(): void {
     })
   )
 
-  ipcMain.handle('readScene', (_e, root: string, id: string) =>
-    serial(root, () => project.readScene(root, metaFor(root), id))
-  )
-  ipcMain.handle('writeScene', (_e, root: string, id: string, md: string) =>
-    serial(root, () => project.writeScene(root, metaFor(root), id, md))
-  )
+  ipcMain.handle('readScene', (_e, root: string, id: string) => serial(root, () => project.readScene(root, metaFor(root), id)))
+  ipcMain.handle('writeScene', (_e, root: string, id: string, md: string) => serial(root, () => project.writeScene(root, metaFor(root), id, md)))
 
-  ipcMain.handle('readShots', (_e, root: string, id: string) =>
-    serial(root, () => project.readShots(root, metaFor(root), id))
-  )
-  ipcMain.handle('writeShots', (_e, root: string, id: string, shots: Shot[]) =>
-    serial(root, () => project.writeShots(root, metaFor(root), id, shots))
-  )
+  ipcMain.handle('readShots', (_e, root: string, id: string) => serial(root, () => project.readShots(root, metaFor(root), id)))
+  ipcMain.handle('writeShots', (_e, root: string, id: string, shots: Shot[]) => serial(root, () => project.writeShots(root, metaFor(root), id, shots)))
 
   ipcMain.handle('exportShots', async (e, root: string, id: string, format: 'csv' | 'pdf') => {
     const meta = metaFor(root)
@@ -644,7 +733,13 @@ function registerIpc(): void {
   )
 
   /** Mirrors the shot cameras into Blender and renders one shot's move to a temporary .mp4, which `use` then files. */
-  async function renderShotMove<T>(root: string, sceneId: string, shotId: string, q: TakeQuality | 'quick', use: (r: { file: string; engine: string; label: string; camera: ShotCamera }) => Promise<T>): Promise<T> {
+  async function renderShotMove<T>(
+    root: string,
+    sceneId: string,
+    shotId: string,
+    q: TakeQuality | 'quick',
+    use: (r: { file: string; engine: string; label: string; camera: ShotCamera }) => Promise<T>
+  ): Promise<T> {
     const b = await getBridge()
     if (!b) throw new Error('Blender is not installed, or Story Creator cannot find it')
     // Mirror the cameras first, so the render uses the shot's latest keys.
@@ -727,7 +822,16 @@ function registerIpc(): void {
           format: 1,
           project: meta.name,
           scene: { number: project.sceneNumber(meta, sceneId), title: node?.title ?? '', synopsis: node?.kind === 'scene' ? (node.synopsis ?? '') : '' },
-          shot: { label, description: shot?.description ?? '', type: shot?.type ?? '', lens_mm: shot?.lens ?? camera.start.lens, move: shot?.move ?? '', length_seconds: shot?.length ?? 0, notes: shot?.notes ?? '', script_line: shot?.quote ?? '' },
+          shot: {
+            label,
+            description: shot?.description ?? '',
+            type: shot?.type ?? '',
+            lens_mm: shot?.lens ?? camera.start.lens,
+            move: shot?.move ?? '',
+            length_seconds: shot?.length ?? 0,
+            notes: shot?.notes ?? '',
+            script_line: shot?.quote ?? ''
+          },
           camera: { start: camera.start, end: camera.end ?? null, recorded_by_hand: !!camera.path, units: 'Blender metres, Z up' },
           video: { width: 1280, height: 720, fps: 24, aspect: '16:9', quality: q, engine },
           files,
@@ -739,7 +843,9 @@ function registerIpc(): void {
       })
     })
   }
-  ipcMain.handle('exportShot', (_e, root: string, sceneId: string, shotId: string, opts: { lastStill?: boolean; quality?: ExportQuality }) => exportShotFor(root, sceneId, shotId, opts))
+  ipcMain.handle('exportShot', (_e, root: string, sceneId: string, shotId: string, opts: { lastStill?: boolean; quality?: ExportQuality }) =>
+    exportShotFor(root, sceneId, shotId, opts)
+  )
 
   ipcMain.handle('revealExport', async (_e, root: string, sceneId: string, label: string) => {
     if (!/^[A-Za-z0-9]+$/.test(label)) return
@@ -758,7 +864,10 @@ function registerIpc(): void {
   )
   ipcMain.handle('revealTake', async (_e, root: string, sceneId: string, file: string, upscaled?: boolean) => {
     const t = (await project.readTakes(root, metaFor(root), sceneId)).find((x) => x.file === file)
-    if (t) shell.showItemInFolder(upscaled && t.upscaled ? project.upscaledTakePath(root, metaFor(root), sceneId, t) : project.takePath(root, metaFor(root), sceneId, t))
+    if (t)
+      shell.showItemInFolder(
+        upscaled && t.upscaled ? project.upscaledTakePath(root, metaFor(root), sceneId, t) : project.takePath(root, metaFor(root), sceneId, t)
+      )
   })
 
   ipcMain.handle('upscaleSettings', () => upscaler.settings())
@@ -769,7 +878,25 @@ function registerIpc(): void {
     const src = project.takePath(root, metaFor(root), sceneId, t)
     // Saved beside the take; a take approved meanwhile takes its 4K copy along (see approveTake).
     const tmpDest = cacheFile('mp4')
-    await upscaler.upscale(src, tmpDest, file, sceneId, engine ? { engine } : {})
+    await upscaler.upscale(src, tmpDest, file, sceneId, { ...(engine ? { engine } : {}), frames: await framePhotos(root, sceneId, t.shotId) })
+    let faceError = ''
+    if ((await upscaler.settings()).fixFaces) {
+      // Faces after the upscale: at 4K a far-off face is three times as tall, so the redraw has
+      // room for eyes and a mouth, and nothing sharpens it afterwards. The worker cuts a window
+      // round the small-face stretch and puts it back (workers/face-refine-pod/window.py).
+      const fixed = cacheFile('mp4')
+      const status = (text: string): void => sendAll('upscaleProgress', { sceneId, key: file, text })
+      try {
+        await faceRefiner.refine({ src: tmpDest, dest: fixed, ...(await facePhotos(root, sceneId, t.shotId)) }, file, status)
+        await fs.copyFile(fixed, tmpDest)
+      } catch (e) {
+        // The 4K copy is paid for and good: keep it, and say the faces were left as they were.
+        faceError = e instanceof Error ? e.message : String(e)
+      } finally {
+        status('')
+        await fs.rm(fixed, { force: true })
+      }
+    }
     return serial(root, async () => {
       const now = (await project.readTakes(root, metaFor(root), sceneId)).find((x) => x.file === file)
       if (!now) {
@@ -779,10 +906,14 @@ function registerIpc(): void {
       const dest = project.upscaledTakePath(root, metaFor(root), sceneId, now)
       await fs.copyFile(tmpDest, dest)
       await fs.rm(tmpDest, { force: true })
+      if (faceError && faceError !== 'Cancelled') throw new Error(`The 4K copy is saved, but its faces were not fixed. ${faceError}`)
       return withUrl(root, sceneId, await project.readTakes(root, metaFor(root), sceneId))
     })
   })
-  ipcMain.handle('upscaleCancel', (_e, file?: string) => upscaler.cancel(file))
+  ipcMain.handle('upscaleCancel', (_e, file?: string) => {
+    faceRefiner.cancel(file)
+    upscaler.cancel(file)
+  })
 
   ipcMain.handle('revealInFolder', async (_e, root: string, id?: string) => {
     const node = id ? findNode(metaFor(root).binder, id) : undefined
@@ -867,7 +998,10 @@ function serveRenderer(): void {
       /* bad address */
     }
     const ext = path.extname(file).toLowerCase()
-    const allowed = (url.host === 'take' || url.host === 'file') && (ext === '.mp4' || !!IMAGE_TYPES[ext]) && [...open.keys()].some((r) => ['Scenes', 'Photos'].some((d) => file.startsWith(path.join(path.resolve(r), d) + path.sep)))
+    const allowed =
+      (url.host === 'take' || url.host === 'file') &&
+      (ext === '.mp4' || !!IMAGE_TYPES[ext]) &&
+      [...open.keys()].some((r) => ['Scenes', 'Photos'].some((d) => file.startsWith(path.join(path.resolve(r), d) + path.sep)))
     if (!allowed) return new Response('Not found', { status: 404 })
     const res = await net.fetch(pathToFileURL(file).toString(), { headers: req.headers })
     // The 3D preview draws photos into the phone's frames, which needs them to be CORS-readable.
@@ -903,6 +1037,7 @@ app.whenReady().then(() => {
 app.on('before-quit', () => {
   void hub.shutdown()
   void upscaler.shutdown()
+  void faceRefiner.shutdown()
   void phone.stop()
   void bridge?.stop()
 })
