@@ -33,6 +33,14 @@ export const GUIDE_FOLLOW_INFO: Record<GuideFollow, { name: string; strength: nu
     help: 'Ignores the Blender set. The clip comes from the first frame and the prompt alone, so describe the camera move in the prompt. No camera or render needed.'
   }
 }
+/**
+ * Whether the shot's AI video goes without the Blender guide video: the "Send the Blender camera
+ * move" box is off, LTX is set to No guide, or a Seedance shot has no camera.
+ */
+export function withoutGuide(model: VideoModel, shot: { camera?: unknown; guideFollow?: GuideFollow; guideOff?: boolean }): boolean {
+  return !!shot.guideOff || (model === 'ltx' && shot.guideFollow === 'none') || (model === 'seedance' && !shot.camera)
+}
+
 export const isGuideFollow = (v: unknown): v is GuideFollow => (GUIDE_FOLLOW as readonly unknown[]).includes(v)
 
 /** Where Seedance runs: fal.ai, or aivideoapi.ai with the files stored on fal.ai (aivideoapi only takes web addresses). */
@@ -102,11 +110,11 @@ export function ltxFrames(seconds: number, fps = 24): number {
 export function estimateCost(
   model: VideoModel,
   seconds: number,
-  seedance: { service?: SeedanceService; tier?: SeedanceTier; ltxSize?: LtxSize } = {}
+  seedance: { service?: SeedanceService; tier?: SeedanceTier; ltxSize?: LtxSize; noVideo?: boolean } = {}
 ): { low: number; high: number } {
   if (model === 'seedance') {
     // Both services bill the reference video's length as well as the clip's: the guide is as long as the clip.
-    const billed = seconds * 2
+    const billed = seedance.noVideo ? seconds : seconds * 2
     if (seedance.service === 'aivideoapi') {
       // Credits per second at 720p with a video reference; 1 credit = $0.005.
       const credits = seedance.tier === 'fast' ? 20 : seedance.tier === 'v2.5' ? 38.78 : 25
@@ -161,19 +169,22 @@ export interface PromptParts {
   /** Which of the refs are the clip's first and last frames. */
   first?: string
   last?: string
+  /** Seedance only: false when no guide video is sent (the shot has no camera). */
+  video?: boolean
 }
 
 /**
  * The text sent to the model: the user's prompt, then a short key that says what each attached
  * file is. Seedance names files @Video1, @Image1…; LTX gets the guide video as its control signal.
  */
-export function composePrompt({ prompt, model, refs, notes = {}, first, last }: PromptParts): string {
+export function composePrompt({ prompt, model, refs, notes = {}, first, last, video = true }: PromptParts): string {
   const text = prompt.trim()
   if (model === 'ltx') return text
   const lines: string[] = []
-  lines.push(
-    '@Video1 is the camera reference: a plain grey layout render. Follow its camera position, framing and movement exactly, but replace the grey shapes with the real scene described here.'
-  )
+  if (video)
+    lines.push(
+      '@Video1 is the camera reference: a plain grey layout render. Follow its camera position, framing and movement exactly, but replace the grey shapes with the real scene described here.'
+    )
   const seen = new Set<string>()
   refs.forEach((r, i) => {
     const { kind, group } = splitRef(r)

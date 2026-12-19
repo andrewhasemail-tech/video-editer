@@ -16,6 +16,7 @@ import {
   money,
   shotPhotos,
   starterPrompt,
+  withoutGuide,
   type GuideFollow,
   type LtxSize,
   type SeedanceService,
@@ -71,16 +72,33 @@ export function ShotVideo({ root, sceneId, shot, edit, flush, onTake, busy }: Pr
   )
 
   const viaAivideoapi = settings?.seedanceService === 'aivideoapi'
-  const noGuide = model === 'ltx' && shot.guideFollow === 'none'
+  // LTX "No guide", or Seedance with no camera: no guide video, the clip comes from the photos and prompt.
+  const noGuide = withoutGuide(model, shot)
   const ready =
     model === 'seedance' ? settings?.hasFalKey && (!viaAivideoapi || settings?.hasAivideoapiKey) : settings?.hasRunpodKey && !!settings?.runpodEndpoint
   const modelName = model === 'seedance' ? SEEDANCE_TIER_NAME[settings?.seedanceTier ?? 'standard'] : info.name
   const serviceName = model === 'seedance' && viaAivideoapi ? 'aivideoapi.ai' : info.service
   const seconds = clipSeconds(model, shot.length)
-  const cost = estimateCost(model, seconds, { service: settings?.seedanceService, tier: settings?.seedanceTier, ltxSize: settings?.ltxSize })
+  const cost = estimateCost(model, seconds, { service: settings?.seedanceService, tier: settings?.seedanceTier, ltxSize: settings?.ltxSize, noVideo: noGuide })
   // Small people lose their legs in AI video: warn when the walking figure is under about 120 px tall.
   const outHeight = model === 'ltx' ? LTX_SIZE_PX[settings?.ltxSize ?? '720p'].height : 720
   const sizeWarning = shot.walker && shot.camera ? figureSizeWarning(shot.walker, shot.camera, outHeight, shot.length) : null
+  // Why Generate is greyed out, shown beside it (not only on hover).
+  const blockedBy = busy
+    ? 'Wait for the render or export that is running for this scene.'
+    : !shot.camera && !noGuide
+      ? model === 'ltx'
+        ? 'Set the camera in the 3D preview first (it becomes the guide video), or pick "No guide" under Follow the guide.'
+        : 'Set the camera in the 3D preview first: Seedance follows its move (the guide video).'
+      : model === 'seedance' && noGuide && !shotPhotos(model, shot).refs.length
+        ? 'Without the Blender camera move, Seedance needs a first frame or photo to work from.'
+        : !shot.prompt?.trim()
+          ? 'Write a prompt first.'
+          : !ready
+            ? settings
+              ? `Add your ${serviceName} key in Video settings first.`
+              : 'Loading Video settings…'
+            : null
   const moveWarning = noGuide ? null : missingMoveWarning(shot)
   const costText = cost.low === cost.high ? `about ${money(cost.low)}` : `about ${money(cost.low)} to ${money(cost.high)}`
 
@@ -199,7 +217,24 @@ export function ShotVideo({ root, sceneId, shot, edit, flush, onTake, busy }: Pr
             ))}
           </select>
         </label>
-        {model === 'ltx' && (
+        <label
+          className="small"
+          style={{ display: 'inline-flex', flexDirection: 'row', alignItems: 'center', gap: 4 }}
+          title={
+            shot.camera
+              ? "Send the shot's camera move from Blender (the grey guide video) with the prompt and photos, so the clip follows it. Off: the clip comes from the photos and prompt alone"
+              : 'This shot has no camera yet. Set one in the 3D preview to send its move'
+          }
+        >
+          <input
+            type="checkbox"
+            checked={!!shot.camera && !shot.guideOff}
+            disabled={!shot.camera}
+            onChange={(e) => edit({ guideOff: e.target.checked ? undefined : true })}
+          />
+          Send the Blender camera move
+        </label>
+        {model === 'ltx' && !shot.guideOff && (
           <label className="small" style={{ display: 'inline-flex', flexDirection: 'row', alignItems: 'center', gap: 6 }}>
             Follow the guide
             <select
@@ -219,7 +254,9 @@ export function ShotVideo({ root, sceneId, shot, edit, flush, onTake, busy }: Pr
       </div>
       <p className="muted small">
         {model === 'seedance'
-          ? 'Seedance follows the guide video’s camera and keeps faces and places close to the photos.'
+          ? noGuide
+            ? 'No Blender camera move is sent, so Seedance works from the photos and prompt alone: describe the camera move in the prompt.'
+            : 'Seedance follows the guide video’s camera and keeps faces and places close to the photos.'
           : 'LTX follows the guide video’s camera move. It starts the clip on the first frame (or ticked photo 1), so pick a picture framed like the shot’s opening, such as the scene reference the set was built from. It can’t copy faces from several photos the way Seedance can. ' +
             GUIDE_FOLLOW_INFO[shot.guideFollow ?? 'layout'].help +
             (noGuide
@@ -308,23 +345,19 @@ export function ShotVideo({ root, sceneId, shot, edit, flush, onTake, busy }: Pr
         ) : (
           <button
             className="btn small primary"
-            disabled={busy || (!shot.camera && !noGuide) || !shot.prompt?.trim() || !ready}
+            disabled={!!blockedBy}
             title={
-              !shot.camera && !noGuide
-                ? 'Set the camera in the 3D preview first; its move becomes the guide video'
-                : !shot.prompt?.trim()
-                  ? 'Write a prompt first'
-                  : !ready
-                    ? `Add your ${serviceName} details in Video settings first`
-                    : `Render the guide video, send it with the prompt and photos to ${modelName}, and add the clip to the takes (${costText})`
+              blockedBy ??
+              `${noGuide ? 'Send the prompt and photos' : 'Render the guide video, send it with the prompt and photos'} to ${modelName}, and add the clip to the takes (${costText})`
             }
             onClick={() => void generate()}
           >
             Generate with {modelName}
           </button>
         )}
+        {blockedBy && <span className="warn small">{blockedBy}</span>}
         {!ready && settings && (
-          <button className="link small" onClick={() => setShowSettings(true)}>
+          <button className="link small" title={`Open Video settings to add your ${serviceName} key`} onClick={() => setShowSettings(true)}>
             Set up {serviceName}
           </button>
         )}

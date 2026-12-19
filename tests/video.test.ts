@@ -503,3 +503,27 @@ describe('VideoService', () => {
     await fs.rm(root, { recursive: true, force: true })
   })
 })
+
+describe('Seedance without a camera', () => {
+  it('sends no guide video, drops the @Video1 line and bills only the clip', async () => {
+    const { seedanceInput, aivideoapiInput } = await import('../src/main/video/services')
+    expect(seedanceInput({ prompt: 'p', seconds: 5 }, null, ['a'], {})).not.toHaveProperty('video_urls')
+    expect((aivideoapiInput({ prompt: 'p', seconds: 5 }, null, ['a'], {}) as { input: object }).input).not.toHaveProperty('video_urls')
+    expect(composePrompt({ prompt: 'Go.', model: 'seedance', refs: ['References/a.png'], first: 'References/a.png', video: false })).not.toMatch(/@Video1/)
+    const withVideo = estimateCost('seedance', 5, { service: 'aivideoapi' }).low
+    expect(estimateCost('seedance', 5, { service: 'aivideoapi', noVideo: true }).low).toBeCloseTo(withVideo / 2)
+  })
+})
+
+describe('Send the Blender camera move box', () => {
+  it('is kept in shots.json and turns the guide off for both models', async () => {
+    const { withoutGuide } = await import('../src/shared/video')
+    const camera = { start: { pos: [0, -5, 1] as [number, number, number], target: [0, 0, 1] as [number, number, number], lens: 35 } }
+    expect(parseShotFile(serializeShotFile([{ ...newShot('a'), guideOff: true }])).shots[0].guideOff).toBe(true)
+    expect(withoutGuide('seedance', { camera })).toBe(false)
+    expect(withoutGuide('seedance', { camera, guideOff: true })).toBe(true)
+    expect(withoutGuide('ltx', { camera, guideOff: true })).toBe(true)
+    expect(withoutGuide('ltx', { camera })).toBe(false)
+    expect(withoutGuide('seedance', {})).toBe(true)
+  })
+})
