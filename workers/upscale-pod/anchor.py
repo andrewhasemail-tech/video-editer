@@ -31,6 +31,8 @@ STEADY_ERR = 0.8  # px at clip size: the background counts as one steady view wh
 FILL_REACH, FILL_MAX = 0.6, 0.1  # how far round a person the picture fills in: this share of the person's size, at most this share of the width
 FILL_LO, FILL_HI = 8.0, 22.0  # colour difference from the picture's background where a spot counts as background, and as the person
 FILL_LIKE = 60.0  # ... and only colours this near the person's own count as the person (hair, not a green smear)
+FILL_SMALL, FILL_BIG = 0.02, 0.05  # share of the frame a person covers: the fill is whole up to the first and off from the second
+KEEP_OFF = 0.03  # no picture detail on a person or this near them (share of the square root of their area, at least 2 px at half size)
 
 
 def _grid(w: int, h: int):
@@ -181,13 +183,19 @@ def _fill(frames, img, order, maps, valid, people, work, log, name):
             _, _, cen = cv2.kmeans(own_px, min(6, len(own_px)), None, (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 20, 1.0), 2, cv2.KMEANS_PP_CENTERS)
             far = np.min(np.stack([np.abs(fl - c).max(axis=2) for c in cen]), axis=0)
             d = d * np.clip((FILL_LIKE - far) / (FILL_LIKE * 0.5), 0, 1)
+        # The halo is round a small, fast figure. A large one has none, and its outline is off by more pixels,
+        # so there the fill would only eat flying hair and print the picture on an arm's edge.
+        big = float(np.clip((FILL_BIG - area / (w * h)) / (FILL_BIG - FILL_SMALL), 0, 1))
+        if big <= 0:
+            prev = None
+            continue
         reach = max(6.0, min(FILL_REACH * area**0.5, FILL_MAX * w))
         k = int(reach)
         zone = cv2.GaussianBlur(cv2.dilate((a > 0.1).astype(np.float32), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * k + 1, 2 * k + 1))), (0, 0), reach / 3)
         person = np.maximum(cv2.GaussianBlur(cv2.dilate(a, np.ones((5, 5), np.uint8)), (0, 0), 1) * 1.4, (d - FILL_LO) / (FILL_HI - FILL_LO))
         person = cv2.GaussianBlur(cv2.dilate(np.clip(person, 0, 1), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))), (0, 0), 1.2)
         inside = ((mx > 1) & (mx < w - 2) & (my > 1) & (my < h - 2)).astype(np.float32)
-        wgt = np.clip(zone * 1.6, 0, 1) * (1 - person) * inside
+        wgt = np.clip(zone * 1.6, 0, 1) * (1 - person) * inside * big
         if hidden is not None:
             wgt *= 1 - np.clip(cv2.remap(hidden, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=1) * 2, 0, 1)
         if prev is not None:
@@ -200,6 +208,19 @@ def _fill(frames, img, order, maps, valid, people, work, log, name):
         return None
     log.write(f"The area round people is filled from the {name} frame picture on {used} frames (steady background)\n")
     return plate, gain, offset, models, weight
+
+
+def _keep_off(valid, people, count: int):
+    """The pictures show the place, not the people in the clip: their detail stays off every person and a
+    thin rim round them, where the motion match slips (a fern's texture on the edge of an arm)."""
+    hh, hw = valid.shape[1:3]
+    for n in range(count):
+        m = (cv2.resize(people[n], (hw, hh), interpolation=cv2.INTER_AREA) > 25).astype(np.uint8)
+        if not m.any():
+            continue
+        k = max(2, int(KEEP_OFF * float(m.sum()) ** 0.5))
+        m = cv2.GaussianBlur(cv2.dilate(m, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * k + 1, 2 * k + 1))).astype(np.float32), (0, 0), max(1.0, k / 2))
+        valid[n] = (np.asarray(valid[n]).astype(np.float32) * (1 - np.clip(m * 1.5, 0, 1))).astype(np.uint8)
 
 
 def _fit(img, frame, log, name):
@@ -329,6 +350,7 @@ def prepare(src_frames, total: int, w: int, h: int, refs: dict, work: Path, log,
             log.write(f"Detail from the {name} frame picture ({img.shape[1]}x{img.shape[0]}): covers {share[0]:.0%} of its own frame, {share[1]:.0%} halfway, {share[2]:.0%} at the far end\n")
             out[name] = (img, maps, valid)
             if people is not None:
+                _keep_off(valid, people, count)
                 got = _fill(frames[:count], img, order, maps, valid, people, work, log, name)
                 if got:
                     fills[name] = got
