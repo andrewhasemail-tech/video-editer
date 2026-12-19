@@ -3,7 +3,8 @@
   python composite.py <source video> <fixed frames dir (out_*.png)> <plan json> <result.mp4>
 
 Frames plan.start to plan.end get the fixed window, feathered at its edges so no seam shows, and
-faded back to the source over the last FADE frames of the stretch. Everything else is the source,
+faded back to the source over the last FADE frames of the stretch (not when the stretch stops at a
+cut, plan.hard_end). Everything else is the source,
 untouched. The result is HEVC 10-bit like the upscaler's (NVENC when the GPU has it), with the
 source's audio.
 """
@@ -53,7 +54,7 @@ def main() -> None:
             fixed = cv2.imread(str(files[i]), cv2.IMREAD_COLOR)
             if fixed is not None and fixed.shape[:2] == (h, w):
                 frame = frame.copy()
-                a = mask * min(1.0, (end - n + 1) / FADE)
+                a = mask if plan.get("hard_end") else mask * min(1.0, (end - n + 1) / FADE)
                 roi = frame[y : y + h, x : x + w].astype(np.float32)
                 frame[y : y + h, x : x + w] = np.clip(roi + a * (fixed.astype(np.float32) - roi) + 0.5, 0, 255).astype(np.uint8)
                 used += 1

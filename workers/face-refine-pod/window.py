@@ -10,8 +10,11 @@ this finds the subject, the frames where their face is under HAND px tall, and o
 
   python window.py <video>
 
-Prints JSON: {"start", "end", "x", "y", "w", "h", "self_ref": {"frame_index", "X", "Y", "height"} | null}
+Prints JSON: {"start", "end", "x", "y", "w", "h", "hard_end", "self_ref": {"frame_index", "X", "Y", "height"} | null}
 in the clip's own pixels, or null when no stretch needs the fix or no window can hold it.
+
+The stretch never crosses a cut: the fix draws rubbish on every frame after one. A stretch that
+stops at a cut has "hard_end" set, and is put back without a fade (the cut hides the change).
 """
 
 import json
@@ -65,8 +68,21 @@ def detect(frames, faces_of, bodies_of):
     return seed, out
 
 
-def plan(track, seed, width: int, height: int, scale: float):
-    """track: per frame (cx, cy, h) at detection scale or None; scale: clip px per detection px."""
+def find_cuts(frames) -> set:
+    """Frame numbers that start a new shot: the picture changes far more than it does around them."""
+    tiny = [cv2.resize(cv2.cvtColor(f, cv2.COLOR_BGR2GRAY), (96, 54), interpolation=cv2.INTER_AREA).astype(np.float32) for f in frames]
+    d = np.array([0.0] + [float(np.abs(tiny[i] - tiny[i - 1]).mean()) for i in range(1, len(tiny))])
+    cuts = set()
+    for i in range(1, len(d)):
+        near = np.concatenate([d[max(1, i - 8) : i], d[i + 1 : i + 9]])
+        if d[i] > 10 and (not len(near) or d[i] > 3 * max(float(np.median(near)), 1.0)):
+            cuts.add(i)
+    return cuts
+
+
+def plan(track, seed, width: int, height: int, scale: float, cuts=frozenset()):
+    """track: per frame (cx, cy, h) at detection scale or None; scale: clip px per detection px;
+    cuts: frames that start a new shot."""
     hand = 130.0 * width / 3840
     hs = np.array([t[2] * scale if t else np.nan for t in track])
     small = np.where(~np.isnan(hs) & (hs < hand))[0]
@@ -75,7 +91,7 @@ def plan(track, seed, width: int, height: int, scale: float):
     # the longest run of small-face frames, bridging short breaks
     runs, start, prev = [], small[0], small[0]
     for i in small[1:]:
-        if i - prev > GAP:
+        if i - prev > GAP or any(prev < c <= i for c in cuts):
             runs.append((start, prev))
             start = i
         prev = i
@@ -83,7 +99,9 @@ def plan(track, seed, width: int, height: int, scale: float):
     s, e = max(runs, key=lambda r: r[1] - r[0])
     if e - s < 8:
         return None
-    e = min(len(track) - 1, e + TAIL)
+    stop = min([c for c in cuts if c > e] + [len(track)]) - 1  # the last frame of this shot
+    hard = e + TAIL >= stop and stop < len(track) - 1  # the stretch runs into a cut
+    e = stop if hard else min(stop, e + TAIL)
     pts = np.array([(t[0] * scale, t[1] * scale, t[2] * scale) for t in track[s : e + 1] if t])
     x_lo, x_hi, y_lo, y_hi = pts[:, 0].min(), pts[:, 0].max(), pts[:, 1].min(), pts[:, 1].max()
     reach = 1.6 * pts[:, 2].max()  # room round the face for its crop
@@ -98,7 +116,7 @@ def plan(track, seed, width: int, height: int, scale: float):
             ref = None
             if seed and seed[0] * scale >= 100:
                 ref = {"frame_index": int(seed[1]), "X": int(seed[2][0] * scale), "Y": int(seed[2][1] * scale), "height": int(round(seed[0] * scale))}
-            return {"start": int(s), "end": int(e), "x": x, "y": y, "w": int(w), "h": int(h), "self_ref": ref}
+            return {"start": int(s), "end": int(e), "x": x, "y": y, "w": int(w), "h": int(h), "hard_end": bool(hard), "self_ref": ref}
     return None
 
 
@@ -125,7 +143,7 @@ def main() -> None:
         return run
 
     seed, track = detect(frames, boxes(face, 0.25), boxes(people, 0.3, classes=[0]))
-    print(json.dumps(plan(track, seed, width, height, scale)))
+    print(json.dumps(plan(track, seed, width, height, scale, find_cuts(frames))))
 
 
 if __name__ == "__main__":

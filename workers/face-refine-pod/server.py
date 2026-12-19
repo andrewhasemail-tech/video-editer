@@ -156,6 +156,9 @@ def run_job(job: dict) -> None:
             k = width_of(full) / 1280
             for name, value in (("keep_from", 39.0), ("keep_to", 43.0), ("tiny_px", 14.0), ("face_px_small", 30.0), ("face_px_large", 120.0)):
                 params.setdefault(name, round(value * k, 1))
+            # Full strength on every frame: frames given less came out covered in coloured scribbles
+            # in tests, and the larger faces go back to the source anyway (fade.py).
+            params.setdefault("large_face", 1.0)
         pick = None
         if str(params.get("select", "biggest")) == "biggest":
             job.update(stage="finding the subject")
