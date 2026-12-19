@@ -211,8 +211,8 @@ def _fill(frames, img, order, maps, valid, people, work, log, name):
 
 
 def _keep_off(valid, people, count: int):
-    """The pictures show the place, not the people in the clip: their detail stays off every person and a
-    thin rim round them, where the motion match slips (a fern's texture on the edge of an arm)."""
+    """A picture with nobody in it shows the place, not the people in the clip: its detail stays off every
+    person and a thin rim round them, where the motion match slips (a fern's texture on the edge of an arm)."""
     hh, hw = valid.shape[1:3]
     for n in range(count):
         m = (cv2.resize(people[n], (hw, hh), interpolation=cv2.INTER_AREA) > 25).astype(np.uint8)
@@ -350,7 +350,10 @@ def prepare(src_frames, total: int, w: int, h: int, refs: dict, work: Path, log,
             log.write(f"Detail from the {name} frame picture ({img.shape[1]}x{img.shape[0]}): covers {share[0]:.0%} of its own frame, {share[1]:.0%} halfway, {share[2]:.0%} at the far end\n")
             out[name] = (img, maps, valid)
             if people is not None:
-                _keep_off(valid, people, count)
+                # A picture of the empty place must stay off the people in the clip; the shot's own frame shows them.
+                model = people_model(log)
+                if model is None or float((person_mask(model, small) > 127).mean()) < 0.0005:
+                    _keep_off(valid, people, count)
                 got = _fill(frames[:count], img, order, maps, valid, people, work, log, name)
                 if got:
                     fills[name] = got
