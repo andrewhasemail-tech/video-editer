@@ -73,3 +73,19 @@ deletes the pod. Run it with Story Creator's own Electron so it can read the sav
 ```
 node_modules\electron\dist\electron.exe scripts\upscale-trial.cjs --src <clip.mp4> --out <folder> --branch <branch> --variant a:faces=0 --variant b:fidelity=0
 ```
+
+## Frame pictures (detail from the shot's own photos)
+
+AI video is usually made from a first and often a last frame picture that is far sharper than the
+clip. Send them and the worker takes fine detail from them instead of inventing it:
+
+1. `POST /refs` with the image file as the body returns `{"id"}`. Do it once per picture.
+2. Post the job with `ref_first=<id>` and/or `ref_last=<id>`.
+
+(For tests, a `.mkv` clip with attached pictures named `ref_first.*` and `ref_last.*` works too.)
+
+`anchor.py` finds where each picture sits in its frame (generators crop and scale), follows the
+motion through the clip, and puts the picture's detail wherever it still matches. A picture that is
+not a frame of the clip is detected and left out. Job options: `photo_detail` (0 to 1, how much),
+`photo_sigma` (how fine, 5 px at 3840 wide by default), `steady` (0 to 0.95, carries the upscaler's
+own detail along the motion where no picture reaches; 0.75 when pictures are sent).

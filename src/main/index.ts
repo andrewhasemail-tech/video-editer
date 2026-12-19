@@ -350,6 +350,29 @@ const runpodKey = async (): Promise<string | null> => {
   )
   return key || null
 }
+/**
+ * The shot's first and last frame pictures, as files, for the upscaler to take fine detail from. A picture that
+ * is not a frame of the clip (a character photo used as a start) does no harm: the server checks each against its frame.
+ */
+async function framePhotos(root: string, sceneId: string, shotId: string): Promise<{ first?: Buffer; last?: Buffer }> {
+  const shot = (await project.readShots(root, metaFor(root), sceneId).catch(() => [])).find((s) => s.id === shotId)
+  const out: { first?: Buffer; last?: Buffer } = {}
+  if (!shot) return out
+  for (const [which, ref] of [
+    ['first', shot.firstFrame],
+    ['last', shot.lastFrame]
+  ] as const) {
+    if (!ref || !REF_PHOTO.test(ref)) continue
+    const { kind, group, file } = splitRef(ref)
+    const dir =
+      kind === 'references'
+        ? referencesDir(root, sceneFileName(root, sceneId))
+        : path.join(root, 'Photos', kind === 'characters' ? 'Characters' : 'Locations', path.basename(group))
+    const data = await fs.readFile(path.join(dir, path.basename(file))).catch(() => null)
+    if (data && data.length <= 50 * 1024 * 1024) out[which] = data
+  }
+  return out
+}
 // "Fix faces" before the upscale, on a pod rented for it (see faceRefine.ts).
 const faceRefiner = new FaceRefineService({ fetch: (url, init) => net.fetch(url, init), runpodKey })
 /** The shot's character photos (first frame first) and its prompt, for the face fix to copy the face from. */
@@ -868,7 +891,7 @@ function registerIpc(): void {
       }
     }
     try {
-      await upscaler.upscale(from, tmpDest, file, sceneId, engine ? { engine } : {})
+      await upscaler.upscale(from, tmpDest, file, sceneId, { ...(engine ? { engine } : {}), frames: await framePhotos(root, sceneId, t.shotId) })
     } finally {
       if (from !== src) await fs.rm(from, { force: true })
     }

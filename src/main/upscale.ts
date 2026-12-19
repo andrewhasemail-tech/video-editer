@@ -431,7 +431,17 @@ export class UpscaleService {
   }
 
   /** Upscales `src` and saves the 4K copy as `dest`. `key` names the job for progress and cancel. */
-  async upscale(src: string, dest: string, key: string, sceneId: string, opts: { engine?: UpscaleEngine } = {}): Promise<string> {
+  /**
+   * `opts.frames` are the shot's first and last frame pictures: the server takes fine detail from them (see
+   * workers/upscale-pod/anchor.py). A server from before that feature answers 404 and the take is upscaled without them.
+   */
+  async upscale(
+    src: string,
+    dest: string,
+    key: string,
+    sceneId: string,
+    opts: { engine?: UpscaleEngine; frames?: { first?: Buffer; last?: Buffer } } = {}
+  ): Promise<string> {
     if (this.running.has(key)) throw new Error('This take is already being upscaled')
     const ctrl = new AbortController()
     const signal = ctrl.signal
@@ -448,8 +458,26 @@ export class UpscaleService {
       status('Checking the GPU')
       await this.ensureUp(c, status, signal)
       const data = await fs.readFile(src)
-      status('Sending the take', 0)
       const q = new URLSearchParams({ filename: path.basename(src), engine, preset: 'live-action', target: '4k', fmt: 'mp4-hevc' })
+      for (const which of ['first', 'last'] as const) {
+        const picture = opts.frames?.[which]
+        if (!picture) continue
+        status(`Sending the ${which} frame picture`)
+        const r = await this.deps
+          .fetch(`${c.base}/refs`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${c.token}`, 'Content-Type': 'application/octet-stream' },
+            body: new Uint8Array(picture),
+            signal
+          })
+          .catch((e) => {
+            if (signal.aborted) throw e
+            return null
+          })
+        const id = r && r.ok ? ((await r.json().catch(() => ({}))) as { id?: string }).id : undefined
+        if (id) q.set(`ref_${which}`, id)
+      }
+      status('Sending the take', 0)
       const res = await this.deps.fetch(`${c.base}/jobs?${q}`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${c.token}`, 'Content-Type': 'application/octet-stream' },

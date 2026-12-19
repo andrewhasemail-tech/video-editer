@@ -26,7 +26,7 @@ interface FakePod {
 }
 
 /** A fake RunPod pod API plus fake Upscale4K workers on its pods. */
-function fakeRunPod(opts: { busyGpus?: string[]; fail?: boolean; pods?: FakePod[]; key?: string } = {}) {
+function fakeRunPod(opts: { busyGpus?: string[]; fail?: boolean; pods?: FakePod[]; key?: string; refs?: boolean } = {}) {
   const pods: FakePod[] = opts.pods ?? []
   const calls: string[] = []
   const jobs = new Map<string, { polls: number }>()
@@ -74,8 +74,10 @@ function fakeRunPod(opts: { busyGpus?: string[]; fail?: boolean; pods?: FakePod[
       pod.status = 'RUNNING'
       return json({ ok: true, gpu: pod.gpu, queued: 0, busy: false })
     }
+    if (method === 'POST' && u.pathname === '/refs' && opts.refs) return json({ id: `ref${calls.filter((c) => c.endsWith('/refs')).length}` })
     if (method === 'POST' && u.pathname === '/jobs') {
       expect(u.searchParams.get('target')).toBe('4k')
+      calls.push(`job ${u.searchParams.get('ref_first') ?? '-'} ${u.searchParams.get('ref_last') ?? '-'}`)
       jobs.set('j1', { polls: 0 })
       return json({ id: 'j1', state: 'queued' })
     }
@@ -153,6 +155,19 @@ describe('4K upscale', () => {
     await settle()
     expect(rp.calls).toContain('terminate autopod00001')
     expect(rp.pods[0].status).toBe('TERMINATED')
+  })
+
+  it("sends the shot's frame pictures ahead of the take, and does without them on an older server", async () => {
+    const frames = { first: Buffer.from('FIRST'), last: Buffer.from('LAST') }
+    const rp = fakeRunPod({ refs: true })
+    const a = await setup(rp.fetch, { engine: 'seedvr2' })
+    await a.svc.upscale(a.src, path.join(a.dir, 'out.mp4'), 'k', 'scene1', { frames })
+    expect(rp.calls).toContain('job ref1 ref2')
+    const old = fakeRunPod({})
+    const b = await setup(old.fetch, { engine: 'seedvr2' })
+    await b.svc.upscale(b.src, path.join(b.dir, 'out.mp4'), 'k', 'scene1', { frames })
+    expect(old.calls).toContain('job - -')
+    expect(await fs.readFile(path.join(b.dir, 'out.mp4'), 'utf8')).toBe('4K VIDEO')
   })
 
   it('reuses a rented pod that is already up instead of renting another, and deletes it when done', async () => {

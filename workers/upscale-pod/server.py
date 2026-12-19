@@ -60,6 +60,7 @@ import upscale
 
 ROOT = Path(os.environ.get("UPSCALE4K_ROOT", "/workspace/upscale4k"))
 JOBS = ROOT / "jobs"
+REFS = ROOT / "refs"  # frame pictures sent ahead of a job (POST /refs)
 TOKEN = os.environ.get("UPSCALE4K_TOKEN", "")
 IDLE_STOP_MINUTES = float(os.environ.get("UPSCALE4K_IDLE_STOP_MINUTES", "30"))
 # "stop" keeps the pod for Upscale4K.exe to start again; "terminate" deletes it (pods Story Creator rents)
@@ -181,6 +182,8 @@ async def create_job(
     photo_detail: float = -1,
     photo_sigma: float = 0,
     cq: int = 0,
+    ref_first: str = "",
+    ref_last: str = "",
     model: str = "",
     _: None = Depends(auth),
 ):
@@ -218,7 +221,8 @@ async def create_job(
                     "bg_fidelity": min(1.0, max(0.0, bg_fidelity)) or None, "sensor": min(2.0, max(0.0, sensor)) or None,
                     "steady": min(0.95, max(0.0, steady)) or None, "overlap": min(16, max(0, overlap)) or None,
                     "photo_detail": min(1.0, photo_detail) if photo_detail >= 0 else None, "photo_sigma": min(20.0, max(0.0, photo_sigma)) or None,
-                    "cq": min(30, max(10, cq)) if cq else None},
+                    "cq": min(30, max(10, cq)) if cq else None,
+                    "ref_first": ref_file(ref_first), "ref_last": ref_file(ref_last)},
         "state": "uploading",
         "progress": 0.0,
         "stage": "receiving the file",
@@ -252,6 +256,37 @@ async def create_job(
     wake.set()
     touch()
     return public(job)
+
+
+def ref_file(ref_id: str) -> str | None:
+    """The stored picture for an id from POST /refs, or None."""
+    if not re.fullmatch(r"[0-9a-f]{16}", ref_id or ""):
+        return None
+    f = REFS / f"{ref_id}.img"
+    return str(f) if f.exists() else None
+
+
+@app.post("/refs")
+async def add_ref(request: Request, _: None = Depends(auth)):
+    """Stores a picture of the shot (its first or last frame picture; the body is the image file) and returns
+    {"id"}. Pass the id as ref_first or ref_last when posting the job; the picture is deleted with the job."""
+    touch()
+    REFS.mkdir(parents=True, exist_ok=True)
+    ref_id = secrets.token_hex(8)
+    f = REFS / f"{ref_id}.img"
+    size = 0
+    with open(f, "wb") as out:
+        async for chunk in request.stream():
+            size += len(chunk)
+            if size > 60 * 1024 * 1024:
+                out.close()
+                f.unlink(missing_ok=True)
+                raise HTTPException(413, "The picture is over 60 MB")
+            out.write(chunk)
+    if size == 0:
+        f.unlink(missing_ok=True)
+        raise HTTPException(400, "The upload was empty")
+    return {"id": ref_id}
 
 
 @app.get("/jobs")
@@ -337,6 +372,11 @@ def run_job(job: dict) -> None:
             shutil.rmtree(d / "work", ignore_errors=True)
             msg = str(e) or e.__class__.__name__
             update(job, state="failed", stage="failed", error=msg[-1500:], finished=time.time())
+        finally:
+            for k in ("ref_first", "ref_last"):
+                f = (job.get("options") or {}).get(k)
+                if f:
+                    Path(f).unlink(missing_ok=True)
 
 
 def worker_loop() -> None:

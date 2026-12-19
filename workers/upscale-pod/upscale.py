@@ -239,7 +239,16 @@ def run(src: Path, out: Path, work: Path, engine: str, preset: str, target: str,
         JOB["face_fidelity"] = float(JOB["fidelity"])
         JOB["fidelity"] = float(JOB.get("bg_fidelity") or 0)
     work.mkdir(parents=True, exist_ok=True)
-    src, JOB["_refs"] = take_refs(src, work, log)
+    src, refs = take_refs(src, work, log)
+    for name in ("first", "last"):  # pictures sent ahead of the job (POST /refs) win over attached ones
+        sent = JOB.get(f"ref_{name}")
+        if sent and Path(sent).exists():
+            refs[name] = Path(sent)
+    if refs:
+        log.write(f"Frame pictures for this job: {', '.join(sorted(refs))}\n")
+        # Where the pictures do not reach, the upscaler's own detail still shimmers: steady it.
+        JOB.setdefault("steady", 0.75)
+    JOB["_refs"] = refs
     JOB["_work"] = work
     info = probe(src)
     w, h = target_size(info["width"], info["height"], target)
