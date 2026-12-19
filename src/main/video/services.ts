@@ -71,10 +71,10 @@ async function failure(res: Response, what: string): Promise<Error> {
   try {
     const text = await res.text()
     try {
-      const j = JSON.parse(text) as { detail?: unknown; error?: unknown; message?: unknown }
-      const d = j.detail ?? j.error ?? j.message
+      const j = JSON.parse(text) as { detail?: unknown; error?: unknown; message?: unknown; msg?: unknown }
+      const d = j.detail ?? j.error ?? j.message ?? j.msg
       const m = d && typeof d === 'object' && 'message' in d ? (d as { message?: unknown }).message : undefined
-      detail = typeof d === 'string' ? d : typeof m === 'string' ? m : JSON.stringify(d)
+      detail = typeof d === 'string' ? d : typeof m === 'string' ? m : d === undefined ? text : JSON.stringify(d)
     } catch {
       detail = text
     }
@@ -83,7 +83,11 @@ async function failure(res: Response, what: string): Promise<Error> {
   }
   detail = detail.replace(/\s+/g, ' ').slice(0, 400)
   if (res.status === 401 || res.status === 403) return new Error(`${what}: the API key was refused. Check it in Video settings.${detail ? ` (${detail})` : ''}`)
-  if (res.status === 402) return new Error(`${what}: the account is out of credit. Add credit on the service's billing page.`)
+  // Show the service's own words: "out of credit" can also mean the wrong account's key, or a balance kept per model.
+  if (res.status === 402)
+    return new Error(
+      `${what}: the service says the account can't pay for this clip${detail ? ` ("${detail}")` : ''}. Check the balance on its billing page, and that the key in Video settings is from that account.`
+    )
   return new Error(`${what} failed (HTTP ${res.status})${detail ? `: ${detail}` : ''}`)
 }
 

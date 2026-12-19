@@ -222,6 +222,15 @@ describe('Seedance on aivideoapi.ai', () => {
     }
   })
 
+  it("shows the service's own words when it refuses payment", async () => {
+    const net = fakeNet([
+      ...upload,
+      [/videos\/generations$/, () => new Response(JSON.stringify({ msg: 'Insufficient balance for doubao-seedance-2.5' }), { status: 402 })]
+    ])
+    const err = await generateSeedanceAivideoapi(net.fetch, job, { key: 'k', falKey: 'f' }).catch((e) => e as Error)
+    expect(String(err)).toMatch(/can't pay for this clip \("Insufficient balance for doubao-seedance-2.5"\)/)
+  })
+
   it('explains a failed job and a refused key', async () => {
     const failing = fakeNet([
       ...upload,
