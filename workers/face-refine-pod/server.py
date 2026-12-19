@@ -154,11 +154,16 @@ def run_job(job: dict) -> None:
                             "-c:v", "libx264", "-crf", "6", "-preset", "fast", "-pix_fmt", "yuv420p", str(COMFY / "input" / clip)], check=True)
             # Sizes are in the clip's own pixels, and an upscaled face is three times a 720p one.
             k = width_of(full) / 1280
-            for name, value in (("keep_from", 39.0), ("keep_to", 43.0), ("tiny_px", 14.0), ("face_px_small", 30.0), ("face_px_large", 120.0)):
+            for name, value in (("keep_from", 67.0), ("keep_to", 80.0), ("tiny_px", 14.0), ("face_px_small", 30.0), ("face_px_large", 120.0)):
                 params.setdefault(name, round(value * k, 1))
             # Full strength on every frame: frames given less came out covered in coloured scribbles
             # in tests, and the larger faces go back to the source anyway (fade.py).
             params.setdefault("large_face", 1.0)
+            # The whole redrawn area goes back, not only the face: a generator smears the ground round
+            # someone who moves fast, and next to a sharp upscale that shows as a soft patch following
+            # their head. The redraw has clean ground and hair there.
+            params.setdefault("paste_region", "full_crop")
+            params.setdefault("feather", 60)
         pick = None
         if str(params.get("select", "biggest")) == "biggest":
             job.update(stage="finding the subject")
