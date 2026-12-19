@@ -12,7 +12,7 @@ BODY_DETECTOR = "person_yolov8m-seg.pt"  # finds the head from the body where th
 DEFAULTS = {
     "denoise": 0.4,  # base denoise; H3 Per-Frame Denoise scales it down for larger faces
     "small_face": 1.0,  # multiplier at face_px_small and below
-    "large_face": 0.35,  # multiplier at face_px_large and above
+    "large_face": 1.0,  # multiplier at face_px_large and above (frames given less than 1 came out scribbled over)
     "face_px_small": 30.0,
     "face_px_large": 120.0,
     "crop_factor": 3.0,
