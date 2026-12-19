@@ -6,7 +6,8 @@ tall, so most of what is redrawn is thrown away when it is pasted back that smal
 then enlarges a blur. Fixing the face after the upscale keeps it: at 4K the same face is 20 to 45 px.
 A whole 4K clip is too much for the fix to hold in memory and nearly all of it needs nothing, so
 this finds the subject, the frames where their face is under HAND px tall, and one fixed window
-(1280x720, or 1920x1080 when the face travels further) that holds the face for that stretch.
+(1280x720, or 1920x1080 when the face travels further) that holds the face and the area redrawn
+round it for that stretch.
 
   python window.py <video>
 
@@ -26,6 +27,7 @@ import numpy as np
 
 SMALL_W = 1280  # detection runs on the clip scaled to this width
 GAP = 12  # frames; a shorter break in the small-face stretch is bridged
+HAND = 240.0  # px of face height at 3840 wide: the stretch is where the subject's face is smaller than this
 TAIL = 6  # frames kept after the stretch, for the hand-over back to the original
 
 
@@ -83,7 +85,7 @@ def find_cuts(frames) -> set:
 def plan(track, seed, width: int, height: int, scale: float, cuts=frozenset()):
     """track: per frame (cx, cy, h) at detection scale or None; scale: clip px per detection px;
     cuts: frames that start a new shot."""
-    hand = 130.0 * width / 3840
+    hand = HAND * width / 3840
     hs = np.array([t[2] * scale if t else np.nan for t in track])
     small = np.where(~np.isnan(hs) & (hs < hand))[0]
     if not len(small):
@@ -102,21 +104,24 @@ def plan(track, seed, width: int, height: int, scale: float, cuts=frozenset()):
     stop = min([c for c in cuts if c > e] + [len(track)]) - 1  # the last frame of this shot
     hard = e + TAIL >= stop and stop < len(track) - 1  # the stretch runs into a cut
     e = stop if hard else min(stop, e + TAIL)
-    pts = np.array([(t[0] * scale, t[1] * scale, t[2] * scale) for t in track[s : e + 1] if t])
-    x_lo, x_hi, y_lo, y_hi = pts[:, 0].min(), pts[:, 0].max(), pts[:, 1].min(), pts[:, 1].max()
-    reach = 1.6 * pts[:, 2].max()  # room round the face for its crop
-    for w, h in ((1280, 720), (1920, 1080)):
-        w, h = min(w, width), min(h, height)
-        if x_hi - x_lo + 2 * reach <= w and y_hi - y_lo + 2 * reach <= h:
-            cx, cy = (x_lo + x_hi) / 2, (y_lo + y_hi) / 2 + 0.15 * h  # a little low, to show the shoulders
-            x = int(min(max(0, cx - w / 2), width - w)) // 2 * 2
-            y = int(min(max(0, cy - h / 2), height - h)) // 2 * 2
-            if y_lo - reach < y:  # the shift down must not cut the face's crop off at the top
-                y = int(max(0, y_lo - reach)) // 2 * 2
-            ref = None
-            if seed and seed[0] * scale >= 100:
-                ref = {"frame_index": int(seed[1]), "X": int(seed[2][0] * scale), "Y": int(seed[2][1] * scale), "height": int(round(seed[0] * scale))}
-            return {"start": int(s), "end": int(e), "x": x, "y": y, "w": int(w), "h": int(h), "hard_end": bool(hard), "self_ref": ref}
+    ref = None
+    if seed and seed[0] * scale >= 100:
+        ref = {"frame_index": int(seed[1]), "X": int(seed[2][0] * scale), "Y": int(seed[2][1] * scale), "height": int(round(seed[0] * scale))}
+    # Each frame needs room round the face for its crop (1.6 face heights each way). When no window
+    # holds the whole stretch, the stretch gives up frames from its end, where the face is biggest.
+    while e - s >= 8:
+        pts = np.array([(t[0] * scale, t[1] * scale, 1.6 * t[2] * scale) for t in track[s : e + 1] if t])
+        x_lo, x_hi = (pts[:, 0] - pts[:, 2]).min(), (pts[:, 0] + pts[:, 2]).max()
+        y_lo, y_hi = (pts[:, 1] - pts[:, 2]).min(), (pts[:, 1] + pts[:, 2]).max()
+        for w, h in ((1280, 720), (1920, 1080)):
+            w, h = min(w, width), min(h, height)
+            if x_hi - x_lo <= w and y_hi - y_lo <= h:
+                x = int(min(max(0, (x_lo + x_hi) / 2 - w / 2), width - w)) // 2 * 2
+                y = min(max((y_lo + y_hi) / 2 + 0.15 * h - h / 2, y_hi - h), y_lo)  # a little low, to show the shoulders
+                y = int(min(max(0, y), height - h)) // 2 * 2
+                return {"start": int(s), "end": int(e), "x": x, "y": y, "w": int(w), "h": int(h), "hard_end": bool(hard), "self_ref": ref}
+        e -= 4
+        hard = False
     return None
 
 

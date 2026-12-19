@@ -89,3 +89,22 @@ motion through the clip, and puts the picture's detail wherever it still matches
 not a frame of the clip is detected and left out. Job options: `photo_detail` (0 to 1, how much),
 `photo_sigma` (how fine, 5 px at 3840 wide by default), `steady` (0 to 0.95, carries the upscaler's
 own detail along the motion where no picture reaches; 0.75 when pictures are sent).
+
+Generators also smear the ground round a fast mover (a soft halo round a runner's head), and that
+smear matches no picture, so the step above leaves it soft. Where the background holds still enough
+for one camera model to place the picture (a locked or gently moving camera, checked per frame),
+`anchor.py` fills the area round each person from the picture itself: `person_yolov8m-seg.pt` finds
+the people, a small figure in the picture is covered over first, and anything in the person's own
+colours that differs from the picture's background (hair in motion) is left alone. Without the
+outline model, or when the camera moves too freely, nothing is filled. The fill fades out as a
+person grows (whole under 2% of the frame, off from 5%): a large figure has no halo. The detail
+of a picture with nobody in it is also kept off every person and a thin rim round them, so a fern
+never prints on an arm; a picture that shows the people (the shot's own frame) still sharpens them. The log says which.
+
+## People are never blurrier than the source
+
+SeedVR2 reads a fast-moving person's motion as blur and smooths their face and hair, most of all
+in rebuild mode, and leaves a soft halo round them. `NoAddedBlur` in `upscale.py` finds each person
+(`person_yolov8m-seg.pt`) and, on and just round them, puts the plain enlargement of the source back
+wherever the upscaled frame holds less detail than the source frame did. `guard=0` on a job, or
+`UPSCALE4K_GUARD=0`, turns it off.

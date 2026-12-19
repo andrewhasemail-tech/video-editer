@@ -589,6 +589,56 @@ class Steadier:
         return out
 
 
+class NoAddedBlur:
+    """A generative upscale can come back blurrier than its source on a fast-moving person: it reads
+    their motion as blur and smooths the face and hair, and leaves a soft halo round them. On and
+    round each person, wherever the upscaled frame holds less detail than the source frame did, the
+    plain enlargement of the source is put back. The rest of the frame is not touched."""
+
+    def __init__(self, log):
+        self.model = anchor.people_model(log)
+        self.prev = None
+        if self.model is not None:
+            log.write("People are kept at least as sharp as the source (no added blur)\n")
+
+    @staticmethod
+    def _energy(img):
+        import cv2
+        import numpy as np
+
+        g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY).astype(np.float32)
+        return cv2.GaussianBlur(np.abs(g - cv2.GaussianBlur(g, (0, 0), 1.5)), (0, 0), 4)
+
+    def __call__(self, img, frame_src):
+        import cv2
+        import numpy as np
+
+        if self.model is None:
+            return img
+        a = anchor.person_mask(self.model, frame_src).astype(np.float32) / 255
+        area = float((a > 0.5).sum())
+        if area < 50:
+            self.prev = None
+            return img
+        h, w = frame_src.shape[:2]
+        H, W = img.shape[:2]
+        k = W / w  # sizes below are in source px at 1280 wide
+        s = w / 1280
+        small = cv2.resize(img, (w, h), interpolation=cv2.INTER_AREA)
+        m = np.clip((self._energy(frame_src) / np.maximum(self._energy(small), 0.4) - 0.95) / 0.25, 0, 1)
+        r = int(max(4 * s, 0.22 * area**0.5))
+        zone = cv2.GaussianBlur(cv2.dilate((a > 0.3).astype(np.float32), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))), (0, 0), r / 2)
+        m = cv2.GaussianBlur(m * zone, (0, 0), 1.5 * s)
+        if self.prev is not None and self.prev.shape == m.shape:
+            m = 0.6 * m + 0.4 * self.prev
+        self.prev = m
+        if float(m.max()) < 0.02:
+            return img
+        plain = cv2.resize(frame_src, (W, H), interpolation=cv2.INTER_LANCZOS4).astype(np.float32)
+        M = cv2.resize(m, (W, H), interpolation=cv2.INTER_LINEAR)[..., None]
+        return np.clip(img * (1 - M) + plain * M + 0.5, 0, 255).astype(np.uint8)
+
+
 def finish_frames(pngs: list[Path], src: Path, info: dict, w: int, h: int, tracks: list, closeups: list[list[Path]], progress, log, keeps=()) -> None:
     """Rewrites the upscaled PNG frames in place: mixes the job's fidelity share of the plain
     enlargement of the source in, then blends each rebuilt face over the frame."""
@@ -599,7 +649,8 @@ def finish_frames(pngs: list[Path], src: Path, info: dict, w: int, h: int, track
 
     steady = float(JOB.get("steady") or 0)
     refs = JOB.get("_refs") or {}
-    if fidelity <= 0 and not tracks and not keeps and sensor <= 0 and steady <= 0 and not refs:
+    guard_on = str(JOB.get("guard", os.environ.get("UPSCALE4K_GUARD", "1"))) not in ("0", "False", "false")
+    if fidelity <= 0 and not tracks and not keeps and sensor <= 0 and steady <= 0 and not refs and not guard_on:
         return
     anchors = None
     if refs:
@@ -610,6 +661,12 @@ def finish_frames(pngs: list[Path], src: Path, info: dict, w: int, h: int, track
             log.write(f"Frame pictures not used: {e}\n")
     photo = float(JOB.get("photo_detail", 1) or 0)
     steadier = Steadier(steady) if steady > 0 else None
+    guard = None
+    if guard_on:
+        try:
+            guard = NoAddedBlur(log)
+        except Exception as e:  # a bonus step: never fail the job over it
+            log.write(f"No-added-blur step skipped: {e}\n")
     if steadier:
         log.write(f"Steadying redrawn detail along the motion, amount {steadier.amount:.2f}\n")
     if sensor > 0:
@@ -629,6 +686,8 @@ def finish_frames(pngs: list[Path], src: Path, info: dict, w: int, h: int, track
             img = cv2.addWeighted(img, 1 - fidelity, plain, fidelity, 0)
         if steadier:
             img = steadier(img, frame_src)
+        if guard:
+            img = guard(img, frame_src)
         for t, cp in zip(tracks, closeups):
             i = n - t.start
             if 0 <= i < len(t.cx) and i < len(cp):
