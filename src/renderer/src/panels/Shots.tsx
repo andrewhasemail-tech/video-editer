@@ -217,6 +217,7 @@ export function ShotsPanel(_: IDockviewPanelProps): ReactNode {
                     root={root}
                     sceneId={scene.id}
                     shot={s}
+                    label={label}
                     edit={(patch) => edit(s.id, patch)}
                     flush={flushShots}
                     busy={!!rendering}

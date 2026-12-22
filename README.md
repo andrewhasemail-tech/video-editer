@@ -90,6 +90,7 @@ On Windows, `powershell -ExecutionPolicy Bypass -File scripts\desktop-shortcut.p
 - **References panel:** import pictures (button or drag and drop) into the scene's
   `references/` folder, view them with zoom and pan, lay one over the 3D preview to match the
   framing, and **Generate environment** to have the agent build a Blender blockout from it.
+  **Send to 4A** adds the picture to the open shot; its menu makes it the first frame, last frame or reference 1, 2…
 - **Binder:** folders and scenes, add, rename (double-click), reorder, delete to Trash, open a
   scene's folder. Scenes are numbered in reading order; word count per scene.
 - **Editor:** rich-text scene editor saved as Markdown, title and one-line synopsis, autosave,

@@ -1,12 +1,9 @@
 import type { IDockviewPanelProps } from 'dockview-react'
 import { useEffect, useState, type ReactNode } from 'react'
-import { findNode, listScenes } from '../../../shared/binder'
-import { shotLabel } from '../../../shared/shots'
 import type { PhotoKind, PhotoLibrary } from '../../../shared/types'
+import { photoPlace, placeName, type PhotoPlace } from '../../../shared/video'
 import { useProject } from '../store'
-
-type UseAs = 'first' | 'last' | 'photo'
-const USE_AS: Record<UseAs, string> = { first: 'First frame', last: 'Last frame', photo: 'Photo to send' }
+import { PhotoPlaceMenu, SendToShot, useOpenShot } from './PhotoPlaceMenu'
 
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e)).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 const WORDS: Record<PhotoKind, { one: string; many: string; notes: string }> = {
@@ -16,7 +13,8 @@ const WORDS: Record<PhotoKind, { one: string; many: string; notes: string }> = {
 
 /** The project's photos: a location bible and a reference folder for each character. */
 export function PhotosPanel({ api }: IDockviewPanelProps): ReactNode {
-  const { root, meta, selectedId, shots, selectedShotId, updateShots } = useProject()
+  const { root, selectedShotId } = useProject()
+  const { shot, label, place } = useOpenShot()
   const [kind, setKind] = useState<PhotoKind>('locations')
   const [lib, setLib] = useState<PhotoLibrary>({ locations: [], characters: [] })
   const [picked, setPicked] = useState<Record<PhotoKind, string | null>>({ locations: null, characters: null })
@@ -68,65 +66,21 @@ export function PhotosPanel({ api }: IDockviewPanelProps): ReactNode {
   }
   const w = WORDS[kind]
 
-  // The shot open in the Shot list: photos can be sent to its AI video as the first or last frame.
+  // Each photo has its own menu: the open shot's first frame, last frame or a numbered reference.
   const [sent, setSent] = useState<string | null>(null)
-  const scenes = listScenes(meta.binder)
-  const sceneNode = selectedId ? findNode(meta.binder, selectedId) : undefined
-  const shotIndex = shots && selectedShotId ? shots.findIndex((x) => x.id === selectedShotId) : -1
-  const shot = shotIndex >= 0 && shots ? shots[shotIndex] : null
-  const label = shot && sceneNode ? shotLabel(scenes.findIndex((x) => x.id === sceneNode.id) + 1, shotIndex) : ''
-  const refFor = (file: string): string => `${kind === 'locations' ? 'Locations' : 'Characters'}/${group?.name}/${file}`
-  const roleOf = (file: string): string[] => {
-    if (!shot) return []
-    const ref = refFor(file)
-    return [...(shot.firstFrame === ref ? ['First'] : []), ...(shot.lastFrame === ref ? ['Last'] : []), ...(shot.refPhotos?.includes(ref) ? ['Photo'] : [])]
-  }
-  // Each photo has its own menu: set it as the open shot's first frame, last frame or a photo to send, or stop using it.
-  const setRole = (file: string, role: UseAs | ''): void => {
-    if (!shot) return
-    const ref = refFor(file)
-    const id = shot.id
-    updateShots((list) =>
-      list.map((x) => {
-        if (x.id !== id) return x
-        const next = { ...x }
-        if (role === 'first') next.firstFrame = ref
-        else if (next.firstFrame === ref) delete next.firstFrame
-        if (role === 'last') next.lastFrame = ref
-        else if (next.lastFrame === ref) delete next.lastFrame
-        const others = (x.refPhotos ?? []).filter((r) => r !== ref)
-        const refs = role === 'photo' ? [...others, ref] : others
-        if (refs.length) next.refPhotos = refs
-        else delete next.refPhotos
-        return next
-      })
-    )
-    setSent(role ? `Set as ${label}'s ${USE_AS[role].toLowerCase()}` : `No longer used in ${label}`)
-  }
   useEffect(() => setSent(null), [selectedShotId])
-  const useMenu = (file: string, cls = 'small'): ReactNode => {
-    const roles = roleOf(file)
-    const value: UseAs | '' = roles.includes('First') ? 'first' : roles.includes('Last') ? 'last' : roles.includes('Photo') ? 'photo' : ''
-    return (
-      <select
-        className={`${cls} ${value ? 'on' : ''}`}
-        value={value}
-        disabled={!shot}
-        aria-label={`Use this photo in ${label || 'the shot'}`}
-        title={!shot ? 'Open a shot in the Shot list first' : `Use this photo in ${label}'s AI video: as its first frame, last frame, or a photo to send`}
-        onClick={(e) => e.stopPropagation()}
-        onChange={(e) => setRole(file, e.target.value as UseAs | '')}
-      >
-        <option value="">{shot ? `Use in ${label}…` : 'Use in shot…'}</option>
-        {(Object.keys(USE_AS) as UseAs[]).map((k) => (
-          <option key={k} value={k}>
-            {USE_AS[k]}
-          </option>
-        ))}
-        {value && <option value="">Not used</option>}
-      </select>
-    )
+  const refFor = (file: string): string => `${kind === 'locations' ? 'Locations' : 'Characters'}/${group?.name}/${file}`
+  const send = (file: string, to: PhotoPlace | null): void => {
+    place(refFor(file), to)
+    setSent(to ? `Set as ${label}'s ${placeName(to).toLowerCase()}. It shows in the shot’s AI video section.` : `No longer used in ${label}.`)
   }
+  const roleOf = (file: string): string | null => {
+    const at = shot && photoPlace(shot, refFor(file))
+    return at ? placeName(at) : null
+  }
+  const useMenu = (file: string, cls = 'small'): ReactNode => (
+    <PhotoPlaceMenu className={cls} shot={shot} label={label} photo={refFor(file)} onPlace={(to) => send(file, to)} />
+  )
   const bigPhoto = group?.photos.find((p) => p.file === big) ?? null
 
   return (
@@ -147,8 +101,8 @@ export function PhotosPanel({ api }: IDockviewPanelProps): ReactNode {
         </span>
         <span className="spacer" />
       </div>
-      {!shot && <p className="muted small pad">Open a shot in the Shot list to use these photos as its first or last frame.</p>}
-      {sent && <p className="ok small pad">{sent}. It shows in the shot&rsquo;s AI video section.</p>}
+      {!shot && <p className="muted small pad">Open a shot in the Shot list to use these photos as its first frame, last frame or references.</p>}
+      {sent && <p className="ok small pad">{sent}</p>}
       {error && <p className="error small pad">{error}</p>}
       <div className="photos-body">
         <div className="photos-list">
@@ -245,6 +199,7 @@ export function PhotosPanel({ api }: IDockviewPanelProps): ReactNode {
                 <div className="photos-big-bar">
                   <span className="small muted">{bigPhoto.file}</span>
                   <span className="spacer" />
+                  <SendToShot shot={shot} label={label} photo={refFor(bigPhoto.file)} onPlace={(to) => send(bigPhoto.file, to)} />
                   {useMenu(bigPhoto.file)}
                   <button className="btn small" onClick={() => setBig(null)} title="Back to all photos">
                     Back
@@ -267,7 +222,7 @@ export function PhotosPanel({ api }: IDockviewPanelProps): ReactNode {
                   <div key={p.file} className="photos-cell">
                     <button className="photos-thumb" onClick={() => setBig(p.file)} title={p.file}>
                       <img src={p.url} alt={p.file} loading="lazy" />
-                      {roleOf(p.file).length > 0 && <span className="photos-role">{roleOf(p.file).join(' · ')}</span>}
+                      {roleOf(p.file) && <span className="photos-role">{roleOf(p.file)}</span>}
                     </button>
                     {useMenu(p.file, 'small photos-use-btn')}
                   </div>

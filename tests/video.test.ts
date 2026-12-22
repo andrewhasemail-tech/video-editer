@@ -3,7 +3,18 @@ import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { parseShotFile, serializeShotFile, newShot } from '../src/shared/shots'
-import { clipSeconds, composePrompt, estimateCost, ltxFrames, parseRefPhotos, shotPhotos, starterPrompt } from '../src/shared/video'
+import {
+  clipSeconds,
+  composePrompt,
+  estimateCost,
+  ltxFrames,
+  parseRefPhotos,
+  photoPlace,
+  photoPlaces,
+  placePhoto,
+  shotPhotos,
+  starterPrompt
+} from '../src/shared/video'
 import { cleanEndpointId, generateLtx, generateSeedance, generateSeedanceAivideoapi, generateWan, type Fetch } from '../src/main/video/services'
 import { VideoService, type StoredVideoSettings } from '../src/main/video/generate'
 
@@ -60,6 +71,33 @@ describe('shot video fields', () => {
     const [g] = parseShotFile(serializeShotFile([{ ...newShot('g'), guideFollow: 'camera' }])).shots
     expect(g.guideFollow).toBe('camera')
     expect(parseShotFile(JSON.stringify({ shots: [{ id: 'h', guideFollow: 'walls' }] })).shots[0].guideFollow).toBeUndefined()
+  })
+
+  it('gives each photo of a shot a place: first frame, last frame or a numbered reference', () => {
+    const [a, b, c, d, e] = ['a', 'b', 'c', 'd', 'e'].map((n) => `References/${n}.png`)
+    const five = { refPhotos: [a, b, c, d, e] }
+    // Five photos: first frame, last frame and references 1 to 5.
+    expect(photoPlaces(five, c)).toEqual(['first', 'last', 1, 2, 3, 4, 5])
+    expect(photoPlaces({}, a)).toEqual(['first', 'last', 1])
+    expect(photoPlaces({ refPhotos: [a] }, b)).toEqual(['first', 'last', 1, 2])
+    expect(photoPlace(five, c)).toBe(3)
+    expect(photoPlace({ firstFrame: a, refPhotos: [a, b] }, b)).toBe(1)
+    expect(photoPlace(five, 'References/z.png')).toBeNull()
+
+    // References trade numbers; a new one slides in.
+    expect(placePhoto({ refPhotos: [a, b, c] }, c, 1).refPhotos).toEqual([c, b, a])
+    expect(placePhoto({ refPhotos: [a, b] }, c, 3).refPhotos).toEqual([a, b, c])
+    expect(placePhoto({ refPhotos: [a, b] }, c, 1).refPhotos).toEqual([c, a, b])
+    // The frame a picked photo replaces takes its old place; a new photo just replaces it.
+    expect(placePhoto({ firstFrame: a, refPhotos: [b, c] }, c, 'first')).toEqual({ firstFrame: c, lastFrame: undefined, refPhotos: [b, a] })
+    expect(placePhoto({ firstFrame: a, refPhotos: [b] }, c, 'first')).toEqual({ firstFrame: c, lastFrame: undefined, refPhotos: [b] })
+    expect(placePhoto({ firstFrame: a, lastFrame: b }, a, 'last')).toEqual({ firstFrame: b, lastFrame: a, refPhotos: undefined })
+    // A frame turned into a reference leaves the frame empty.
+    expect(placePhoto({ firstFrame: a, refPhotos: [b] }, a, 1)).toEqual({ firstFrame: undefined, lastFrame: undefined, refPhotos: [a, b] })
+    // Taking out, also when one photo is both frames.
+    expect(placePhoto(five, b, null).refPhotos).toEqual([a, c, d, e])
+    expect(placePhoto({ firstFrame: a, lastFrame: a }, a, null)).toEqual({ firstFrame: undefined, lastFrame: undefined, refPhotos: undefined })
+    expect(placePhoto({ firstFrame: a, lastFrame: a }, b, 'first')).toEqual({ firstFrame: b, lastFrame: a, refPhotos: undefined })
   })
 
   it('orders the photos with the first frame first and the last frame last', () => {

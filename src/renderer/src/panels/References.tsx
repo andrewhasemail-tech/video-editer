@@ -1,7 +1,9 @@
 import type { IDockviewPanelProps } from 'dockview-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { findNode } from '../../../shared/binder'
+import { photoPlace } from '../../../shared/video'
 import { useProject } from '../store'
+import { PhotoPlaceMenu, SendToShot, useOpenShot } from './PhotoPlaceMenu'
 
 type Ref = { file: string; url: string }
 
@@ -13,6 +15,7 @@ export const GENERATE_PROMPT = (file: string): string =>
 /** The scene's reference pictures: a strip of thumbnails, a large view with zoom and pan, and actions. */
 export function ReferencesPanel({ api }: IDockviewPanelProps): ReactNode {
   const { root, meta, selectedId, overlay, setOverlay, agent } = useProject()
+  const { shot, label, place } = useOpenShot()
   const scene = selectedId ? findNode(meta.binder, selectedId) : undefined
   const sceneId = scene?.kind === 'scene' ? scene.id : null
   const [refs, setRefs] = useState<Ref[]>([])
@@ -67,6 +70,12 @@ export function ReferencesPanel({ api }: IDockviewPanelProps): ReactNode {
   const newest = (before: Ref[]) => (list: Ref[]): string | null => list.find((r) => !before.some((b) => b.file === r.file))?.file ?? list[0]?.file ?? null
   const cur = refs.find((r) => r.file === current) ?? null
 
+  const refOf = (file: string): string => `References/${file}`
+  const badge = (file: string): ReactNode => {
+    const at = shot && photoPlace(shot, refOf(file))
+    return at ? <span className="ref-n">{at === 'first' ? 'First' : at === 'last' ? 'Last' : at}</span> : null
+  }
+
   const generate = async (): Promise<void> => {
     if (!cur) return
     setError(null)
@@ -100,6 +109,8 @@ export function ReferencesPanel({ api }: IDockviewPanelProps): ReactNode {
         </button>
         {cur && (
           <>
+            <SendToShot shot={shot} label={label} photo={refOf(cur.file)} onPlace={(to) => place(refOf(cur.file), to)} />
+            <PhotoPlaceMenu shot={shot} label={label} photo={refOf(cur.file)} onPlace={(to) => place(refOf(cur.file), to)} />
             <button className="btn small" onClick={() => setOverlay(overlay === cur.url ? null : cur.url)} title="Show this picture over the 3D preview">
               {overlay === cur.url ? 'Hide overlay' : 'Overlay on preview'}
             </button>
@@ -144,6 +155,7 @@ export function ReferencesPanel({ api }: IDockviewPanelProps): ReactNode {
             {refs.map((r) => (
               <button key={r.file} className={`ref-thumb ${r.file === current ? 'on' : ''}`} onClick={() => setCurrent(r.file)} title={r.file}>
                 <img src={r.url} alt={r.file} />
+                {badge(r.file)}
               </button>
             ))}
           </div>

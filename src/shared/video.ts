@@ -96,7 +96,7 @@ export function parseRefPhotos(v: unknown): string[] | undefined {
   if (!Array.isArray(v)) return undefined
   const list = [
     ...new Set(v.filter((p): p is string => typeof p === 'string' && REF_PHOTO.test(p) && !p.split('/').some((s) => s === '..' || s === '.')))
-  ].slice(0, 12)
+  ].slice(0, MAX_REF_PHOTOS)
   return list.length ? list : undefined
 }
 
@@ -174,6 +174,71 @@ export function shotPhotos(
   const middle = ticked.filter((r) => r !== first && r !== last).slice(0, Math.max(0, room))
   const refs = [...new Set([...(first ? [first] : []), ...middle, ...(last ? [last] : [])])]
   return { refs, first, last }
+}
+
+/** The most photos a shot keeps besides its first and last frames. */
+export const MAX_REF_PHOTOS = 12
+
+/** A photo's place in a shot: the first frame, the last frame, or reference 1, 2, 3… */
+export type PhotoPlace = 'first' | 'last' | number
+
+type ShotPicks = { refPhotos?: string[]; firstFrame?: string; lastFrame?: string }
+
+/** The shot's references in order: its picked photos, without the ones used as the first or last frame. */
+export const shotReferences = (shot: ShotPicks): string[] => (shot.refPhotos ?? []).filter((r) => r !== shot.firstFrame && r !== shot.lastFrame)
+
+/** Where the photo sits in the shot, or null when the shot does not use it. */
+export function photoPlace(shot: ShotPicks, ref: string): PhotoPlace | null {
+  if (shot.firstFrame === ref) return 'first'
+  if (shot.lastFrame === ref) return 'last'
+  const i = shotReferences(shot).indexOf(ref)
+  return i < 0 ? null : i + 1
+}
+
+/** The places a photo can take: first frame, last frame, and one reference per picked photo (counting this one). */
+export function photoPlaces(shot: ShotPicks, ref: string): PhotoPlace[] {
+  const refs = shotReferences(shot)
+  const count = refs.includes(ref) ? refs.length : Math.min(refs.length + 1, MAX_REF_PHOTOS)
+  return ['first', 'last', ...Array.from({ length: count }, (_, i) => i + 1)]
+}
+
+export const placeName = (place: PhotoPlace): string => (place === 'first' ? 'First frame' : place === 'last' ? 'Last frame' : `Reference ${place}`)
+
+/**
+ * The shot's photos with this one moved to a place, or taken out (null). Two references trade numbers,
+ * and a photo that had a place gives it to the frame it replaces, so no picked photo drops out. A photo
+ * new to the shot replaces the frame, or slides in among the references.
+ */
+export function placePhoto(
+  shot: ShotPicks,
+  ref: string,
+  place: PhotoPlace | null
+): Record<'firstFrame' | 'lastFrame', string | undefined> & { refPhotos: string[] | undefined } {
+  const from = photoPlace(shot, ref)
+  let refs = shotReferences(shot)
+  let first = shot.firstFrame === ref ? undefined : shot.firstFrame
+  let last = shot.lastFrame === ref ? undefined : shot.lastFrame
+  if (typeof place === 'number') {
+    const to = Math.max(0, place - 1)
+    if (typeof from === 'number' && to < refs.length) {
+      refs[from - 1] = refs[to]
+      refs[to] = ref
+    } else {
+      refs = refs.filter((r) => r !== ref)
+      refs.splice(to, 0, ref)
+    }
+  } else {
+    const out = place === 'first' ? first : place === 'last' ? last : undefined
+    if (place === 'first') first = ref
+    if (place === 'last') last = ref
+    // The replaced frame takes the place this photo came from, unless it is still the other frame.
+    const homeless = out && out !== first && out !== last ? out : undefined
+    if (homeless && from === 'first') first = homeless
+    else if (homeless && from === 'last') last = homeless
+    refs = refs.flatMap((r) => (r !== ref ? [r] : homeless ? [homeless] : []))
+  }
+  refs = refs.slice(0, MAX_REF_PHOTOS)
+  return { firstFrame: first, lastFrame: last, refPhotos: refs.length ? refs : undefined }
 }
 
 export interface PromptParts {

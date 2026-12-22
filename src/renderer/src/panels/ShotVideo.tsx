@@ -17,16 +17,22 @@ import {
   clipSeconds,
   estimateCost,
   money,
+  photoPlace,
+  placeName,
+  placePhoto,
   shotPhotos,
+  shotReferences,
   starterPrompt,
   withoutGuide,
   type GuideFollow,
+  type PhotoPlace,
   type LtxSize,
   type SeedanceService,
   type SeedanceTier,
   type WanResolution,
   type VideoModel
 } from '../../../shared/video'
+import { PhotoPlaceMenu } from './PhotoPlaceMenu'
 
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e)).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 
@@ -34,6 +40,8 @@ interface Props {
   root: string
   sceneId: string
   shot: Shot
+  /** The shot's label, such as 4A. */
+  label: string
   edit: (patch: Partial<Shot>) => void
   flush: () => Promise<void>
   /** Called with the new take once the clip is filed. */
@@ -43,7 +51,7 @@ interface Props {
 }
 
 /** The shot's AI video: prompt, model, reference photos and the Generate button. */
-export function ShotVideo({ root, sceneId, shot, edit, flush, onTake, busy }: Props): ReactNode {
+export function ShotVideo({ root, sceneId, shot, label, edit, flush, onTake, busy }: Props): ReactNode {
   const [lib, setLib] = useState<PhotoLibrary | null>(null)
   const [sceneRefs, setSceneRefs] = useState<{ file: string; url: string }[]>([])
   const [settings, setSettings] = useState<VideoSettingsView | null>(null)
@@ -53,7 +61,7 @@ export function ShotVideo({ root, sceneId, shot, edit, flush, onTake, busy }: Pr
   const [done, setDone] = useState<string | null>(null)
   const model: VideoModel = shot.videoModel ?? 'seedance'
   const info = VIDEO_MODEL_INFO[model]
-  const refs = shot.refPhotos ?? []
+  const refs = shotReferences(shot)
 
   useEffect(() => {
     window.storyframe.videoSettings().then(setSettings, () => undefined)
@@ -117,10 +125,8 @@ export function ShotVideo({ root, sceneId, shot, edit, flush, onTake, busy }: Pr
   const moveWarning = noGuide ? null : missingMoveWarning(shot)
   const costText = cost.low === cost.high ? `about ${money(cost.low)}` : `about ${money(cost.low)} to ${money(cost.high)}`
 
-  const toggle = (ref: string): void => {
-    const next = refs.includes(ref) ? refs.filter((r) => r !== ref) : [...refs, ref]
-    edit({ refPhotos: next.length ? next : undefined })
-  }
+  const place = (ref: string, to: PhotoPlace | null): void => edit(placePhoto(shot, ref, to))
+  const toggle = (ref: string): void => place(ref, photoPlace(shot, ref) ? null : refs.length + 1)
 
   const generate = async (): Promise<void> => {
     setError(null)
@@ -138,9 +144,11 @@ export function ShotVideo({ root, sceneId, shot, edit, flush, onTake, busy }: Pr
     }
   }
 
+  // LTX falls back to reference 1 when no first frame is picked.
+  const firstShown = shot.firstFrame ?? (model === 'ltx' ? refs[0] : undefined)
   // Seedance's 9 photos (Wan's 10) include the first and last frames.
   const wanted = new Set([...refs, ...(model !== 'ltx' ? [shot.firstFrame, shot.lastFrame].filter(Boolean) : [])]).size
-  const sending = model !== 'ltx' ? shotPhotos(model, shot).refs.length : Math.min(refs.length, info.maxImages)
+  const sending = model !== 'ltx' ? shotPhotos(model, shot).refs.length : [firstShown, shot.lastFrame].filter(Boolean).length
   const over = wanted > info.maxImages
   const groups = [
     ...(sceneRefs.length ? [{ name: '', notes: '', photos: sceneRefs, top: 'References' }] : []),
@@ -154,33 +162,69 @@ export function ShotVideo({ root, sceneId, shot, edit, flush, onTake, busy }: Pr
       label: g.top === 'References' ? `Scene reference: ${p.file}` : `${g.name}: ${p.file}`
     }))
   )
-  // LTX falls back to ticked photo 1 when no first frame is picked.
-  const firstShown = shot.firstFrame ?? (model === 'ltx' ? refs[0] : undefined)
-  const frameSlot = (field: 'firstFrame' | 'lastFrame', name: string): ReactNode => {
-    const ref = field === 'firstFrame' ? firstShown : shot.lastFrame
+  const picture = (ref: string | undefined, name: string): ReactNode => {
     const photo = allPhotos.find((p) => p.ref === ref)
-    const fallback = field === 'firstFrame' && !shot.firstFrame && !!ref
+    return (
+      <div className={`frame-pic ${ref ? 'on' : ''}`} title={ref ?? `No ${name.toLowerCase()}`}>
+        {photo ? <img src={photo.url} alt={ref} /> : ref ? <span className="warn small">Missing</span> : <span className="muted small">None</span>}
+      </div>
+    )
+  }
+  // Which image number the prompt calls a photo: the first frame, when there is one, is image 1.
+  const sent = shotPhotos(model, shot).refs
+  const slotName = (ref: string | undefined, name: string): ReactNode => {
+    const n = ref ? sent.indexOf(ref) + 1 : 0
+    return (
+      <div className="muted small">
+        {name}
+        {n > 0 && <span title={`Call it Image ${n} when you mention it in the prompt`}> · Image {n}</span>}
+        {ref && !n && model !== 'ltx' && <span className="warn"> · not sent</span>}
+        {model === 'ltx' && ref && ref !== firstShown && ref !== shot.lastFrame && <span title="LTX only takes a first and a last frame"> · not sent</span>}
+      </div>
+    )
+  }
+  const placeMenu = (ref: string): ReactNode => <PhotoPlaceMenu shot={shot} label={label} photo={ref} onPlace={(to) => place(ref, to)} />
+  const frameSlot = (field: 'firstFrame' | 'lastFrame', name: string): ReactNode => {
+    const to = field === 'firstFrame' ? 'first' : 'last'
+    const ref = shot[field]
+    const loop = !!ref && shot.firstFrame === shot.lastFrame
+    const fallback = field === 'firstFrame' && !ref ? firstShown : undefined
     return (
       <div className="frame-slot">
-        <div className="muted small">{name}</div>
-        <div className={`frame-pic ${ref ? 'on' : ''}`} title={ref ?? `No ${name.toLowerCase()}`}>
-          {photo ? <img src={photo.url} alt={ref} /> : ref ? <span className="warn small">Missing</span> : <span className="muted small">None</span>}
-        </div>
-        <select
-          className="small"
-          value={shot[field] ?? ''}
-          onFocus={reloadPhotos}
-          title={`Pick the photo the clip ${field === 'firstFrame' ? 'starts' : 'ends'} on. You can also send one from the Photos panel.`}
-          onChange={(e) => edit({ [field]: e.target.value || undefined })}
-        >
-          <option value="">{fallback ? 'Ticked photo 1' : 'None'}</option>
-          {shot[field] && !allPhotos.some((p) => p.ref === shot[field]) && <option value={shot[field]}>{shot[field]}</option>}
-          {allPhotos.map((p) => (
-            <option key={p.ref} value={p.ref}>
-              {p.label}
-            </option>
-          ))}
-        </select>
+        {slotName(ref, name)}
+        {picture(ref ?? fallback, name)}
+        {ref ? (
+          <PhotoPlaceMenu
+            shot={shot}
+            label={label}
+            photo={ref}
+            at={to}
+            // One photo can be both frames (a loop): taking it out of one slot leaves the other.
+            onPlace={(next) => (next === null && loop ? edit({ [field]: undefined }) : place(ref, next))}
+          />
+        ) : (
+          <select
+            className="small"
+            value=""
+            onFocus={reloadPhotos}
+            aria-label={`Pick the ${name.toLowerCase()}`}
+            title={`Pick the photo the clip ${field === 'firstFrame' ? 'starts' : 'ends'} on, or leave it empty. You can also send one from the References or Photos panel.`}
+            onChange={(e) => {
+              const picked = e.target.value
+              if (!picked) return
+              // Picking the other frame's photo here uses it for both: the clip loops.
+              if (picked === shot.firstFrame || picked === shot.lastFrame) edit({ [field]: picked })
+              else place(picked, to)
+            }}
+          >
+            <option value="">{fallback ? 'Uses reference 1' : 'None'}</option>
+            {allPhotos.map((p) => (
+              <option key={p.ref} value={p.ref}>
+                {p.label}
+              </option>
+            ))}
+          </select>
+        )}
       </div>
     )
   }
@@ -210,7 +254,12 @@ export function ShotVideo({ root, sceneId, shot, edit, flush, onTake, busy }: Pr
           title="Write a first draft from the shot's description, type, lens, move and chosen photos. It replaces the prompt."
           onClick={() => {
             if (shot.prompt?.trim() && !confirm('Replace the prompt with a draft made from the shot details?')) return
-            edit({ prompt: starterPrompt(shot, refs) })
+            edit({
+              prompt: starterPrompt(
+                shot,
+                [shot.firstFrame, ...refs, shot.lastFrame].filter((r): r is string => !!r)
+              )
+            })
           }}
         >
           Draft from shot
@@ -276,7 +325,7 @@ export function ShotVideo({ root, sceneId, shot, edit, flush, onTake, busy }: Pr
             ? noGuide
               ? 'No Blender camera move is sent, so Seedance works from the photos and prompt alone: describe the camera move in the prompt.'
               : 'Seedance follows the guide video’s camera and keeps faces and places close to the photos.'
-            : 'LTX follows the guide video’s camera move. It starts the clip on the first frame (or ticked photo 1), so pick a picture framed like the shot’s opening, such as the scene reference the set was built from. It can’t copy faces from several photos the way Seedance can. ' +
+            : 'LTX follows the guide video’s camera move. It starts the clip on the first frame (or reference 1), so pick a picture framed like the shot’s opening, such as the scene reference the set was built from. It can’t copy faces from several photos the way Seedance can. ' +
               GUIDE_FOLLOW_INFO[shot.guideFollow ?? 'layout'].help +
               (noGuide
                 ? ''
@@ -305,10 +354,17 @@ export function ShotVideo({ root, sceneId, shot, edit, flush, onTake, busy }: Pr
       <div className="frame-slots">
         {frameSlot('firstFrame', 'First frame')}
         {frameSlot('lastFrame', 'Last frame')}
+        {refs.map((ref, i) => (
+          <div key={ref} className="frame-slot">
+            {slotName(ref, `Reference ${i + 1}`)}
+            {picture(ref, `Reference ${i + 1}`)}
+            {placeMenu(ref)}
+          </div>
+        ))}
       </div>
       <p className="muted small">
         {model !== 'ltx'
-          ? `${info.name} is asked to open and end the clip on these pictures. They count toward its ${info.maxImages} photos.`
+          ? `First and last frame are optional: ${info.name} opens and ends the clip on them. They count toward its ${info.maxImages} photos. Use each photo’s menu to change what it is.`
           : 'LTX opens the clip on the first frame and steers it to end on the last frame.'}
       </p>
       {lib && !groups.length && (
@@ -323,17 +379,16 @@ export function ShotVideo({ root, sceneId, shot, edit, flush, onTake, busy }: Pr
             {g.photos.length === 0 && <span className="muted small">No photos yet</span>}
             {g.photos.map((p) => {
               const ref = refOf(g.top, g.name, p.file)
-              const on = refs.includes(ref)
-              const n = refs.indexOf(ref) + 1
+              const at = photoPlace(shot, ref)
               return (
                 <button
                   key={ref}
-                  className={`ref-thumb ${on ? 'on' : ''}`}
-                  title={on ? `Sent as image ${n}. Click to leave it out.` : 'Click to send this photo with the prompt'}
+                  className={`ref-thumb ${at ? 'on' : ''}`}
+                  title={at ? `${placeName(at)} of this shot. Click to take it out.` : `Click to add this photo as reference ${refs.length + 1}`}
                   onClick={() => toggle(ref)}
                 >
                   <img src={p.url} alt={p.file} loading="lazy" />
-                  {on && <span className="ref-n">{n}</span>}
+                  {typeof at === 'number' && <span className="ref-n">{at}</span>}
                   {(shot.firstFrame === ref || shot.lastFrame === ref) && (
                     <span className="ref-role">{[shot.firstFrame === ref && 'First', shot.lastFrame === ref && 'Last'].filter(Boolean).join(' · ')}</span>
                   )}
