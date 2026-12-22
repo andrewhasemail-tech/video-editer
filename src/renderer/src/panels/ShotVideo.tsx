@@ -11,6 +11,8 @@ import {
   SEEDANCE_TIER_NAME,
   VIDEO_MODELS,
   VIDEO_MODEL_INFO,
+  WAN_PRICE,
+  WAN_RESOLUTIONS,
   clipSeconds,
   estimateCost,
   money,
@@ -21,6 +23,7 @@ import {
   type LtxSize,
   type SeedanceService,
   type SeedanceTier,
+  type WanResolution,
   type VideoModel
 } from '../../../shared/video'
 
@@ -75,13 +78,23 @@ export function ShotVideo({ root, sceneId, shot, edit, flush, onTake, busy }: Pr
   // LTX "No guide", or Seedance with no camera: no guide video, the clip comes from the photos and prompt.
   const noGuide = withoutGuide(model, shot)
   const ready =
-    model === 'seedance' ? settings?.hasFalKey && (!viaAivideoapi || settings?.hasAivideoapiKey) : settings?.hasRunpodKey && !!settings?.runpodEndpoint
+    model === 'wan'
+      ? settings?.hasFalKey
+      : model === 'seedance'
+        ? settings?.hasFalKey && (!viaAivideoapi || settings?.hasAivideoapiKey)
+        : settings?.hasRunpodKey && !!settings?.runpodEndpoint
   const modelName = model === 'seedance' ? SEEDANCE_TIER_NAME[settings?.seedanceTier ?? 'standard'] : info.name
   const serviceName = model === 'seedance' && viaAivideoapi ? 'aivideoapi.ai' : info.service
   const seconds = clipSeconds(model, shot.length)
-  const cost = estimateCost(model, seconds, { service: settings?.seedanceService, tier: settings?.seedanceTier, ltxSize: settings?.ltxSize, noVideo: noGuide })
+  const cost = estimateCost(model, seconds, {
+    service: settings?.seedanceService,
+    tier: settings?.seedanceTier,
+    ltxSize: settings?.ltxSize,
+    noVideo: noGuide,
+    wanResolution: settings?.wanResolution
+  })
   // Small people lose their legs in AI video: warn when the walking figure is under about 120 px tall.
-  const outHeight = model === 'ltx' ? LTX_SIZE_PX[settings?.ltxSize ?? '720p'].height : 720
+  const outHeight = model === 'ltx' ? LTX_SIZE_PX[settings?.ltxSize ?? '720p'].height : model === 'wan' ? parseInt(settings?.wanResolution ?? '720p', 10) : 720
   const sizeWarning = shot.walker && shot.camera ? figureSizeWarning(shot.walker, shot.camera, outHeight, shot.length) : null
   // Why Generate is greyed out, shown beside it (not only on hover).
   const blockedBy = busy
@@ -89,9 +102,9 @@ export function ShotVideo({ root, sceneId, shot, edit, flush, onTake, busy }: Pr
     : !shot.camera && !noGuide
       ? model === 'ltx'
         ? 'Set the camera in the 3D preview first (it becomes the guide video), or pick "No guide" under Follow the guide.'
-        : 'Set the camera in the 3D preview first: Seedance follows its move (the guide video).'
-      : model === 'seedance' && noGuide && !shotPhotos(model, shot).refs.length
-        ? 'Without the Blender camera move, Seedance needs a first frame or photo to work from.'
+        : `Set the camera in the 3D preview first: ${info.name} follows its move (the guide video).`
+      : model !== 'ltx' && noGuide && !shotPhotos(model, shot).refs.length
+        ? `Without the Blender camera move, ${info.name} needs a first frame or photo to work from.`
         : !shot.prompt?.trim()
           ? 'Write a prompt first.'
           : !ready
@@ -123,9 +136,9 @@ export function ShotVideo({ root, sceneId, shot, edit, flush, onTake, busy }: Pr
     }
   }
 
-  // Seedance's 9 photos include the first and last frames.
-  const wanted = new Set([...refs, ...(model === 'seedance' ? [shot.firstFrame, shot.lastFrame].filter(Boolean) : [])]).size
-  const sending = model === 'seedance' ? shotPhotos(model, shot).refs.length : Math.min(refs.length, info.maxImages)
+  // Seedance's 9 photos (Wan's 10) include the first and last frames.
+  const wanted = new Set([...refs, ...(model !== 'ltx' ? [shot.firstFrame, shot.lastFrame].filter(Boolean) : [])]).size
+  const sending = model !== 'ltx' ? shotPhotos(model, shot).refs.length : Math.min(refs.length, info.maxImages)
   const over = wanted > info.maxImages
   const groups = [
     ...(sceneRefs.length ? [{ name: '', notes: '', photos: sceneRefs, top: 'References' }] : []),
@@ -253,17 +266,21 @@ export function ShotVideo({ root, sceneId, shot, edit, flush, onTake, busy }: Pr
         )}
       </div>
       <p className="muted small">
-        {model === 'seedance'
+        {model === 'wan'
           ? noGuide
-            ? 'No Blender camera move is sent, so Seedance works from the photos and prompt alone: describe the camera move in the prompt.'
-            : 'Seedance follows the guide video’s camera and keeps faces and places close to the photos.'
-          : 'LTX follows the guide video’s camera move. It starts the clip on the first frame (or ticked photo 1), so pick a picture framed like the shot’s opening, such as the scene reference the set was built from. It can’t copy faces from several photos the way Seedance can. ' +
-            GUIDE_FOLLOW_INFO[shot.guideFollow ?? 'layout'].help +
-            (noGuide
-              ? ''
-              : shot.walker
-                ? ' The walking figure goes with it as a pose skeleton, so the person walks like it.'
-                : ' To steer how a person walks, add a walking figure in the 3D preview (Figure: Add here).')}{' '}
+            ? 'No Blender camera move is sent, so Wan 3.0 works from the photos and prompt alone: describe the camera move in the prompt.'
+            : 'Wan 3.0 takes the guide video as Video 1 and the photos as Image 1, Image 2…: it keeps the guide’s framing, move and timing, and puts the people and places from the photos into it.'
+          : model === 'seedance'
+            ? noGuide
+              ? 'No Blender camera move is sent, so Seedance works from the photos and prompt alone: describe the camera move in the prompt.'
+              : 'Seedance follows the guide video’s camera and keeps faces and places close to the photos.'
+            : 'LTX follows the guide video’s camera move. It starts the clip on the first frame (or ticked photo 1), so pick a picture framed like the shot’s opening, such as the scene reference the set was built from. It can’t copy faces from several photos the way Seedance can. ' +
+              GUIDE_FOLLOW_INFO[shot.guideFollow ?? 'layout'].help +
+              (noGuide
+                ? ''
+                : shot.walker
+                  ? ' The walking figure goes with it as a pose skeleton, so the person walks like it.'
+                  : ' To steer how a person walks, add a walking figure in the 3D preview (Figure: Add here).')}{' '}
         {seconds}s clip, {costText}.
       </p>
       {moveWarning && (
@@ -288,8 +305,8 @@ export function ShotVideo({ root, sceneId, shot, edit, flush, onTake, busy }: Pr
         {frameSlot('lastFrame', 'Last frame')}
       </div>
       <p className="muted small">
-        {model === 'seedance'
-          ? 'Seedance is asked to open and end the clip on these pictures. They count toward its 9 photos.'
+        {model !== 'ltx'
+          ? `${info.name} is asked to open and end the clip on these pictures. They count toward its ${info.maxImages} photos.`
           : 'LTX opens the clip on the first frame and steers it to end on the last frame.'}
       </p>
       {lib && !groups.length && (
@@ -481,6 +498,35 @@ function VideoSettings({ settings, onChange }: { settings: VideoSettingsView; on
             title="Ask Seedance to make sound with the clip (ambience, footsteps). Off keeps clips silent"
             checked={settings.seedanceAudio}
             onChange={(e) => void save({ seedanceAudio: e.target.checked }, 'Saved')}
+          />
+          Generate sound
+        </label>
+      </div>
+      <div className="small" style={{ marginTop: 6 }}>
+        <strong>Wan 3.0 on fal.ai</strong> · uses the fal.ai key above
+      </div>
+      <div className="row">
+        <label className="small" style={{ display: 'inline-flex', flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+          Size
+          <select
+            className="small"
+            value={settings.wanResolution}
+            title="The size Wan 3.0 makes the clip at. fal.ai bills each second of the clip and of the guide video: 480p 5¢, 720p 10¢, 1080p 20¢"
+            onChange={(e) => void save({ wanResolution: e.target.value as WanResolution }, 'Saved')}
+          >
+            {WAN_RESOLUTIONS.map((r) => (
+              <option key={r} value={r}>
+                {r} ({money(WAN_PRICE[r])} a second)
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="small" style={{ display: 'inline-flex', flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+          <input
+            type="checkbox"
+            title="Ask Wan 3.0 to make sound with the clip (ambience, footsteps). Off keeps clips silent"
+            checked={settings.wanAudio}
+            onChange={(e) => void save({ wanAudio: e.target.checked }, 'Saved')}
           />
           Generate sound
         </label>

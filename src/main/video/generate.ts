@@ -10,6 +10,7 @@ import {
   SEEDANCE_TIERS,
   SEEDANCE_TIER_NAME,
   VIDEO_MODEL_INFO,
+  WAN_RESOLUTIONS,
   clipSeconds,
   composePrompt,
   shotPhotos,
@@ -18,11 +19,12 @@ import {
   type LtxSize,
   type SeedanceService,
   type SeedanceTier,
-  type VideoModel
+  type VideoModel,
+  type WanResolution
 } from '../../shared/video'
 import type { Shot } from '../../shared/shots'
 import type { VideoProgress, VideoSettingsView } from '../../shared/types'
-import { generateLtx, generateSeedance, generateSeedanceAivideoapi, ltxHealth, type Fetch, type MediaFile } from './services'
+import { generateLtx, generateSeedance, generateSeedanceAivideoapi, generateWan, ltxHealth, type Fetch, type MediaFile } from './services'
 import { walkerFrames } from '../../shared/walker'
 
 /** What Story Creator keeps in settings.json under "video". Keys are encrypted with safeStorage. */
@@ -35,6 +37,8 @@ export interface StoredVideoSettings {
   ltxSize?: LtxSize
   seedanceTier?: SeedanceTier
   seedanceAudio?: boolean
+  wanResolution?: WanResolution
+  wanAudio?: boolean
 }
 
 export interface VideoDeps {
@@ -75,7 +79,9 @@ export class VideoService {
       ltxSize: s.ltxSize ?? '720p',
       seedanceService: s.seedanceService ?? 'fal',
       seedanceTier: s.seedanceTier ?? 'standard',
-      seedanceAudio: !!s.seedanceAudio
+      seedanceAudio: !!s.seedanceAudio,
+      wanResolution: s.wanResolution ?? '720p',
+      wanAudio: !!s.wanAudio
     }
   }
 
@@ -88,6 +94,8 @@ export class VideoService {
     seedanceService?: SeedanceService
     seedanceTier?: SeedanceTier
     seedanceAudio?: boolean
+    wanResolution?: WanResolution
+    wanAudio?: boolean
   }): Promise<VideoSettingsView> {
     const s = { ...(await this.deps.readSettings()) }
     const setKey = (field: 'falKey' | 'aivideoapiKey' | 'runpodKey', v: string | null | undefined): void => {
@@ -103,6 +111,8 @@ export class VideoService {
     if (typeof patch.runpodEndpoint === 'string') s.runpodEndpoint = patch.runpodEndpoint.trim().slice(0, 200)
     if ((SEEDANCE_TIERS as readonly unknown[]).includes(patch.seedanceTier)) s.seedanceTier = patch.seedanceTier
     if (typeof patch.seedanceAudio === 'boolean') s.seedanceAudio = patch.seedanceAudio
+    if ((WAN_RESOLUTIONS as readonly unknown[]).includes(patch.wanResolution)) s.wanResolution = patch.wanResolution
+    if (typeof patch.wanAudio === 'boolean') s.wanAudio = patch.wanAudio
     await this.deps.writeSettings(s)
     return this.settings()
   }
@@ -144,6 +154,7 @@ export class VideoService {
       const s = await this.deps.readSettings()
       const engine = model === 'seedance' ? SEEDANCE_TIER_NAME[s.seedanceTier ?? 'standard'] : info.name
       const viaAivideoapi = model === 'seedance' && s.seedanceService === 'aivideoapi'
+      if (model === 'wan' && !s.falKey) throw new Error('Add your fal.ai API key in Video settings first: Wan 3.0 runs on fal.ai')
       if (model === 'seedance' && !s.falKey)
         throw new Error(
           viaAivideoapi
@@ -213,6 +224,7 @@ export class VideoService {
         shot_id: shotId,
         model: engine,
         ...(model === 'seedance' ? { service: viaAivideoapi ? 'aivideoapi.ai' : 'fal.ai' } : {}),
+        ...(model === 'wan' ? { service: 'fal.ai', resolution: s.wanResolution ?? '720p' } : {}),
         prompt: shot.prompt.trim(),
         sent_prompt: prompt,
         photos: refs,
@@ -239,11 +251,13 @@ export class VideoService {
                   audio: s.seedanceAudio
                 })
               : await generateSeedance(this.deps.fetch, job, { key: this.deps.decrypt(s.falKey!), tier: s.seedanceTier, audio: s.seedanceAudio })
-            : await generateLtx(this.deps.fetch, job, {
-                key: this.deps.decrypt(s.runpodKey!),
-                endpointId: s.runpodEndpoint!,
-                size: LTX_SIZE_PX[s.ltxSize ?? '720p']
-              })
+            : model === 'wan'
+              ? await generateWan(this.deps.fetch, job, { key: this.deps.decrypt(s.falKey!), resolution: s.wanResolution, audio: s.wanAudio })
+              : await generateLtx(this.deps.fetch, job, {
+                  key: this.deps.decrypt(s.runpodKey!),
+                  endpointId: s.runpodEndpoint!,
+                  size: LTX_SIZE_PX[s.ltxSize ?? '720p']
+                })
       } catch (e) {
         // A clip the service made but that could not be downloaded: keep its address so it can be fetched by hand.
         const url = (e as { url?: string }).url

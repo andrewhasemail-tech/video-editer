@@ -3,13 +3,23 @@
  * become one request, and rough costs. Pure code, used by main and the window.
  */
 
-export const VIDEO_MODELS = ['seedance', 'ltx'] as const
+export const VIDEO_MODELS = ['seedance', 'wan', 'ltx'] as const
 export type VideoModel = (typeof VIDEO_MODELS)[number]
 
 export const VIDEO_MODEL_INFO: Record<VideoModel, { name: string; service: string; maxImages: number; minSeconds: number; maxSeconds: number }> = {
   seedance: { name: 'Seedance 2.0', service: 'fal.ai', maxImages: 9, minSeconds: 4, maxSeconds: 15 },
+  // Wan 3.0 reference-to-video on fal.ai: up to 10 photos and 15 s of reference video (the guide), clips of 2 to 15 s.
+  wan: { name: 'Wan 3.0', service: 'fal.ai', maxImages: 10, minSeconds: 2, maxSeconds: 15 },
   ltx: { name: 'LTX 2.5', service: 'RunPod', maxImages: 1, minSeconds: 1, maxSeconds: 10 }
 }
+
+/** Seedance and Wan both take a guide video and a list of photos, and run on fal.ai. */
+export const isReferenceModel = (m: VideoModel): boolean => m === 'seedance' || m === 'wan'
+
+/** Wan 3.0 output size; fal bills $0.05, $0.10 or $0.20 a second (input video seconds too). */
+export const WAN_RESOLUTIONS = ['480p', '720p', '1080p'] as const
+export type WanResolution = (typeof WAN_RESOLUTIONS)[number]
+export const WAN_PRICE: Record<WanResolution, number> = { '480p': 0.05, '720p': 0.1, '1080p': 0.2 }
 
 /** How closely LTX copies the guide video: its shapes and camera, or mostly its camera. */
 export const GUIDE_FOLLOW = ['layout', 'loose', 'camera', 'figure', 'none'] as const
@@ -38,7 +48,7 @@ export const GUIDE_FOLLOW_INFO: Record<GuideFollow, { name: string; strength: nu
  * move" box is off, LTX is set to No guide, or a Seedance shot has no camera.
  */
 export function withoutGuide(model: VideoModel, shot: { camera?: unknown; guideFollow?: GuideFollow; guideOff?: boolean }): boolean {
-  return !!shot.guideOff || (model === 'ltx' && shot.guideFollow === 'none') || (model === 'seedance' && !shot.camera)
+  return !!shot.guideOff || (model === 'ltx' && shot.guideFollow === 'none') || (isReferenceModel(model) && !shot.camera)
 }
 
 export const isGuideFollow = (v: unknown): v is GuideFollow => (GUIDE_FOLLOW as readonly unknown[]).includes(v)
@@ -93,7 +103,7 @@ export function clipSeconds(model: VideoModel, length: number): number {
   const { minSeconds, maxSeconds } = VIDEO_MODEL_INFO[model]
   const raw = Number.isFinite(length) ? length : 5
   // Seedance takes whole seconds; LTX takes any length (it rounds to its own frame steps).
-  const s = model === 'seedance' ? Math.round(raw) : Math.round(raw * 10) / 10
+  const s = model === 'ltx' ? Math.round(raw * 10) / 10 : Math.round(raw)
   return Math.min(maxSeconds, Math.max(minSeconds, s))
 }
 
@@ -110,8 +120,13 @@ export function ltxFrames(seconds: number, fps = 24): number {
 export function estimateCost(
   model: VideoModel,
   seconds: number,
-  seedance: { service?: SeedanceService; tier?: SeedanceTier; ltxSize?: LtxSize; noVideo?: boolean } = {}
+  seedance: { service?: SeedanceService; tier?: SeedanceTier; ltxSize?: LtxSize; noVideo?: boolean; wanResolution?: WanResolution } = {}
 ): { low: number; high: number } {
+  if (model === 'wan') {
+    // Per second of clip, plus the guide video's seconds (as long as the clip).
+    const c = WAN_PRICE[seedance.wanResolution ?? '720p'] * (seedance.noVideo ? seconds : seconds * 2)
+    return { low: c, high: c }
+  }
   if (model === 'seedance') {
     // Both services bill the reference video's length as well as the clip's: the guide is as long as the clip.
     const billed = seedance.noVideo ? seconds : seconds * 2
@@ -153,7 +168,7 @@ export function shotPhotos(
   const ticked = shot.refPhotos ?? []
   if (model === 'ltx') return { refs: [], first: shot.firstFrame ?? ticked[0], last: shot.lastFrame }
   const { firstFrame: first, lastFrame: last } = shot
-  const room = VIDEO_MODEL_INFO.seedance.maxImages - (first ? 1 : 0) - (last && last !== first ? 1 : 0)
+  const room = VIDEO_MODEL_INFO[model].maxImages - (first ? 1 : 0) - (last && last !== first ? 1 : 0)
   const middle = ticked.filter((r) => r !== first && r !== last).slice(0, Math.max(0, room))
   const refs = [...new Set([...(first ? [first] : []), ...middle, ...(last ? [last] : [])])]
   return { refs, first, last }
@@ -181,9 +196,12 @@ export function composePrompt({ prompt, model, refs, notes = {}, first, last, vi
   const text = prompt.trim()
   if (model === 'ltx') return text
   const lines: string[] = []
+  // Seedance names the files @Video1, @Image1…; Wan names them Video 1, Image 1….
+  const vid = model === 'wan' ? 'Video 1' : '@Video1'
+  const img = (n: number): string => (model === 'wan' ? `Image ${n}` : `@Image${n}`)
   if (video)
     lines.push(
-      '@Video1 is the camera reference: a plain grey layout render. Follow its camera position, framing and movement exactly, but replace the grey shapes with the real scene described here.'
+      `${vid} is the camera reference: a plain grey layout render. Follow its camera position, framing and movement exactly, but replace the grey shapes with the real scene described here.`
     )
   const seen = new Set<string>()
   refs.forEach((r, i) => {
@@ -198,7 +216,7 @@ export function composePrompt({ prompt, model, refs, notes = {}, first, last, vi
           : r === last
             ? ' It is the last frame: end the clip on this exact picture.'
             : ''
-    let line = `@Image${i + 1} shows ${what}.${role}`
+    let line = `${img(i + 1)} shows ${what}.${role}`
     const note = (notes[key] ?? '').replace(/\s+/g, ' ').trim()
     if (note && !seen.has(key)) line += ` ${note.slice(0, 300)}`
     seen.add(key)

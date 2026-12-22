@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { parseShotFile, serializeShotFile, newShot } from '../src/shared/shots'
 import { clipSeconds, composePrompt, estimateCost, ltxFrames, parseRefPhotos, shotPhotos, starterPrompt } from '../src/shared/video'
-import { cleanEndpointId, generateLtx, generateSeedance, generateSeedanceAivideoapi, type Fetch } from '../src/main/video/services'
+import { cleanEndpointId, generateLtx, generateSeedance, generateSeedanceAivideoapi, generateWan, type Fetch } from '../src/main/video/services'
 import { VideoService, type StoredVideoSettings } from '../src/main/video/generate'
 
 /** A stand-in for the network: each handler matches a method and URL and returns a Response. */
@@ -166,6 +166,77 @@ describe('Seedance on fal.ai', () => {
     const failing = fakeNet(routes(() => json({ status: 'IN_PROGRESS', error: 'Content policy: real person' })))
     await expect(generateSeedance(failing.fetch, job, { key: 'k' })).rejects.toThrow(/Content policy/)
     expect(failing.calls.some((c) => c.method === 'PUT' && c.url.endsWith('/cancel'))).toBe(true)
+  })
+})
+
+describe('Wan 3.0 on fal.ai', () => {
+  const routes = (status: () => Response): [RegExp, (url: string, init?: RequestInit) => Response][] => [
+    [
+      /^POST https:\/\/rest\.fal\.ai\/storage\/upload\/initiate/,
+      (_u, init) =>
+        json({
+          upload_url: `https://up.example/${JSON.parse(String(init!.body)).file_name}`,
+          file_url: `https://v3.fal.media/${JSON.parse(String(init!.body)).file_name}`
+        })
+    ],
+    [/^PUT https:\/\/up\.example\//, () => new Response('', { status: 200 })],
+    [
+      /^POST https:\/\/queue\.fal\.run\/alibaba\/wan-3\.0\/reference-to-video$/,
+      () =>
+        json({
+          request_id: 'w1',
+          status_url: 'https://queue.fal.run/alibaba/requests/w1/status',
+          response_url: 'https://queue.fal.run/alibaba/requests/w1',
+          cancel_url: 'https://queue.fal.run/alibaba/requests/w1/cancel'
+        })
+    ],
+    [/^GET https:\/\/queue\.fal\.run\/alibaba\/requests\/w1\/status/, status],
+    [/^GET https:\/\/queue\.fal\.run\/alibaba\/requests\/w1$/, () => json({ video: { url: 'https://v3.fal.media/wan.mp4' }, seed: 1818 })],
+    [/^GET https:\/\/v3\.fal\.media\/wan\.mp4$/, () => new Response(new Uint8Array(clip))],
+    [/^PUT .*\/cancel$/, () => json({})]
+  ]
+
+  it('sends the guide as a reference video and the photos as reference images', async () => {
+    let n = 0
+    const net = fakeNet(routes(() => json({ status: ++n < 2 ? 'IN_PROGRESS' : 'COMPLETED' })))
+    const r = await generateWan(net.fetch, job, { key: 'k123', resolution: '1080p' })
+    expect(r.video.equals(clip)).toBe(true)
+    expect(r.seed).toBe(1818)
+    const body = JSON.parse(String(net.calls.find((c) => c.url.endsWith('/reference-to-video'))!.init!.body))
+    expect(body).toEqual({
+      prompt: job.prompt,
+      reference_video_urls: ['https://v3.fal.media/g.mp4'],
+      reference_image_urls: ['https://v3.fal.media/1.jpg'],
+      resolution: '1080p',
+      aspect_ratio: '16:9',
+      duration: 5,
+      audio: false,
+      enable_prompt_expansion: false
+    })
+    for (const c of net.calls.filter((c) => !/fal\.(ai|run)\//.test(c.url))) expect(JSON.stringify(c.init?.headers ?? {})).not.toContain('k123')
+  })
+
+  it('goes without a reference video when there is no guide, and cancels a failed job', async () => {
+    const net = fakeNet(routes(() => json({ status: 'COMPLETED' })))
+    await generateWan(net.fetch, { ...job, video: undefined, seconds: 40 }, { key: 'k' })
+    const body = JSON.parse(String(net.calls.find((c) => c.url.endsWith('/reference-to-video'))!.init!.body))
+    expect(body.reference_video_urls).toBeUndefined()
+    expect(body).toMatchObject({ resolution: '720p', duration: 15 })
+    const failing = fakeNet(routes(() => json({ status: 'IN_PROGRESS', error: 'Content policy' })))
+    await expect(generateWan(failing.fetch, job, { key: 'k' })).rejects.toThrow(/Wan could not make the clip: Content policy/)
+    expect(failing.calls.some((c) => c.method === 'PUT' && c.url.endsWith('/cancel'))).toBe(true)
+  })
+
+  it('names the files Video 1 and Image N, takes 10 photos and prices per second', () => {
+    const p = composePrompt({ prompt: 'She walks in.', model: 'wan', refs: ['Characters/Mia/a.jpg'], video: true })
+    expect(p).toContain('Video 1 is the camera reference')
+    expect(p).toContain('Image 1 shows')
+    expect(p).not.toContain('@')
+    const refs = Array.from({ length: 12 }, (_, i) => `Characters/Mia/${i}.jpg`)
+    expect(shotPhotos('wan', { refPhotos: refs }).refs).toHaveLength(10)
+    expect(clipSeconds('wan', 4.4)).toBe(4)
+    expect(estimateCost('wan', 4, { wanResolution: '720p' }).low).toBeCloseTo(0.8)
+    expect(estimateCost('wan', 4, { wanResolution: '1080p', noVideo: true }).low).toBeCloseTo(0.8)
   })
 })
 

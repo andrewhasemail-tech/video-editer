@@ -177,14 +177,20 @@ export async function generateSeedance(fetch: Fetch, job: GenerateJob, opts: See
     imageUrls.push(await falUpload(fetch, opts.key, img, signal))
   }
   onStatus?.('Sending to Seedance')
-  const endpoint = SEEDANCE_ENDPOINTS[opts.tier ?? 'standard']
+  return falQueue(fetch, opts.key, SEEDANCE_ENDPOINTS[opts.tier ?? 'standard'], seedanceInput(job, videoUrl, imageUrls, opts), job, 'Seedance')
+}
+
+/** Runs one job on fal's queue: submit, poll, fetch the result and download its video. Cancels the job if anything goes wrong. */
+async function falQueue(fetch: Fetch, key: string, endpoint: string, input: Record<string, unknown>, job: GenerateJob, name: string): Promise<GenerateResult> {
+  const { signal, onStatus } = job
+  const auth = { Authorization: `Key ${key}` }
   const sub = await fetch(`${FAL_QUEUE}/${endpoint}`, {
     method: 'POST',
     headers: { ...auth, 'Content-Type': 'application/json' },
-    body: JSON.stringify(seedanceInput(job, videoUrl, imageUrls, opts)),
+    body: JSON.stringify(input),
     signal
   })
-  if (!sub.ok) throw await failure(sub, 'Seedance')
+  if (!sub.ok) throw await failure(sub, name)
   const queued = (await sub.json()) as { request_id?: string; status_url?: string; response_url?: string; cancel_url?: string }
   if (!queued.request_id || !queued.status_url || !queued.response_url) throw new Error('fal.ai did not accept the job')
   const statusUrl = queued.status_url
@@ -195,23 +201,66 @@ export async function generateSeedance(fetch: Fetch, job: GenerateJob, opts: See
     for (;;) {
       await sleep(job.pollMs ?? 4000, signal)
       const st = await fetch(`${statusUrl}?logs=0`, { headers: auth, signal })
-      if (!st.ok) throw await failure(st, 'Checking on Seedance')
+      if (!st.ok) throw await failure(st, `Checking on ${name}`)
       const s = (await st.json()) as { status?: string; queue_position?: number; error?: string }
-      if (s.error) throw new Error(`Seedance could not make the clip: ${String(s.error).slice(0, 400)}`)
+      if (s.error) throw new Error(`${name} could not make the clip: ${String(s.error).slice(0, 400)}`)
       if (s.status === 'COMPLETED') break
       onStatus?.(s.status === 'IN_QUEUE' ? `In queue${typeof s.queue_position === 'number' ? ` (position ${s.queue_position + 1})` : ''}` : 'Generating')
-      if (Date.now() > deadline) throw new Error('Seedance took too long; the job was cancelled')
+      if (Date.now() > deadline) throw new Error(`${name} took too long; the job was cancelled`)
     }
   } catch (e) {
     cancel()
     throw e
   }
   const res = await fetch(queued.response_url, { headers: auth, signal })
-  if (!res.ok) throw await failure(res, 'Seedance')
+  if (!res.ok) throw await failure(res, name)
   const out = (await res.json()) as { video?: { url?: string }; seed?: number; detail?: unknown }
-  if (!out.video?.url) throw new Error(`Seedance returned no video${out.detail ? `: ${JSON.stringify(out.detail).slice(0, 300)}` : ''}`)
-  onStatus?.('Downloading the clip')
+  if (!out.video?.url) throw new Error(`${name} returned no video${out.detail ? `: ${JSON.stringify(out.detail).slice(0, 300)}` : ''}`)
   return { video: await download(fetch, out.video.url, signal), jobId: queued.request_id, seed: out.seed }
+}
+
+// ---------------------------------------------------------------- Wan 3.0 on fal.ai
+
+export const WAN_ENDPOINT = 'alibaba/wan-3.0/reference-to-video'
+
+export interface WanOptions {
+  key: string
+  resolution?: '480p' | '720p' | '1080p'
+  audio?: boolean
+}
+
+export function wanInput(
+  job: Pick<GenerateJob, 'prompt' | 'seconds'>,
+  videoUrl: string | null,
+  imageUrls: string[],
+  opts: Pick<WanOptions, 'resolution' | 'audio'>
+): Record<string, unknown> {
+  return {
+    prompt: job.prompt,
+    ...(videoUrl ? { reference_video_urls: [videoUrl] } : {}),
+    ...(imageUrls.length ? { reference_image_urls: imageUrls.slice(0, 10) } : {}),
+    resolution: opts.resolution ?? '720p',
+    aspect_ratio: '16:9',
+    // With a guide the clip may be at most 15 s (the reference video's limit).
+    duration: Math.min(15, Math.max(2, Math.round(job.seconds))),
+    audio: !!opts.audio,
+    // Story Creator's prompt already says what each file is; letting fal rewrite it loses that.
+    enable_prompt_expansion: false
+  }
+}
+
+export async function generateWan(fetch: Fetch, job: GenerateJob, opts: WanOptions): Promise<GenerateResult> {
+  const { signal, onStatus } = job
+  if (!job.video && !job.images.length) throw new Error('Wan needs a guide video or at least one photo')
+  if (job.video) onStatus?.('Uploading the guide video')
+  const videoUrl = job.video ? await falUpload(fetch, opts.key, job.video, signal) : null
+  const imageUrls: string[] = []
+  for (const [i, img] of job.images.entries()) {
+    onStatus?.(`Uploading photo ${i + 1} of ${job.images.length}`)
+    imageUrls.push(await falUpload(fetch, opts.key, img, signal))
+  }
+  onStatus?.('Sending to Wan')
+  return falQueue(fetch, opts.key, WAN_ENDPOINT, wanInput(job, videoUrl, imageUrls, opts), job, 'Wan')
 }
 
 // ---------------------------------------------------------------- Seedance on aivideoapi.ai

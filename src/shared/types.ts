@@ -1,7 +1,7 @@
 import type { AgentSettings, AgentState, Proposal, ProviderId } from './agent'
 import type { CamKey } from './camera'
 import type { Shot } from './shots'
-import type { LtxSize, SeedanceService, SeedanceTier } from './video'
+import type { LtxSize, SeedanceService, SeedanceTier, WanResolution } from './video'
 
 export type NodeKind = 'folder' | 'scene'
 
@@ -119,6 +119,8 @@ export interface VideoSettingsView {
   seedanceService: SeedanceService
   seedanceTier: SeedanceTier
   seedanceAudio: boolean
+  wanResolution: WanResolution
+  wanAudio: boolean
 }
 
 export interface StoryframeApi {
@@ -229,6 +231,8 @@ export interface StoryframeApi {
     seedanceService?: SeedanceService
     seedanceTier?: SeedanceTier
     seedanceAudio?: boolean
+    wanResolution?: WanResolution
+    wanAudio?: boolean
   }): Promise<VideoSettingsView>
   /** Asks the LTX endpoint whether it answers; returns a short status line. */
   videoCheckLtx(): Promise<string>
