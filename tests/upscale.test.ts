@@ -4,7 +4,10 @@ import os from 'node:os'
 import path from 'node:path'
 import {
   AUTO_POD_NAME,
+  TOPAZ_ENDPOINT,
   UpscaleService,
+  mp4VideoSize,
+  topazFactor,
   autoPodRequest,
   cleanPodId,
   readTrayAppSettings,
@@ -101,10 +104,14 @@ function fakeRunPod(opts: { busyGpus?: string[]; fail?: boolean; pods?: FakePod[
   return { fetch, calls, jobs, pods }
 }
 
-async function setup(fetch: Fetch, settings: StoredUpscaleSettings, opts: { tray?: { podId?: string; token?: string }; key?: string | null } = {}) {
+async function setup(
+  fetch: Fetch,
+  settings: StoredUpscaleSettings,
+  opts: { tray?: { podId?: string; token?: string }; key?: string | null; falKey?: string | null; video?: Buffer } = {}
+) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'sf-up-'))
   const src = path.join(dir, '4B_take2.mp4')
-  await fs.writeFile(src, 'small video')
+  await fs.writeFile(src, opts.video ?? 'small video')
   let stored = settings
   const progress: UpscaleProgress[] = []
   let n = 0
@@ -115,6 +122,7 @@ async function setup(fetch: Fetch, settings: StoredUpscaleSettings, opts: { tray
     readSettings: async () => stored,
     writeSettings: async (s) => void (stored = s),
     runpodKey: async () => (opts.key === undefined ? 'rp-key' : opts.key),
+    falKey: async () => (opts.falKey === undefined ? null : opts.falKey),
     trayAppSettings: async () => opts.tray ?? {},
     progress: (p) => progress.push(p),
     tempFile: (ext) => path.join(dir, `tmp${n++}.${ext}`),
@@ -183,13 +191,13 @@ describe('4K upscale', () => {
 
   it('says so when no 48 GB GPU is free anywhere', async () => {
     const rp = fakeRunPod({ busyGpus: ['NVIDIA L40S', 'NVIDIA RTX 6000 Ada Generation', 'NVIDIA L40', 'NVIDIA RTX A6000', 'NVIDIA A40'] })
-    const { svc, dir, src } = await setup(rp.fetch, {})
+    const { svc, dir, src } = await setup(rp.fetch, { engine: 'seedvr2' })
     await expect(svc.upscale(src, path.join(dir, 'out.mp4'), 'k', 'scene1')).rejects.toThrow(/No 48 GB GPU is free/)
   })
 
   it('passes on a key without pod access, and failures from the worker', async () => {
     const rp = fakeRunPod({ key: 'other' })
-    const { svc, dir, src } = await setup(rp.fetch, {})
+    const { svc, dir, src } = await setup(rp.fetch, { engine: 'seedvr2' })
     await expect(svc.upscale(src, path.join(dir, 'out.mp4'), 'k', 'scene1')).rejects.toThrow(/pods:read/)
     const rp2 = fakeRunPod({ fail: true })
     const b = await setup(rp2.fetch, { engine: 'realesrgan' })
@@ -222,5 +230,91 @@ describe('4K upscale', () => {
     await fs.writeFile(file, JSON.stringify({ provider: 'manual', server_url: 'http://x', server_token: 'pw' }))
     expect(await readTrayAppSettings(appData)).toEqual({})
     expect(await readTrayAppSettings(undefined)).toEqual({})
+  })
+
+  describe('Topaz on fal.ai', () => {
+    /** A tiny MP4 skeleton: moov > trak > tkhd (version 0) carrying the given size. */
+    const fakeMp4 = (width: number, height: number): Buffer => {
+      const box = (type: string, body: Buffer): Buffer => {
+        const h = Buffer.alloc(8)
+        h.writeUInt32BE(8 + body.length)
+        h.write(type, 4, 'latin1')
+        return Buffer.concat([h, body])
+      }
+      const tkhd = Buffer.alloc(84)
+      tkhd.writeUInt32BE(width * 65536, 76)
+      tkhd.writeUInt32BE(height * 65536, 80)
+      return Buffer.concat([box('ftyp', Buffer.from('isom')), box('moov', box('trak', box('tkhd', tkhd))), box('mdat', Buffer.from('frames'))])
+    }
+
+    function fakeFal(opts: { fail?: string; key?: string } = {}) {
+      const calls: { method: string; url: string; body?: unknown }[] = []
+      const fetch: Fetch = async (url, init) => {
+        const method = init?.method ?? 'GET'
+        const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined
+        calls.push({ method, url, body })
+        const auth = new Headers(init?.headers).get('authorization')
+        if (url.startsWith('https://upload.example/')) return new Response(null, { status: 200 })
+        if (url === 'https://cdn.example/out.mp4') return new Response(Buffer.from('TOPAZ 4K'))
+        if (auth !== `Key ${opts.key ?? 'fal-key'}`) return json({ detail: 'Invalid key' }, 401)
+        if (url.startsWith('https://rest.fal.ai/storage/upload/initiate'))
+          return json({ upload_url: 'https://upload.example/put', file_url: 'https://cdn.example/in.mp4' })
+        if (url === `https://queue.fal.run/${TOPAZ_ENDPOINT}`)
+          return json({ request_id: 'req1', status_url: 'https://queue.fal.run/x/requests/req1/status', response_url: 'https://queue.fal.run/x/requests/req1' })
+        if (url.startsWith('https://queue.fal.run/x/requests/req1/status')) {
+          const n = calls.filter((c) => c.url.includes('/status')).length
+          if (opts.fail) return json({ status: 'COMPLETED', error: opts.fail })
+          return json(n < 2 ? { status: 'IN_QUEUE', queue_position: 0 } : n < 3 ? { status: 'IN_PROGRESS' } : { status: 'COMPLETED' })
+        }
+        if (url.endsWith('/cancel')) return json({ ok: true })
+        if (url === 'https://queue.fal.run/x/requests/req1') return json({ video: { url: 'https://cdn.example/out.mp4' } })
+        return json({ detail: 'not found' }, 404)
+      }
+      return { fetch, calls }
+    }
+
+    it('reads the clip size from the MP4 and picks the factor that fits 4K', () => {
+      expect(mp4VideoSize(fakeMp4(1280, 720))).toEqual({ width: 1280, height: 720 })
+      expect(mp4VideoSize(Buffer.from('not a video'))).toBeNull()
+      expect(topazFactor({ width: 1280, height: 720 })).toBe(3)
+      expect(topazFactor({ width: 1920, height: 1080 })).toBe(2)
+      expect(topazFactor({ width: 1280, height: 768 })).toBe(2.812)
+      expect(topazFactor({ width: 640, height: 360 })).toBe(4)
+      expect(topazFactor(null)).toBe(3)
+    })
+
+    it('is the default: uploads the take, runs the chosen model, saves the 4K copy, and rents no GPU', async () => {
+      const fal = fakeFal()
+      const { svc, dir, src, progress } = await setup(fal.fetch, { topazModel: 'Starlight Precise 2.5' }, { falKey: ' fal-key\n', video: fakeMp4(1280, 720) })
+      expect(await svc.settings()).toMatchObject({ engine: 'topaz', topazModel: 'Starlight Precise 2.5', hasFalKey: true })
+      const dest = path.join(dir, '4B_take2_4k.mp4')
+      await svc.upscale(src, dest, '4B_take2.mp4', 'scene1')
+      expect(await fs.readFile(dest, 'utf8')).toBe('TOPAZ 4K')
+      const submit = fal.calls.find((c) => c.url.endsWith(TOPAZ_ENDPOINT))
+      expect(submit?.body).toEqual({ video_url: 'https://cdn.example/in.mp4', model: 'Starlight Precise 2.5', upscale_factor: 3 })
+      expect(fal.calls.some((c) => c.url.includes('runpod'))).toBe(false)
+      expect(progress.map((p) => p.text)).toEqual(
+        expect.arrayContaining(['Waiting at Topaz (position 1)', 'Upscaling with Topaz (Starlight Precise 2.5)', 'Downloading the 4K copy', ''])
+      )
+      expect(svc.isRunning('4B_take2.mp4')).toBe(false)
+    })
+
+    it('asks for the fal.ai key, passes on refusals and failures, and cancels a failed job', async () => {
+      const a = await setup(fakeFal().fetch, {})
+      await expect(a.svc.upscale(a.src, path.join(a.dir, 'o.mp4'), 'k', 's')).rejects.toThrow(/fal.ai API key in Video settings/)
+      const b = await setup(fakeFal({ key: 'other' }).fetch, {}, { falKey: 'fal-key' })
+      await expect(b.svc.upscale(b.src, path.join(b.dir, 'o.mp4'), 'k', 's')).rejects.toThrow(/API key was refused/)
+      const fal = fakeFal({ fail: 'Video too long' })
+      const c = await setup(fal.fetch, {}, { falKey: 'fal-key' })
+      await expect(c.svc.upscale(c.src, path.join(c.dir, 'o.mp4'), 'k', 's')).rejects.toThrow(/Video too long/)
+      expect(fal.calls.some((x) => x.method === 'PUT' && x.url.endsWith('/cancel'))).toBe(true)
+    })
+
+    it('keeps only known Topaz models', async () => {
+      const { svc, stored } = await setup(fakeFal().fetch, {})
+      await svc.update({ topazModel: 'Starlight Fast 2', engine: 'topaz' })
+      await svc.update({ topazModel: 'Made up' })
+      expect(stored()).toMatchObject({ topazModel: 'Starlight Fast 2', engine: 'topaz' })
+    })
   })
 })

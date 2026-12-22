@@ -1,9 +1,30 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import type { Take, UpscaleEngine, UpscaleProgress, UpscaleSettingsView } from '../../../shared/types'
 
+/** Topaz's models on fal.ai, with a plain note on each. */
+const TOPAZ_MODEL_LABEL: Record<string, string> = {
+  Proteus: 'Proteus: sharpens and cleans, fits most footage',
+  'Starlight Precise 2.5': 'Starlight Precise 2.5: rebuilds detail, most faithful',
+  'Starlight Fast 2': 'Starlight Fast 2: rebuilds detail, quicker',
+  'Starlight HQ': 'Starlight HQ: rebuilds detail',
+  'Starlight Sharp': 'Starlight Sharp: rebuilds detail, crisper',
+  'Starlight Mini': 'Starlight Mini: rebuilds detail, lightest',
+  'Artemis HQ': 'Artemis HQ: denoises and sharpens',
+  'Artemis MQ': 'Artemis MQ: for noisier clips',
+  'Artemis LQ': 'Artemis LQ: for badly compressed clips',
+  'Gaia HQ': 'Gaia HQ: for rendered or CG clips',
+  'Gaia CG': 'Gaia CG: for animation',
+  'Gaia 2': 'Gaia 2: animation and graphics, half price',
+  Nyx: 'Nyx: noise reduction',
+  'Nyx Fast': 'Nyx Fast: noise reduction, quicker',
+  'Nyx XL': 'Nyx XL: noise reduction, strongest',
+  'Nyx HF': 'Nyx HF: noise reduction, keeps fine detail'
+}
+
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e)).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 
 const ENGINE_LABEL: Record<UpscaleEngine, string> = {
+  topaz: 'Topaz on fal.ai (about $0.08 per second of 4K, a minute or so, no GPU to rent)',
   seedvr2: 'SeedVR2 (best for live action, about 3 min of GPU per second of video)',
   realesrgan: 'Real-ESRGAN (quicker, about 30 s per second of video)'
 }
@@ -49,13 +70,18 @@ export function TakeUpscale({ root, sceneId, take, onTakes }: { root: string; sc
   const start = async (): Promise<void> => {
     setError(null)
     const s = await window.storyframe.upscaleSettings()
-    if (!s.hasRunpodKey && (!s.podId || !s.hasToken)) {
+    if (s.engine === 'topaz' && !s.hasFalKey) {
+      setError('Add your fal.ai API key in Video settings first: Topaz runs on fal.ai.')
+      void openSetup()
+      return
+    }
+    if (s.engine !== 'topaz' && !s.hasRunpodKey && (!s.podId || !s.hasToken)) {
       setError('Add your RunPod API key in Video settings (or the pod id and server password below) first.')
       void openSetup()
       return
     }
     setBusy(true)
-    setStatus({ sceneId, key: take.file, text: 'Locating the upscale server' })
+    setStatus({ sceneId, key: take.file, text: s.engine === 'topaz' ? 'Sending the take to fal.ai' : 'Locating the upscale server' })
     try {
       onTakes(await window.storyframe.upscaleTake(root, sceneId, take.file))
     } catch (e) {
@@ -99,12 +125,16 @@ export function TakeUpscale({ root, sceneId, take, onTakes }: { root: string; sc
         <div className="row">
           <button
             className="btn small"
-            title="Makes a 3840×2160 copy of this take on your RunPod GPU and saves it next to the take as _4k.mp4. Starts the GPU if it is stopped, and stops it again when done. With Fix faces ticked in Settings, small faces are then redrawn at 4K size."
+            title="Makes a 3840×2160 copy of this take and saves it next to the take as _4k.mp4. With Topaz (the default) it runs on fal.ai and costs about $0.08 per second of clip; with SeedVR2 or Real-ESRGAN it rents a RunPod GPU and deletes it when done. Pick the engine in Settings."
             onClick={() => void start()}
           >
             Upscale to 4K
           </button>
-          <button className="link small" title="4K upscale settings: RunPod pod and engine" onClick={() => (setup ? setSetup(null) : void openSetup())}>
+          <button
+            className="link small"
+            title="4K upscale settings: engine, Topaz model and RunPod pod"
+            onClick={() => (setup ? setSetup(null) : void openSetup())}
+          >
             {setup ? 'Close settings' : 'Settings'}
           </button>
         </div>
@@ -114,32 +144,11 @@ export function TakeUpscale({ root, sceneId, take, onTakes }: { root: string; sc
       {error && <p className="error small">{error}</p>}
       {setup && !busy && !take.upscaled && (
         <div className="upscale-setup">
-          {setup.fromTrayApp && <p className="muted small">Using the pod and password from the Upscale4K app on this computer.</p>}
-          {!setup.hasRunpodKey && <p className="muted small">Add your RunPod API key in Video settings so Story Creator can start and stop the GPU.</p>}
-          <label className="small">
-            RunPod pod id
-            <input
-              value={podId}
-              title="Your Upscale4K pod's id, shown on its page on runpod.io"
-              placeholder="e.g. 55jcqtu8tl1cej"
-              onChange={(e) => setPodId(e.target.value)}
-            />
-          </label>
-          <label className="small">
-            Server password {setup.hasToken && <span className="muted">(saved)</span>}
-            <input
-              type="password"
-              title="The UPSCALE4K_TOKEN password set on the pod"
-              value={password}
-              placeholder={setup.hasToken ? 'Leave empty to keep it' : 'UPSCALE4K_TOKEN'}
-              onChange={(e) => setPassword(e.target.value)}
-            />
-          </label>
           <label className="small">
             Engine
             <select
               value={setup.engine}
-              title="SeedVR2 adds the most real detail but is slower; Real-ESRGAN is faster and sharpens what is there"
+              title="Topaz runs on fal.ai and is paid per second. SeedVR2 and Real-ESRGAN run on a GPU rented from RunPod"
               onChange={(e) => void saveSetup(e.target.value as UpscaleEngine)}
             >
               {(Object.keys(ENGINE_LABEL) as UpscaleEngine[]).map((k) => (
@@ -149,6 +158,54 @@ export function TakeUpscale({ root, sceneId, take, onTakes }: { root: string; sc
               ))}
             </select>
           </label>
+          {setup.engine === 'topaz' ? (
+            <>
+              {!setup.hasFalKey && <p className="muted small">Add your fal.ai API key in Video settings: Topaz runs on fal.ai.</p>}
+              <label className="small">
+                Topaz model
+                <select
+                  value={setup.topazModel}
+                  title="Proteus sharpens what is there. Starlight models rebuild fine detail with AI, for the most real-looking 4K. All cost the same except Gaia 2, which is half"
+                  onChange={(e) => void window.storyframe.upscaleUpdateSettings({ topazModel: e.target.value }).then(setSetup)}
+                >
+                  {Object.keys(TOPAZ_MODEL_LABEL).map((k) => (
+                    <option key={k} value={k}>
+                      {TOPAZ_MODEL_LABEL[k]}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </>
+          ) : (
+            <>
+              {setup.fromTrayApp && <p className="muted small">Using the pod and password from the Upscale4K app on this computer.</p>}
+              {!setup.hasRunpodKey && <p className="muted small">Add your RunPod API key in Video settings so Story Creator can start and stop the GPU.</p>}
+              <label className="small">
+                RunPod pod id
+                <input
+                  value={podId}
+                  title="Your Upscale4K pod's id, shown on its page on runpod.io"
+                  placeholder="e.g. 55jcqtu8tl1cej"
+                  onChange={(e) => setPodId(e.target.value)}
+                />
+              </label>
+              <label className="small">
+                Server password {setup.hasToken && <span className="muted">(saved)</span>}
+                <input
+                  type="password"
+                  title="The UPSCALE4K_TOKEN password set on the pod"
+                  value={password}
+                  placeholder={setup.hasToken ? 'Leave empty to keep it' : 'UPSCALE4K_TOKEN'}
+                  onChange={(e) => setPassword(e.target.value)}
+                />
+              </label>
+              <div className="row">
+                <button className="btn small primary" title="Save the pod id and password" onClick={() => void saveSetup()}>
+                  Save
+                </button>
+              </div>
+            </>
+          )}
           <label className="small row">
             <input
               type="checkbox"
@@ -159,11 +216,6 @@ export function TakeUpscale({ root, sceneId, take, onTakes }: { root: string; sc
             />
             Fix faces
           </label>
-          <div className="row">
-            <button className="btn small primary" title="Save the pod id and password" onClick={() => void saveSetup()}>
-              Save
-            </button>
-          </div>
         </div>
       )}
     </div>

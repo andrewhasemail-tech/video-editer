@@ -402,6 +402,11 @@ const upscaler = new UpscaleService({
   readSettings: async () => (await readSettings()).upscale ?? {},
   writeSettings: async (u) => writeSettings({ ...(await readSettings()), upscale: u }),
   runpodKey,
+  falKey: async () => {
+    const k = (await readSettings()).video?.falKey
+    if (!k) return null
+    return (k.startsWith('plain:') ? Buffer.from(k.slice(6), 'base64').toString('utf8') : safeStorage.decryptString(Buffer.from(k, 'base64'))).replace(/\s+/g, '') || null
+  },
   trayAppSettings: () => readTrayAppSettings(process.env.APPDATA),
   progress: (p) => sendAll('upscaleProgress', p),
   tempFile: (ext) => cacheFile(ext)
@@ -872,7 +877,7 @@ function registerIpc(): void {
 
   ipcMain.handle('upscaleSettings', () => upscaler.settings())
   ipcMain.handle('upscaleUpdateSettings', (_e, patch) => upscaler.update(patch ?? {}))
-  ipcMain.handle('upscaleTake', async (_e, root: string, sceneId: string, file: string, engine?: 'seedvr2' | 'realesrgan') => {
+  ipcMain.handle('upscaleTake', async (_e, root: string, sceneId: string, file: string, engine?: 'topaz' | 'seedvr2' | 'realesrgan') => {
     const t = (await project.readTakes(root, metaFor(root), sceneId)).find((x) => x.file === file)
     if (!t) throw new Error('That take is no longer there')
     const src = project.takePath(root, metaFor(root), sceneId, t)

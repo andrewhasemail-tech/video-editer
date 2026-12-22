@@ -1,5 +1,9 @@
 /**
- * "Upscale to 4K" for takes: sends a take to the user's Upscale4K GPU worker (workers/upscale-pod)
+ * "Upscale to 4K" for takes. The default engine is Topaz on fal.ai (see upscaleTopaz below): the take
+ * goes to fal's storage, Topaz makes the 3840×2160 copy, and it is paid per second of output with
+ * the fal.ai key from Video settings. No GPU to rent.
+ *
+ * The other engines send a take to the user's Upscale4K GPU worker (workers/upscale-pod)
  * on a RunPod pod, and saves the 4K copy next to it as <take>_4k.mp4.
  *
  * The pod is started through RunPod's REST API with the RunPod key from Video settings, and the
@@ -15,6 +19,7 @@ import { randomBytes } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import type { UpscaleEngine, UpscaleProgress, UpscaleSettingsView } from '../shared/types'
+import { FAL_QUEUE, falUpload } from './video/services'
 
 export type Fetch = (url: string, init?: RequestInit) => Promise<Response>
 
@@ -22,7 +27,72 @@ export type Fetch = (url: string, init?: RequestInit) => Promise<Response>
 export const RUNPOD_PODS = 'https://api.runpod.io/v2/pods'
 /** RunPod's older GraphQL API, used when the pod API refuses a key it takes. */
 export const RUNPOD_GRAPHQL = 'https://api.runpod.io/graphql'
-export const UPSCALE_ENGINES: readonly UpscaleEngine[] = ['seedvr2', 'realesrgan']
+export const UPSCALE_ENGINES: readonly UpscaleEngine[] = ['topaz', 'seedvr2', 'realesrgan']
+
+/** Topaz video upscaling on fal.ai: https://fal.ai/models/fal-ai/topaz/upscale/video */
+export const TOPAZ_ENDPOINT = 'fal-ai/topaz/upscale/video'
+/** Topaz's current models on fal (the ones Topaz has deprecated are left out). */
+export const TOPAZ_MODELS = [
+  'Proteus',
+  'Starlight Precise 2.5',
+  'Starlight Fast 2',
+  'Starlight HQ',
+  'Starlight Sharp',
+  'Starlight Mini',
+  'Artemis HQ',
+  'Artemis MQ',
+  'Artemis LQ',
+  'Gaia HQ',
+  'Gaia CG',
+  'Gaia 2',
+  'Nyx',
+  'Nyx Fast',
+  'Nyx XL',
+  'Nyx HF'
+] as const
+export const DEFAULT_TOPAZ_MODEL = 'Proteus'
+/** fal's price per second of output above 1080p (December 2026); Gaia 2 costs half, 60 fps double. */
+export const TOPAZ_USD_PER_SECOND_4K = 0.08
+
+/** Width and height of an MP4's first video track, from its track header; null if it can't be read. */
+export function mp4VideoSize(buf: Buffer): { width: number; height: number } | null {
+  const walk = (start: number, end: number, want: string[]): { start: number; end: number }[] => {
+    const out: { start: number; end: number }[] = []
+    let p = start
+    while (p + 8 <= end) {
+      let size = buf.readUInt32BE(p)
+      const type = buf.toString('latin1', p + 4, p + 8)
+      let header = 8
+      if (size === 1 && p + 16 <= end) {
+        size = Number(buf.readBigUInt64BE(p + 8))
+        header = 16
+      } else if (size === 0) size = end - p
+      if (size < header || p + size > end) break
+      if (want.includes(type)) out.push({ start: p + header, end: p + size })
+      p += size
+    }
+    return out
+  }
+  for (const moov of walk(0, buf.length, ['moov']))
+    for (const trak of walk(moov.start, moov.end, ['trak']))
+      for (const tkhd of walk(trak.start, trak.end, ['tkhd'])) {
+        const v = buf[tkhd.start]
+        const at = tkhd.start + (v === 1 ? 88 : 76)
+        if (at + 8 > tkhd.end) continue
+        const width = buf.readUInt32BE(at) / 65536
+        const height = buf.readUInt32BE(at + 4) / 65536
+        if (width > 0 && height > 0) return { width: Math.round(width), height: Math.round(height) }
+      }
+  return null
+}
+
+/** How much Topaz should enlarge a clip so it comes out 2160 tall (fal takes 1 to 4). */
+export function topazFactor(size: { width: number; height: number } | null): number {
+  if (!size) return 3
+  // Fit 3840×2160, so a clip that is not 16:9 never comes out larger than 4K either way.
+  const f = Math.min(3840 / size.width, 2160 / size.height)
+  return Math.min(4, Math.max(1, Math.floor(f * 1000 + 1e-9) / 1000))
+}
 
 /** Stored in settings.json under "upscale". The password is encrypted with safeStorage. */
 export interface StoredUpscaleSettings {
@@ -31,6 +101,8 @@ export interface StoredUpscaleSettings {
   engine?: UpscaleEngine
   /** Redraw small faces (workers/face-refine-pod) before upscaling. */
   fixFaces?: boolean
+  /** Topaz's model on fal.ai. */
+  topazModel?: string
 }
 
 export interface UpscaleDeps {
@@ -41,6 +113,8 @@ export interface UpscaleDeps {
   writeSettings(s: StoredUpscaleSettings): Promise<void>
   /** The RunPod API key from Video settings, decrypted; null when there is none. */
   runpodKey(): Promise<string | null>
+  /** The fal.ai API key from Video settings, decrypted; null when there is none (Topaz needs it). */
+  falKey?(): Promise<string | null>
   /** Pod id and password from the Upscale4K tray app's settings, if it is set up on this computer. */
   trayAppSettings(): Promise<{ podId?: string; token?: string }>
   progress(p: UpscaleProgress): void
@@ -95,7 +169,13 @@ async function failure(res: Response, what: string): Promise<Error> {
     return new Error(
       what === 'RunPod'
         ? `RunPod refused the API key (${res.status}${detail ? `: ${detail.slice(0, 200)}` : ''}). In Video settings, use a RunPod key with Read / Write access.`
-        : `${what}: the server password was not accepted`
+        : what.includes('fal.ai')
+          ? `fal.ai refused the API key (${res.status}${detail ? `: ${detail.slice(0, 200)}` : ''}). Check the fal.ai key in Video settings.`
+          : `${what}: the server password was not accepted`
+    )
+  if (res.status === 402 && what.includes('fal.ai'))
+    return new Error(
+      `fal.ai says the account can't pay for this upscale${detail ? ` ("${detail.slice(0, 200)}")` : ''}. Check the balance on fal.ai's billing page.`
     )
   return new Error(`${what} answered ${res.status}${detail ? `: ${detail.slice(0, 300)}` : ''}`)
 }
@@ -191,12 +271,13 @@ export class UpscaleService {
 
   constructor(private deps: UpscaleDeps) {}
 
-  private async resolved(): Promise<{ podId: string; token: string; fromTray: boolean; engine: UpscaleEngine; fixFaces: boolean }> {
+  private async resolved(): Promise<{ podId: string; token: string; fromTray: boolean; engine: UpscaleEngine; fixFaces: boolean; topazModel: string }> {
     const s = await this.deps.readSettings()
     const tray = s.podId && s.token ? {} : await this.deps.trayAppSettings().catch(() => ({}) as { podId?: string; token?: string })
     const podId = s.podId || tray.podId || ''
     const token = s.token ? this.deps.decrypt(s.token) : tray.token || ''
-    return { podId, token, fromTray: !s.podId && !!tray.podId, engine: s.engine ?? 'seedvr2', fixFaces: !!s.fixFaces }
+    const topazModel = s.topazModel && (TOPAZ_MODELS as readonly string[]).includes(s.topazModel) ? s.topazModel : DEFAULT_TOPAZ_MODEL
+    return { podId, token, fromTray: !s.podId && !!tray.podId, engine: s.engine ?? 'topaz', fixFaces: !!s.fixFaces, topazModel }
   }
 
   async settings(): Promise<UpscaleSettingsView> {
@@ -207,11 +288,19 @@ export class UpscaleService {
       fromTrayApp: r.fromTray,
       engine: r.engine,
       fixFaces: r.fixFaces,
-      hasRunpodKey: !!(await this.deps.runpodKey())
+      hasRunpodKey: !!(await this.deps.runpodKey()),
+      topazModel: r.topazModel,
+      hasFalKey: !!(await this.deps.falKey?.())
     }
   }
 
-  async update(patch: { podId?: string; token?: string | null; engine?: UpscaleEngine; fixFaces?: boolean }): Promise<UpscaleSettingsView> {
+  async update(patch: {
+    podId?: string
+    token?: string | null
+    engine?: UpscaleEngine
+    fixFaces?: boolean
+    topazModel?: string
+  }): Promise<UpscaleSettingsView> {
     const s = { ...(await this.deps.readSettings()) }
     if (typeof patch.podId === 'string') {
       const id = cleanPodId(patch.podId)
@@ -224,6 +313,7 @@ export class UpscaleService {
     }
     if (patch.engine && UPSCALE_ENGINES.includes(patch.engine)) s.engine = patch.engine
     if (typeof patch.fixFaces === 'boolean') s.fixFaces = patch.fixFaces
+    if (patch.topazModel && (TOPAZ_MODELS as readonly string[]).includes(patch.topazModel)) s.topazModel = patch.topazModel
     await this.deps.writeSettings(s)
     return this.settings()
   }
@@ -449,12 +539,27 @@ export class UpscaleService {
     if (this.stopTimer) clearTimeout(this.stopTimer)
     this.stopTimer = null
     const status = (text: string, fraction?: number): void => this.deps.progress({ sceneId, key, text, fraction })
+    const settings = await this.resolved().catch((e) => {
+      this.running.delete(key)
+      throw e
+    })
+    if ((opts.engine ?? settings.engine) === 'topaz') {
+      try {
+        return await this.upscaleTopaz(src, dest, settings.topazModel, status, signal)
+      } catch (e) {
+        if (signal.aborted) throw new Error('Cancelled')
+        throw e
+      } finally {
+        this.running.delete(key)
+        status('')
+      }
+    }
     let c: Conn | null = null
     let jobId: string | null = null
     try {
       status('Locating the upscale server')
       c = await this.locate(status, signal)
-      const engine = opts.engine ?? (await this.resolved()).engine
+      const engine = opts.engine ?? settings.engine
       status('Checking the GPU')
       await this.ensureUp(c, status, signal)
       const data = await fs.readFile(src)
@@ -525,6 +630,84 @@ export class UpscaleService {
       status('')
       if (c) this.scheduleStop(c)
     }
+  }
+
+  /**
+   * Topaz on fal.ai: uploads the take to fal's storage, queues it, waits, and downloads the 4K copy.
+   * The job is cancelled on fal if anything goes wrong before it finishes.
+   */
+  private async upscaleTopaz(
+    src: string,
+    dest: string,
+    model: string,
+    status: (text: string, fraction?: number) => void,
+    signal: AbortSignal
+  ): Promise<string> {
+    const key = (await this.deps.falKey?.())?.replace(/\s+/g, '')
+    if (!key) throw new Error('Add your fal.ai API key in Video settings first: Topaz runs on fal.ai')
+    const data = await fs.readFile(src)
+    const factor = topazFactor(mp4VideoSize(data))
+    status('Sending the take to fal.ai', 0)
+    const url = await falUpload(this.deps.fetch, key, { name: path.basename(src), mime: 'video/mp4', data }, signal)
+    const auth = { Authorization: `Key ${key}` }
+    status(`Sending to Topaz (${model})`, 0)
+    const sub = await this.deps.fetch(`${FAL_QUEUE}/${TOPAZ_ENDPOINT}`, {
+      method: 'POST',
+      headers: { ...auth, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ video_url: url, model, upscale_factor: factor }),
+      signal
+    })
+    if (!sub.ok) throw await failure(sub, 'Topaz on fal.ai')
+    const q = (await sub.json()) as { request_id?: string; status_url?: string; response_url?: string; cancel_url?: string }
+    if (!q.request_id || !q.status_url || !q.response_url) throw new Error('fal.ai did not accept the upscale')
+    const statusUrl = q.status_url
+    let done = false
+    try {
+      const deadline = Date.now() + 60 * 60_000
+      for (;;) {
+        await sleep(this.deps.pollMs ?? 4000, signal)
+        const st = await this.deps.fetch(`${statusUrl}?logs=0`, { headers: auth, signal })
+        if (!st.ok) {
+          if (st.status >= 500) continue
+          throw await failure(st, 'Topaz on fal.ai')
+        }
+        const s = (await st.json()) as { status?: string; queue_position?: number; error?: string }
+        if (s.error) throw new Error(`Topaz could not upscale the take: ${String(s.error).slice(0, 400)}`)
+        if (s.status === 'COMPLETED') break
+        status(
+          s.status === 'IN_QUEUE'
+            ? `Waiting at Topaz${typeof s.queue_position === 'number' ? ` (position ${s.queue_position + 1})` : ''}`
+            : `Upscaling with Topaz (${model})`
+        )
+        if (Date.now() > deadline) throw new Error('Topaz took over an hour; the upscale was cancelled')
+      }
+      done = true
+    } finally {
+      if (!done) void this.deps.fetch(q.cancel_url ?? `${statusUrl.replace(/\/status$/, '')}/cancel`, { method: 'PUT', headers: auth }).catch(() => undefined)
+    }
+    const res = await this.deps.fetch(q.response_url, { headers: auth, signal })
+    if (!res.ok) throw await failure(res, 'Topaz on fal.ai')
+    const out = (await res.json()) as { video?: { url?: string } }
+    if (!out.video?.url || !/^https:\/\//.test(out.video.url)) throw new Error('Topaz returned no video')
+    status('Downloading the 4K copy', 1)
+    // The copy is already paid for, so try the download a few times.
+    let video: Buffer | null = null
+    let last: unknown = null
+    for (let i = 0; i < 4 && !video; i++) {
+      if (i) await sleep(2000 * 2 ** i, signal)
+      try {
+        const r = await this.deps.fetch(out.video.url, { signal })
+        if (r.ok) video = Buffer.from(await r.arrayBuffer())
+        else last = await failure(r, 'Downloading the 4K copy')
+      } catch (e) {
+        if (signal.aborted) throw e
+        last = e
+      }
+    }
+    if (!video) throw new Error(`${last instanceof Error ? last.message : String(last)} The finished copy is at ${out.video.url}`)
+    await fs.mkdir(path.dirname(dest), { recursive: true })
+    await fs.writeFile(dest, video)
+    return dest
   }
 
   /** Waits a few minutes before stopping, so upscaling several takes in a row needs only one start. */

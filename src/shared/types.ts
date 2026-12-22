@@ -70,8 +70,8 @@ export interface Take {
   upscaledUrl?: string
 }
 
-/** SeedVR2: best for live action, slower. Real-ESRGAN: quicker, sharper but less natural. */
-export type UpscaleEngine = 'seedvr2' | 'realesrgan'
+/** Topaz on fal.ai (no GPU to rent, paid per second). SeedVR2 and Real-ESRGAN run on a RunPod pod. */
+export type UpscaleEngine = 'topaz' | 'seedvr2' | 'realesrgan'
 
 /** A line of progress for a take being upscaled; empty text means it is done (or failed). */
 export interface UpscaleProgress {
@@ -93,6 +93,9 @@ export interface UpscaleSettingsView {
   /** Redraw small, smeared faces before upscaling (needs the RunPod key). */
   fixFaces: boolean
   hasRunpodKey: boolean
+  /** Topaz's model on fal.ai, e.g. "Proteus" or "Starlight Precise 2.5". */
+  topazModel: string
+  hasFalKey: boolean
 }
 
 export interface RenderProgress {
@@ -163,7 +166,7 @@ export interface StoryframeApi {
   // 4K upscale of takes on the user's Upscale4K GPU worker (RunPod pod); see main/upscale.ts
   upscaleSettings(): Promise<UpscaleSettingsView>
   /** A password given as null is removed; it is stored encrypted and never comes back. */
-  upscaleUpdateSettings(patch: { podId?: string; token?: string | null; engine?: UpscaleEngine; fixFaces?: boolean }): Promise<UpscaleSettingsView>
+  upscaleUpdateSettings(patch: { podId?: string; token?: string | null; engine?: UpscaleEngine; fixFaces?: boolean; topazModel?: string }): Promise<UpscaleSettingsView>
   /** Saves a 4K copy of the take next to it and returns the scene's takes. */
   upscaleTake(root: string, sceneId: string, file: string, engine?: UpscaleEngine): Promise<Take[]>
   upscaleCancel(file?: string): Promise<void>
