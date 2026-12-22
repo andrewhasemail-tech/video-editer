@@ -231,6 +231,7 @@ describe('Wan 3.0 on fal.ai', () => {
     const p = composePrompt({ prompt: 'She walks in.', model: 'wan', refs: ['Characters/Mia/a.jpg'], video: true })
     expect(p).toContain('Video 1 is the camera reference')
     expect(p).toContain('Image 1 shows')
+    expect(p).toContain('no cuts')
     expect(p).not.toContain('@')
     const refs = Array.from({ length: 12 }, (_, i) => `Characters/Mia/${i}.jpg`)
     expect(shotPhotos('wan', { refPhotos: refs }).refs).toHaveLength(10)

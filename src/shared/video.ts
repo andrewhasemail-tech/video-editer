@@ -203,6 +203,7 @@ export function composePrompt({ prompt, model, refs, notes = {}, first, last, vi
     lines.push(
       `${vid} is the camera reference: a plain grey layout render. Follow its camera position, framing and movement exactly, but replace the grey shapes with the real scene described here.`
     )
+  if (model === 'wan') lines.push('One continuous shot, no cuts.')
   const seen = new Set<string>()
   refs.forEach((r, i) => {
     const { kind, group } = splitRef(r)
