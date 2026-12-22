@@ -10,6 +10,7 @@ import {
   SEEDANCE_TIERS,
   SEEDANCE_TIER_NAME,
   VIDEO_MODEL_INFO,
+  WAN_DEFAULT_RESOLUTION,
   WAN_RESOLUTIONS,
   clipSeconds,
   composePrompt,
@@ -80,7 +81,7 @@ export class VideoService {
       seedanceService: s.seedanceService ?? 'fal',
       seedanceTier: s.seedanceTier ?? 'standard',
       seedanceAudio: !!s.seedanceAudio,
-      wanResolution: s.wanResolution ?? '720p',
+      wanResolution: s.wanResolution ?? WAN_DEFAULT_RESOLUTION,
       wanAudio: !!s.wanAudio
     }
   }
@@ -224,7 +225,7 @@ export class VideoService {
         shot_id: shotId,
         model: engine,
         ...(model === 'seedance' ? { service: viaAivideoapi ? 'aivideoapi.ai' : 'fal.ai' } : {}),
-        ...(model === 'wan' ? { service: 'fal.ai', resolution: s.wanResolution ?? '720p' } : {}),
+        ...(model === 'wan' ? { service: 'fal.ai', resolution: s.wanResolution ?? WAN_DEFAULT_RESOLUTION } : {}),
         prompt: shot.prompt.trim(),
         sent_prompt: prompt,
         photos: refs,

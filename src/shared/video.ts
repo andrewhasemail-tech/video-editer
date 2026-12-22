@@ -20,6 +20,8 @@ export const isReferenceModel = (m: VideoModel): boolean => m === 'seedance' || 
 export const WAN_RESOLUTIONS = ['480p', '720p', '1080p'] as const
 export type WanResolution = (typeof WAN_RESOLUTIONS)[number]
 export const WAN_PRICE: Record<WanResolution, number> = { '480p': 0.05, '720p': 0.1, '1080p': 0.2 }
+/** Clips are made at 1080p and then upscaled to 4K with Topaz Starlight: smaller drafts gain nothing after the upscale. */
+export const WAN_DEFAULT_RESOLUTION: WanResolution = '1080p'
 
 /** How closely LTX copies the guide video: its shapes and camera, or mostly its camera. */
 export const GUIDE_FOLLOW = ['layout', 'loose', 'camera', 'figure', 'none'] as const
@@ -124,7 +126,7 @@ export function estimateCost(
 ): { low: number; high: number } {
   if (model === 'wan') {
     // Per second of clip, plus the guide video's seconds (as long as the clip).
-    const c = WAN_PRICE[seedance.wanResolution ?? '720p'] * (seedance.noVideo ? seconds : seconds * 2)
+    const c = WAN_PRICE[seedance.wanResolution ?? WAN_DEFAULT_RESOLUTION] * (seedance.noVideo ? seconds : seconds * 2)
     return { low: c, high: c }
   }
   if (model === 'seedance') {

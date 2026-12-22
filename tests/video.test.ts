@@ -221,7 +221,7 @@ describe('Wan 3.0 on fal.ai', () => {
     await generateWan(net.fetch, { ...job, video: undefined, seconds: 40 }, { key: 'k' })
     const body = JSON.parse(String(net.calls.find((c) => c.url.endsWith('/reference-to-video'))!.init!.body))
     expect(body.reference_video_urls).toBeUndefined()
-    expect(body).toMatchObject({ resolution: '720p', duration: 15 })
+    expect(body).toMatchObject({ resolution: '1080p', duration: 15 })
     const failing = fakeNet(routes(() => json({ status: 'IN_PROGRESS', error: 'Content policy' })))
     await expect(generateWan(failing.fetch, job, { key: 'k' })).rejects.toThrow(/Wan could not make the clip: Content policy/)
     expect(failing.calls.some((c) => c.method === 'PUT' && c.url.endsWith('/cancel'))).toBe(true)
@@ -237,6 +237,8 @@ describe('Wan 3.0 on fal.ai', () => {
     expect(shotPhotos('wan', { refPhotos: refs }).refs).toHaveLength(10)
     expect(clipSeconds('wan', 4.4)).toBe(4)
     expect(estimateCost('wan', 4, { wanResolution: '720p' }).low).toBeCloseTo(0.8)
+    // 1080p by default: 20¢ a second of clip and of guide.
+    expect(estimateCost('wan', 4).low).toBeCloseTo(1.6)
     expect(estimateCost('wan', 4, { wanResolution: '1080p', noVideo: true }).low).toBeCloseTo(0.8)
   })
 })

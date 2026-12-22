@@ -9,7 +9,7 @@
  * Both take a `fetch` so tests can stand in for the services. Keys are only ever sent in headers.
  */
 
-import type { SeedanceTier } from '../../shared/video'
+import { WAN_DEFAULT_RESOLUTION, type SeedanceTier } from '../../shared/video'
 import type { PoseFrame } from '../../shared/walker'
 
 export type Fetch = (url: string, init?: RequestInit) => Promise<Response>
@@ -239,7 +239,7 @@ export function wanInput(
     prompt: job.prompt,
     ...(videoUrl ? { reference_video_urls: [videoUrl] } : {}),
     ...(imageUrls.length ? { reference_image_urls: imageUrls.slice(0, 10) } : {}),
-    resolution: opts.resolution ?? '720p',
+    resolution: opts.resolution ?? WAN_DEFAULT_RESOLUTION,
     aspect_ratio: '16:9',
     // With a guide the clip may be at most 15 s (the reference video's limit).
     duration: Math.min(15, Math.max(2, Math.round(job.seconds))),

@@ -11,6 +11,7 @@ import {
   SEEDANCE_TIER_NAME,
   VIDEO_MODELS,
   VIDEO_MODEL_INFO,
+  WAN_DEFAULT_RESOLUTION,
   WAN_PRICE,
   WAN_RESOLUTIONS,
   clipSeconds,
@@ -94,7 +95,8 @@ export function ShotVideo({ root, sceneId, shot, edit, flush, onTake, busy }: Pr
     wanResolution: settings?.wanResolution
   })
   // Small people lose their legs in AI video: warn when the walking figure is under about 120 px tall.
-  const outHeight = model === 'ltx' ? LTX_SIZE_PX[settings?.ltxSize ?? '720p'].height : model === 'wan' ? parseInt(settings?.wanResolution ?? '720p', 10) : 720
+  const outHeight =
+    model === 'ltx' ? LTX_SIZE_PX[settings?.ltxSize ?? '720p'].height : model === 'wan' ? parseInt(settings?.wanResolution ?? WAN_DEFAULT_RESOLUTION, 10) : 720
   const sizeWarning = shot.walker && shot.camera ? figureSizeWarning(shot.walker, shot.camera, outHeight, shot.length) : null
   // Why Generate is greyed out, shown beside it (not only on hover).
   const blockedBy = busy
@@ -511,7 +513,7 @@ function VideoSettings({ settings, onChange }: { settings: VideoSettingsView; on
           <select
             className="small"
             value={settings.wanResolution}
-            title="The size Wan 3.0 makes the clip at. fal.ai bills each second of the clip and of the guide video: 480p 5¢, 720p 10¢, 1080p 20¢"
+            title="The size Wan 3.0 makes the clip at. 1080p (the default) gives Topaz Starlight the most real detail for the 4K upscale. fal.ai bills each second of the clip and of the guide video: 480p 5¢, 720p 10¢, 1080p 20¢"
             onChange={(e) => void save({ wanResolution: e.target.value as WanResolution }, 'Saved')}
           >
             {WAN_RESOLUTIONS.map((r) => (
