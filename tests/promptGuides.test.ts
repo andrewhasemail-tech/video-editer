@@ -15,6 +15,7 @@ import {
   type PromptBrief
 } from '../src/shared/promptGuides'
 import { newShot, parseShotFile, serializeShotFile } from '../src/shared/shots'
+import { SEEDANCE_TIERS, VIDEO_MODELS } from '../src/shared/video'
 import { VideoService, type VideoDeps } from '../src/main/video/generate'
 
 const camera = { start: { pos: [0, -5, 1.6] as [number, number, number], target: [0, 0, 1.6] as [number, number, number], lens: 35 } }
@@ -81,8 +82,20 @@ describe('prompt guides', () => {
     expect(promptMismatch({ prompt: 'x' }, 'wan-3.0')).toBeNull()
     const kept = parseShotFile(serializeShotFile([{ ...shot, prompt: 'x', promptFor }])).shots[0]
     expect(kept.promptFor).toEqual(promptFor)
-    const bad = JSON.stringify({ shots: [{ ...shot, prompt: 'x', promptFor: { guide: 'nope', updated: '2026-01-01' } }] })
+    const bad = JSON.stringify({ shots: [{ ...shot, prompt: 'x', promptFor: { guide: '../nope', updated: '2026-01-01' } }] })
     expect(parseShotFile(bad).shots[0].promptFor).toBeUndefined()
+  })
+
+  it('still offers a rewrite when the model a prompt was written for has left the app', () => {
+    const old = parseShotFile(JSON.stringify({ shots: [{ ...shot, prompt: 'x', promptFor: { guide: 'wan-2.2', updated: '2025-08-01' } }] })).shots[0]
+    expect(old.promptFor?.guide).toBe('wan-2.2')
+    expect(promptMismatch(old, 'wan-3.0')).toContain('a model no longer in the app')
+  })
+
+  it('covers every generator in the app, each guide by at least one', () => {
+    const used = new Set(VIDEO_MODELS.flatMap((m) => SEEDANCE_TIERS.map((t) => promptGuideId(m, t))))
+    expect([...used].sort()).toEqual([...PROMPT_GUIDE_IDS].sort())
+    for (const model of VIDEO_MODELS) expect(quickDraft(brief({ model })).length).toBeGreaterThan(50)
   })
 
   it('unwraps the answer and trims a long scene round the shot’s line', () => {

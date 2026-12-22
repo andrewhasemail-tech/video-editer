@@ -38,7 +38,7 @@ npm test             # vitest
 powershell -ExecutionPolicy Bypass -File scripts\desktop-shortcut.ps1   # Windows desktop shortcut
 ```
 
-Expected test results are 116 passed and 2 skipped on Linux, and 115 passed and 3 skipped on
+Expected test results are 118 passed and 2 skipped on Linux, and 117 passed and 3 skipped on
 Windows, where the fake-claude script test is skipped.
 
 The Blender tests run only when `STORYFRAME_TEST_BPY_PYTHON` points at a Python that has the
@@ -105,12 +105,13 @@ work on a headless Linux box. Under `xvfb-run`, add `--use-angle=swiftshader
   whether it takes a list of reference photos (`references`) and whether it can open and end a clip
   on set pictures (`frames`). Check these against the service's own docs. The photo menus, the
   counts and the "not sent" marks in the shot list, and `shotPhotos` follow that row; do not test
-  for the model's name there. Write its prompt guide in `src/shared/promptGuides.ts` (the build fails without one) and its shape in `quickDraft`. Then add its price to `estimateCost`, its photo naming to `composePrompt`,
+  for the model's name there. Give it its own prompt guide in `src/shared/promptGuides.ts`, written from its maker's own prompting advice and never copied from another model: an id in `PROMPT_GUIDE_IDS`, its entry in `PROMPT_GUIDES`, its line in `promptGuideId` and its shape in `quickDraft` (typecheck fails until all are there), and whether it makes sound in `writePrompt`. A new version of a model that is already here gets a new guide id if it wants different prompts; removing the old guide is fine, since prompts written by it are still offered a rewrite. Then add its price to `estimateCost`, its photo naming to `composePrompt`,
   its request to `src/main/video/` (`services.ts`, `generate.ts`), its key check and help text to
   `ShotVideo.tsx`, and tests to `tests/video.test.ts`.
 - **Prompt guide review (part of every app update):** before pushing to the branch the app updates from,
   check each guide in `src/shared/promptGuides.ts` against its `sources`, and search for a newer model version
-  or official prompting advice. Change `rules`, `tips` and `quickDraft` where the advice has changed, and prefer
+  or official prompting advice. Also look for new video generators worth adding: name them to the owner with what they
+  do better and cost, and add one only when the owner says so. Change `rules`, `tips` and `quickDraft` where the advice has changed, and prefer
   what the model's maker says, and what this project's own test clips showed, over blog posts. Then set `reviewed`
   to the day you checked. Set `updated` and `whatChanged` only when the rules really changed: that is what makes the
   app offer to rewrite prompts written by the old guide. A guide already reviewed that day needs no second check.

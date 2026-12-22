@@ -187,14 +187,15 @@ export class VideoService {
         const role = [ref === first && 'the first frame', ref === last && 'the last frame'].filter(Boolean).join(' and ')
         pictures.push([refs.length ? `Image ${i + 1}` : '', kind === 'references' ? 'a scene reference' : group, role].filter(Boolean).join(', '))
       }
+      // One entry per generator, so a new one has to say. LTX always makes sound with the picture.
+      const sound: Record<VideoModel, boolean> = { seedance: !!s.seedanceAudio, wan: !!s.wanAudio, ltx: true }
       const scene = await this.deps.scene?.(root, sceneId)
       const { system, text } = promptRequest({
         model,
         tier: s.seedanceTier,
         shot,
         seconds: clipSeconds(model, shot.length),
-        // LTX always makes sound with the picture.
-        audio: model === 'seedance' ? !!s.seedanceAudio : model === 'wan' ? !!s.wanAudio : true,
+        audio: sound[model],
         refs,
         first,
         last,

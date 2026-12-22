@@ -166,15 +166,16 @@ export function promptGuideId(model: VideoModel, tier: SeedanceTier = 'standard'
 
 /** Which guide a shot's prompt was written by, and that guide's `updated` date at the time. */
 export interface PromptWrittenFor {
-  guide: PromptGuideId
+  /** A guide id. May be one that is no longer in the app, when its model has been replaced. */
+  guide: string
   updated: string
 }
 
 export function parseWrittenFor(v: unknown): PromptWrittenFor | undefined {
   const o = v as Partial<PromptWrittenFor> | null | undefined
-  if (!o || typeof o !== 'object' || !(PROMPT_GUIDE_IDS as readonly unknown[]).includes(o.guide)) return undefined
+  if (!o || typeof o !== 'object' || typeof o.guide !== 'string' || !/^[a-z0-9][a-z0-9.-]{0,39}$/.test(o.guide)) return undefined
   if (typeof o.updated !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(o.updated)) return undefined
-  return { guide: o.guide!, updated: o.updated }
+  return { guide: o.guide, updated: o.updated }
 }
 
 export const writtenFor = (guide: PromptGuideId): PromptWrittenFor => ({ guide, updated: PROMPT_GUIDES[guide].updated })
@@ -184,7 +185,11 @@ export function promptMismatch(shot: { prompt?: string; promptFor?: PromptWritte
   const was = shot.promptFor
   if (!shot.prompt?.trim() || !was) return null
   const now = PROMPT_GUIDES[guide]
-  if (was.guide !== guide) return `This prompt was written for ${PROMPT_GUIDES[was.guide].name}. ${now.name} likes a different style.`
+  if (was.guide !== guide) {
+    // A model that has left the app has no guide any more, but its prompts still need adapting.
+    const old = (PROMPT_GUIDE_IDS as readonly string[]).includes(was.guide) ? PROMPT_GUIDES[was.guide as PromptGuideId].name : 'a model no longer in the app'
+    return `This prompt was written for ${old}. ${now.name} likes a different style.`
+  }
   if (was.updated < now.updated) return `The ${now.name} prompt guide has changed since this was written: ${now.whatChanged}`
   return null
 }
