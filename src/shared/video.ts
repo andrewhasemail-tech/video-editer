@@ -309,37 +309,3 @@ export function composePrompt({ prompt, model, refs, notes = {}, first, last, vi
   })
   return `${text}\n\n${lines.join('\n')}`.trim()
 }
-
-/** A first draft of a prompt from the shot's own details, for the user to rewrite. */
-export function starterPrompt(shot: { description: string; type: string; lens: number; move: string; notes?: string; quote?: string }, refs: string[]): string {
-  const who = [
-    ...new Set(
-      refs
-        .map(splitRef)
-        .filter((r) => r.kind === 'characters')
-        .map((r) => r.group)
-    )
-  ]
-  const where = [
-    ...new Set(
-      refs
-        .map(splitRef)
-        .filter((r) => r.kind === 'locations')
-        .map((r) => r.group)
-    )
-  ]
-  const parts = [
-    `${shot.type} shot, ${shot.lens}mm lens, ${shot.move.toLowerCase()} camera.`,
-    shot.description.trim(),
-    who.length ? `With ${who.join(' and ')}.` : '',
-    where.length ? `Set in ${where.join(' and ')}.` : '',
-    shot.quote ? `The moment in the script: "${shot.quote.trim()}"` : '',
-    shot.notes?.trim() ?? '',
-    'Cinematic, natural light, realistic film look.'
-  ]
-  return parts
-    .map((p) => p.trim())
-    .filter(Boolean)
-    .map((p) => (/[.!?"”]$/.test(p) ? p : `${p}.`))
-    .join(' ')
-}

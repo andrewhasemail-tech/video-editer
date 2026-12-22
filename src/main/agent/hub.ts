@@ -1,12 +1,12 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { randomBytes } from 'node:crypto'
-import { PROVIDERS, applyTextEdit, type AgentSettings, type AgentState, type ChatMessage, type Proposal, type ProposalBody, type ProviderId } from '../../shared/agent'
+import { PROVIDERS, applyTextEdit, type AgentSettings, type AgentState, type ChatMessage, type ChatPart, type Proposal, type ProposalBody, type ProviderId } from '../../shared/agent'
 import { findNode } from '../../shared/binder'
 import { newShot } from '../../shared/shots'
 import * as project from '../project'
 import { claudeLogin, claudeStatus, findClaude, runClaude, type ClaudeStatus } from './claudecode'
-import { Conversation, SYSTEM_PROMPT, listModels } from './llm'
+import { Conversation, SYSTEM_PROMPT, completeText, listModels } from './llm'
 import { McpHttpServer } from './mcp'
 import { runTool, summarize, type ToolResult, type ToolServices } from './tools'
 
@@ -246,6 +246,34 @@ export class AgentHub {
     }
   }
 
+  /** Whether the chosen provider can be shown pictures. Many local models can't, and fail when sent one. */
+  seesPictures(): boolean {
+    return this.settings().provider !== 'local'
+  }
+
+  /** One question and its answer in text, with the provider and model picked for the chat but outside the chat: no tools, no history. */
+  async ask(system: string, text: string, images: { mime: string; data: string }[], signal: AbortSignal): Promise<string> {
+    const cfg = this.config()
+    if (!cfg.model) throw new Error('Pick a model in the agent settings first')
+    if (cfg.provider !== 'claudecode') return completeText(cfg, system, text, images, signal)
+    const bin = findClaude()
+    if (!bin) throw new Error('Claude Code is not installed on this computer. Install it, or pick another provider in the agent settings.')
+    const parts: ChatPart[] = []
+    await runClaude({
+      bin,
+      model: cfg.model,
+      systemPrompt: system,
+      resume: null,
+      text,
+      images,
+      part: (p) => void parts.push(p),
+      changed: () => undefined,
+      signal,
+      workDir: this.deps.claudeWorkDir
+    })
+    return parts.map((p) => (p.type === 'text' ? p.text : '')).join('')
+  }
+
   /** One message through Claude Code with the user's own sign-in; its tools come back through the MCP server. */
   private async sendClaude(text: string, images: { mime: string; data: string; url?: string }[], model: string): Promise<void> {
     const bin = findClaude()
@@ -267,8 +295,7 @@ export class AgentHub {
         bin,
         model,
         systemPrompt: SYSTEM_PROMPT,
-        mcpUrl: `http://127.0.0.1:${this.settings().mcpPort}/mcp`,
-        token,
+        mcp: { url: `http://127.0.0.1:${this.settings().mcpPort}/mcp`, token },
         resume: this.claudeSession,
         text,
         images: images.map(({ mime, data }) => ({ mime, data })),

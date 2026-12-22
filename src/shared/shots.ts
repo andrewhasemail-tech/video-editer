@@ -1,4 +1,5 @@
 import { parseShotCamera, type ShotCamera } from './camera'
+import { parseWrittenFor, type PromptWrittenFor } from './promptGuides'
 import { parseWalker, type Walker } from './walker'
 import { isGuideFollow, isVideoModel, parseRefPhotos, type GuideFollow, type VideoModel } from './video'
 
@@ -40,6 +41,8 @@ export interface Shot {
   camera?: ShotCamera
   /** What the AI video model is asked to make of this shot. */
   prompt?: string
+  /** Which generator's prompt guide the prompt was written by; missing when it was typed by hand. */
+  promptFor?: PromptWrittenFor
   /** Which model makes the shot's video. */
   videoModel?: VideoModel
   /** Photos from the Photos panel sent with the prompt, as "Characters/Mia/front.jpg". */
@@ -103,6 +106,8 @@ export function parseShotFile(text: string): ShotFile {
       const camera = parseShotCamera(s.camera)
       if (camera) shot.camera = camera
       if (str(s.prompt, 8000)) shot.prompt = str(s.prompt, 8000)
+      const promptFor = parseWrittenFor(s.promptFor)
+      if (promptFor && shot.prompt) shot.promptFor = promptFor
       if (isVideoModel(s.videoModel)) shot.videoModel = s.videoModel
       const refs = parseRefPhotos(s.refPhotos)
       if (refs) shot.refPhotos = refs

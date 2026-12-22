@@ -1,6 +1,7 @@
 import type { AgentSettings, AgentState, Proposal, ProviderId } from './agent'
 import type { CamKey } from './camera'
 import type { Shot } from './shots'
+import type { PromptWrittenFor } from './promptGuides'
 import type { LtxSize, SeedanceService, SeedanceTier, WanResolution } from './video'
 
 export type NodeKind = 'folder' | 'scene'
@@ -241,6 +242,9 @@ export interface StoryframeApi {
   videoCheckLtx(): Promise<string>
   /** Makes the shot's clip with its model and files it as the shot's next take. */
   videoGenerate(root: string, sceneId: string, shotId: string): Promise<Take>
+  /** Has the agent write or rewrite the shot's prompt for its generator (see promptGuides.ts). It is returned, not saved. */
+  videoWritePrompt(root: string, sceneId: string, shotId: string): Promise<{ prompt: string; promptFor: PromptWrittenFor }>
+  videoCancelPrompt(shotId: string): Promise<void>
   videoCancel(shotId?: string): Promise<void>
   onVideoProgress(cb: (p: VideoProgress) => void): () => void
 

@@ -22,7 +22,6 @@ import {
   placePhoto,
   shotPhotos,
   shotReferences,
-  starterPrompt,
   withoutGuide,
   type GuideFollow,
   type PhotoPlace,
@@ -32,6 +31,7 @@ import {
   type WanResolution,
   type VideoModel
 } from '../../../shared/video'
+import { PROMPT_GUIDES, promptGuideId, promptMismatch, promptModelName, quickDraft, writtenFor, type PromptWrittenFor } from '../../../shared/promptGuides'
 import { PhotoPlaceMenu } from './PhotoPlaceMenu'
 
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e)).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
@@ -59,6 +59,10 @@ export function ShotVideo({ root, sceneId, shot, label, edit, flush, onTake, bus
   const [progress, setProgress] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [done, setDone] = useState<string | null>(null)
+  const [writing, setWriting] = useState(false)
+  const [promptError, setPromptError] = useState<string | null>(null)
+  /** The prompt before the last rewrite, and the rewrite itself: Undo goes once the prompt is edited again. */
+  const [before, setBefore] = useState<{ prompt?: string; promptFor?: PromptWrittenFor; now: string } | null>(null)
   const model: VideoModel = shot.videoModel ?? 'seedance'
   const info = VIDEO_MODEL_INFO[model]
   const refs = shotReferences(shot)
@@ -127,6 +131,38 @@ export function ShotVideo({ root, sceneId, shot, label, edit, flush, onTake, bus
 
   const place = (ref: string, to: PhotoPlace | null): void => edit(placePhoto(shot, ref, to))
   const toggle = (ref: string): void => place(ref, photoPlace(shot, ref) ? null : refs.length + 1)
+
+  const guideId = promptGuideId(model, settings?.seedanceTier)
+  const guide = PROMPT_GUIDES[guideId]
+  const promptName = promptModelName(model, settings?.seedanceTier)
+  const mismatch = settings ? promptMismatch(shot, guideId) : null
+  const hasPrompt = !!shot.prompt?.trim()
+  const setPrompt = (next: { prompt: string; promptFor: PromptWrittenFor }): void => {
+    setBefore(hasPrompt ? { prompt: shot.prompt, promptFor: shot.promptFor, now: next.prompt } : null)
+    edit(next)
+  }
+  const writePrompt = async (): Promise<void> => {
+    setPromptError(null)
+    setWriting(true)
+    try {
+      await flush()
+      setPrompt(await window.storyframe.videoWritePrompt(root, sceneId, shot.id))
+    } catch (e) {
+      const msg = errText(e)
+      if (msg !== 'Cancelled') setPromptError(msg)
+    } finally {
+      setWriting(false)
+    }
+  }
+  const draft = (): void => {
+    const notes = Object.fromEntries([
+      ...(lib?.characters ?? []).map((g) => [`Characters/${g.name}`, g.notes]),
+      ...(lib?.locations ?? []).map((g) => [`Locations/${g.name}`, g.notes])
+    ])
+    const photos = [shot.firstFrame, ...refs, shot.lastFrame].filter((r): r is string => !!r)
+    setPromptError(null)
+    setPrompt({ prompt: quickDraft({ model, tier: settings?.seedanceTier, shot, refs: photos, notes }), promptFor: writtenFor(guideId) })
+  }
 
   const generate = async (): Promise<void> => {
     setError(null)
@@ -244,28 +280,59 @@ export function ShotVideo({ root, sceneId, shot, label, edit, flush, onTake, bus
       <label>
         Prompt
         <textarea
-          rows={4}
+          rows={6}
           value={shot.prompt ?? ''}
+          readOnly={writing}
           placeholder="Describe what happens in this shot: who is in it, what they do, the light and the mood. The camera move comes from the 3D preview."
-          onChange={(e) => edit({ prompt: e.target.value || undefined })}
+          onChange={(e) => edit(e.target.value.trim() ? { prompt: e.target.value } : { prompt: e.target.value || undefined, promptFor: undefined })}
         />
       </label>
       <div className="row" style={{ flexWrap: 'wrap' }}>
-        <button
-          className="btn small"
-          title="Write a first draft from the shot's description, type, lens, move and chosen photos. It replaces the prompt."
-          onClick={() => {
-            if (shot.prompt?.trim() && !confirm('Replace the prompt with a draft made from the shot details?')) return
-            edit({
-              prompt: starterPrompt(
-                shot,
-                [shot.firstFrame, ...refs, shot.lastFrame].filter((r): r is string => !!r)
-              )
-            })
-          }}
-        >
-          Draft from shot
-        </button>
+        {writing ? (
+          <>
+            <span className="small" role="status">
+              Writing the prompt for {promptName}…
+            </span>
+            <button className="btn small" title="Stop writing and keep the prompt as it was" onClick={() => void window.storyframe.videoCancelPrompt(shot.id)}>
+              Cancel
+            </button>
+          </>
+        ) : (
+          <>
+            <button
+              className={`btn small ${mismatch ? 'primary' : ''}`}
+              disabled={!settings}
+              title={
+                hasPrompt
+                  ? `Have the agent rewrite this prompt the way ${promptName} likes, keeping what it asks for. You can undo it.`
+                  : `Have the agent write a prompt the way ${promptName} likes, from the shot, its scene and its photos`
+              }
+              onClick={() => void writePrompt()}
+            >
+              {hasPrompt ? 'Rewrite' : 'Write prompt'} for {promptName}
+            </button>
+            <button
+              className="btn small"
+              disabled={!settings}
+              title={`Fill in a simple ${promptName} prompt from the shot's details, at once and without the agent. ${hasPrompt ? 'It replaces the prompt; you can undo it.' : ''}`}
+              onClick={draft}
+            >
+              Quick draft
+            </button>
+            {before && before.now === shot.prompt && (
+              <button
+                className="link small"
+                title="Bring back the prompt as it was before"
+                onClick={() => {
+                  edit({ prompt: before.prompt, promptFor: before.promptFor })
+                  setBefore(null)
+                }}
+              >
+                Undo
+              </button>
+            )}
+          </>
+        )}
         <label className="small" style={{ display: 'inline-flex', flexDirection: 'row', alignItems: 'center', gap: 6 }}>
           Model
           <select
@@ -318,6 +385,29 @@ export function ShotVideo({ root, sceneId, shot, label, edit, flush, onTake, bus
           </label>
         )}
       </div>
+      {promptError && (
+        <p className="error small" role="alert">
+          Could not write the prompt: {promptError}
+        </p>
+      )}
+      {mismatch && !writing && (
+        <p className="warn small" role="status">
+          {mismatch} Press Rewrite to adapt it.
+        </p>
+      )}
+      <details className="small prompt-guide">
+        <summary title={`Tips the prompt is written by. They are reviewed with each app update`}>
+          What {guide.name} likes <span className="muted">· checked {guide.reviewed}</span>
+        </summary>
+        <ul>
+          {guide.tips.map((t) => (
+            <li key={t}>{t}</li>
+          ))}
+        </ul>
+        <p className="muted">
+          Last change, {guide.updated}: {guide.whatChanged}
+        </p>
+      </details>
       <p className="muted small">
         {model === 'wan'
           ? noGuide

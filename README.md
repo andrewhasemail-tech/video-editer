@@ -65,6 +65,12 @@ On Windows, `powershell -ExecutionPolicy Bypass -File scripts\desktop-shortcut.p
   random token. Each scene gets `Scenes/<scene>/set.blend`, started from a simple blockout, and
   every shot with a camera becomes a keyed camera named `SF_<shot>` in it. Without Blender the
   preview still works on the same starter set.
+- **Prompts made for each video model:** in an open shot's AI video section, **Write prompt for Wan 3.0**
+  (or whichever model is picked) has the agent write the prompt the way that model likes, from the
+  shot, its scene and its photos. With a prompt already there it becomes **Rewrite for …** and keeps
+  what you asked for; **Undo** brings the old one back. Change the model and the app says when the
+  prompt was written for a different one. **Quick draft** fills in a simple version without the agent,
+  and **What Wan 3.0 likes** shows the tips, which are reviewed with each app update.
 - **Takes:** in an open shot, **Render draft** (fast solid shading) or **Render final** (EEVEE)
   renders the camera move to `Scenes/<scene>/Takes/4B_take1.mp4` with live frame progress and
   Cancel. Play it in place, then **Approve** to file it in `Approved/` (the shot is marked

@@ -26,6 +26,7 @@ import {
 import type { Shot } from '../../shared/shots'
 import type { VideoProgress, VideoSettingsView } from '../../shared/types'
 import { generateLtx, generateSeedance, generateSeedanceAivideoapi, generateWan, ltxHealth, type Fetch, type MediaFile } from './services'
+import { PROMPT_GUIDES, cleanPrompt, promptGuideId, promptRequest, writtenFor, type PromptWrittenFor } from '../../shared/promptGuides'
 import { walkerFrames } from '../../shared/walker'
 
 /** What Story Creator keeps in settings.json under "video". Keys are encrypted with safeStorage. */
@@ -54,6 +55,12 @@ export interface VideoDeps {
   guideVideo(root: string, sceneId: string, shotId: string): Promise<string>
   /** A photo, shrunk to at most `max` px on its long side, as JPEG; null if it cannot be read. */
   shrinkImage(data: Buffer, max: number): Buffer | null
+  /** The scene's title and text, for writing a prompt. */
+  scene?(root: string, sceneId: string): Promise<{ title: string; text: string }>
+  /** Asks the agent the user picked one question, outside its chat. */
+  ask?(system: string, text: string, images: { mime: string; data: string }[], signal: AbortSignal): Promise<string>
+  /** Whether that agent can be shown pictures. */
+  seesPictures?(): boolean
   /** Files a finished clip as the shot's next take. */
   addTake(root: string, sceneId: string, info: { shotId: string; label: string; engine: string; prompt: string }, file: string): Promise<unknown>
   tempFile(ext: string): string
@@ -64,9 +71,14 @@ export interface VideoDeps {
 }
 
 const NOTE_LIMIT = 600
+/** Pictures shown to the agent writing a prompt: enough for the people and the place, small enough to be quick. */
+const PROMPT_PICTURES = 6
+const PROMPT_PICTURE_SIDE = 768
+const PROMPT_TIMEOUT_MS = 5 * 60_000
 
 export class VideoService {
   private running = new Map<string, AbortController>()
+  private writing = new Map<string, AbortController>()
 
   constructor(private deps: VideoDeps) {}
 
@@ -134,6 +146,80 @@ export class VideoService {
     return this.running.has(shotId)
   }
 
+  /** A shot's photo from the project, and its folder's notes (empty for a scene reference picture). Null data when it can't be read. */
+  private async readPhoto(root: string, referencesDir: string, ref: string, side: number): Promise<{ data: Buffer | null; key: string; notes: string }> {
+    const { kind, group, file } = splitRef(ref)
+    const dir = kind === 'references' ? referencesDir : path.join(root, 'Photos', kind === 'characters' ? 'Characters' : 'Locations', path.basename(group))
+    const data = await fs.readFile(path.join(dir, path.basename(file))).catch(() => null)
+    const key = kind === 'references' ? '' : `${kind === 'characters' ? 'Characters' : 'Locations'}/${group}`
+    const notes = key ? (await fs.readFile(path.join(dir, 'notes.md'), 'utf8').catch(() => '')).slice(0, NOTE_LIMIT) : ''
+    return { data: data && this.deps.shrinkImage(data, side), key, notes }
+  }
+
+  /** Has the agent write the shot's prompt (or rewrite the one it has) the way the shot's generator likes. Saves nothing. */
+  async writePrompt(root: string, sceneId: string, shotId: string): Promise<{ prompt: string; promptFor: PromptWrittenFor }> {
+    if (!this.deps.ask) throw new Error('No agent is set up to write prompts')
+    if (this.writing.has(shotId)) throw new Error('This prompt is already being written')
+    const ctrl = new AbortController()
+    this.writing.set(shotId, ctrl)
+    let late = false
+    const timer = setTimeout(() => ((late = true), ctrl.abort()), PROMPT_TIMEOUT_MS)
+    try {
+      const { shot, referencesDir } = await this.deps.shot(root, sceneId, shotId)
+      if (!shot.description.trim() && !shot.quote?.trim() && !shot.prompt?.trim())
+        throw new Error('Say what happens in the shot first, in its description or as a rough prompt')
+      const model: VideoModel = shot.videoModel ?? 'seedance'
+      const s = await this.deps.readSettings()
+      const guide = promptGuideId(model, s.seedanceTier)
+      const { refs, first, last } = shotPhotos(model, shot)
+      const notes: Record<string, string> = {}
+      const images: { mime: string; data: string }[] = []
+      const pictures: string[] = []
+      const sees = this.deps.seesPictures?.() ?? true
+      // LTX has no photo list; its first and last frames are what it sees.
+      const all = refs.length ? refs : [...new Set([first, last].filter((r): r is string => !!r))]
+      for (const [i, ref] of all.entries()) {
+        const photo = await this.readPhoto(root, referencesDir, ref, PROMPT_PICTURE_SIDE)
+        if (photo.key) notes[photo.key] = photo.notes
+        if (!photo.data || !sees || images.length >= PROMPT_PICTURES) continue
+        images.push({ mime: 'image/jpeg', data: photo.data.toString('base64') })
+        const { kind, group } = splitRef(ref)
+        const role = [ref === first && 'the first frame', ref === last && 'the last frame'].filter(Boolean).join(' and ')
+        pictures.push([refs.length ? `Image ${i + 1}` : '', kind === 'references' ? 'a scene reference' : group, role].filter(Boolean).join(', '))
+      }
+      const scene = await this.deps.scene?.(root, sceneId)
+      const { system, text } = promptRequest({
+        model,
+        tier: s.seedanceTier,
+        shot,
+        seconds: clipSeconds(model, shot.length),
+        // LTX always makes sound with the picture.
+        audio: model === 'seedance' ? !!s.seedanceAudio : model === 'wan' ? !!s.wanAudio : true,
+        refs,
+        first,
+        last,
+        notes,
+        sceneTitle: scene?.title,
+        sceneText: scene?.text,
+        pictures
+      })
+      const prompt = cleanPrompt(await this.deps.ask(system, text, images, ctrl.signal))
+      if (!prompt) throw new Error(`The agent sent back no prompt for ${PROMPT_GUIDES[guide].name}. Try again.`)
+      return { prompt, promptFor: writtenFor(guide) }
+    } catch (e) {
+      if (late) throw new Error('The agent took too long. Try again.')
+      if (ctrl.signal.aborted) throw new Error('Cancelled')
+      throw e
+    } finally {
+      clearTimeout(timer)
+      this.writing.delete(shotId)
+    }
+  }
+
+  cancelPrompt(shotId: string): void {
+    this.writing.get(shotId)?.abort()
+  }
+
   /** Renders the guide, sends prompt, guide and photos to the shot's model, and files the clip as a take. */
   async generate(root: string, sceneId: string, shotId: string): Promise<unknown> {
     if (this.running.has(shotId)) throw new Error('This shot is already being generated')
@@ -176,16 +262,10 @@ export class VideoService {
       // Seedance's reference photos go at 1280 px. LTX's first and last frames become frames of the clip, so they
       // go at the output size: shrinking them to 1280 left a 1080p clip with only 720p worth of starting detail.
       const load = async (ref: string, name: string, side = 1280): Promise<MediaFile> => {
-        const { kind, group, file } = splitRef(ref)
-        const dir = kind === 'references' ? referencesDir : path.join(root, 'Photos', kind === 'characters' ? 'Characters' : 'Locations', path.basename(group))
-        const data = await fs.readFile(path.join(dir, path.basename(file))).catch(() => null)
-        const small = data && this.deps.shrinkImage(data, side)
-        if (!small) throw new Error(`Could not read the photo ${ref}. It may have been moved or deleted.`)
-        if (kind !== 'references') {
-          const key = `${kind === 'characters' ? 'Characters' : 'Locations'}/${group}`
-          if (!(key in notes)) notes[key] = (await fs.readFile(path.join(dir, 'notes.md'), 'utf8').catch(() => '')).slice(0, NOTE_LIMIT)
-        }
-        return { name, mime: 'image/jpeg', data: small }
+        const photo = await this.readPhoto(root, referencesDir, ref, side)
+        if (!photo.data) throw new Error(`Could not read the photo ${ref}. It may have been moved or deleted.`)
+        if (photo.key) notes[photo.key] = photo.notes
+        return { name, mime: 'image/jpeg', data: photo.data }
       }
       const images: MediaFile[] = []
       for (const ref of refs) images.push(await load(ref, `${images.length + 1}.jpg`))
@@ -227,6 +307,7 @@ export class VideoService {
         ...(model === 'seedance' ? { service: viaAivideoapi ? 'aivideoapi.ai' : 'fal.ai' } : {}),
         ...(model === 'wan' ? { service: 'fal.ai', resolution: s.wanResolution ?? WAN_DEFAULT_RESOLUTION } : {}),
         prompt: shot.prompt.trim(),
+        prompt_guide: shot.promptFor ?? null,
         sent_prompt: prompt,
         photos: refs,
         first_frame: first ?? null,

@@ -330,6 +330,9 @@ input:not([type]), input[type='text'], select { background: var(--bg); border: 1
 /* AI video section of a shot */
 .shot-video { display: flex; flex-direction: column; gap: 6px; border-top: 1px solid var(--line); padding-top: 8px; }
 .shot-video textarea { width: 100%; }
+.prompt-guide summary { cursor: pointer; }
+.prompt-guide ul { margin: 4px 0; padding-left: 18px; }
+.prompt-guide p { margin: 4px 0; }
 .ref-group { display: flex; flex-direction: column; gap: 3px; }
 .ref-strip { display: flex; gap: 4px; flex-wrap: wrap; }
 .ref-thumb { position: relative; width: 56px; height: 56px; padding: 0; border: 2px solid transparent; border-radius: 5px; background: var(--bg); cursor: pointer; overflow: hidden; }

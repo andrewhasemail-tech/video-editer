@@ -335,6 +335,13 @@ const video = new VideoService({
   },
   addTake: (root, sceneId, info, file) =>
     serial(root, async () => withUrl(root, sceneId, [await project.addTake(root, metaFor(root), sceneId, { ...info, quality: 'final' }, file)])[0]),
+  scene: (root, sceneId) =>
+    serial(root, async () => {
+      const meta = metaFor(root)
+      return { title: findNode(meta.binder, sceneId)?.title ?? '', text: await project.readScene(root, meta, sceneId) }
+    }),
+  ask: (system, text, images, signal) => hub.ask(system, text, images, signal),
+  seesPictures: () => hub.seesPictures(),
   tempFile: (ext) => cacheFile(ext),
   progress: (p) => sendAll('videoProgress', p)
 })
@@ -505,6 +512,8 @@ function registerAgentIpc(): void {
   ipcMain.handle('videoUpdateSettings', (_e, patch) => video.update(patch ?? {}))
   ipcMain.handle('videoCheckLtx', () => video.checkLtx())
   ipcMain.handle('videoGenerate', (_e, root: string, sceneId: string, shotId: string) => video.generate(root, sceneId, shotId))
+  ipcMain.handle('videoWritePrompt', (_e, root: string, sceneId: string, shotId: string) => video.writePrompt(root, sceneId, shotId))
+  ipcMain.handle('videoCancelPrompt', (_e, shotId: string) => video.cancelPrompt(shotId))
   ipcMain.handle('videoCancel', (_e, shotId?: string) => {
     video.cancel(shotId)
     // The guide render may still be running in Blender.
