@@ -654,7 +654,8 @@ export class UpscaleService {
     const sub = await this.deps.fetch(`${FAL_QUEUE}/${TOPAZ_ENDPOINT}`, {
       method: 'POST',
       headers: { ...auth, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ video_url: url, model, upscale_factor: factor }),
+      // H.264 rather than fal's default H.265: many players, Story Creator's own included, can't play 4K H.265 without a graphics card.
+      body: JSON.stringify({ video_url: url, model, upscale_factor: factor, H264_output: true }),
       signal
     })
     if (!sub.ok) throw await failure(sub, 'Topaz on fal.ai')

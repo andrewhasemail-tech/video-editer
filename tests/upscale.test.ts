@@ -291,7 +291,7 @@ describe('4K upscale', () => {
       await svc.upscale(src, dest, '4B_take2.mp4', 'scene1')
       expect(await fs.readFile(dest, 'utf8')).toBe('TOPAZ 4K')
       const submit = fal.calls.find((c) => c.url.endsWith(TOPAZ_ENDPOINT))
-      expect(submit?.body).toEqual({ video_url: 'https://cdn.example/in.mp4', model: 'Starlight Precise 2.5', upscale_factor: 3 })
+      expect(submit?.body).toEqual({ video_url: 'https://cdn.example/in.mp4', model: 'Starlight Precise 2.5', upscale_factor: 3, H264_output: true })
       expect(fal.calls.some((c) => c.url.includes('runpod'))).toBe(false)
       expect(progress.map((p) => p.text)).toEqual(
         expect.arrayContaining(['Waiting at Topaz (position 1)', 'Upscaling with Topaz (Starlight Precise 2.5)', 'Downloading the 4K copy', ''])
