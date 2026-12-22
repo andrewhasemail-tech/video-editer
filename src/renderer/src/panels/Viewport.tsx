@@ -2,6 +2,7 @@ import type { IDockviewPanelProps } from 'dockview-react'
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { findNode, listScenes } from '../../../shared/binder'
 import { MAX_PATH, PATH_RATE, roundKey, type CamKey, type ShotCamera, type Vec3 } from '../../../shared/camera'
+import { isReferenceModel } from '../../../shared/video'
 import { MIN_FIGURE_PX, WALKER_HEIGHT, walkerScreenSize, type Walker } from '../../../shared/walker'
 import { missingMoveWarning, shotLabel } from '../../../shared/shots'
 import type { BlenderStatus } from '../../../shared/types'
@@ -70,7 +71,7 @@ export function ViewportPanel({ api, containerApi }: IDockviewPanelProps): React
 
   // A see-through first or last frame photo over the view, for lining the camera up with it.
   const [photoUrls, setPhotoUrls] = useState<Record<string, string>>({})
-  const firstRef = shot ? (shot.firstFrame ?? (shot.videoModel === 'ltx' ? shot.refPhotos?.[0] : undefined)) : undefined
+  const firstRef = shot ? (shot.firstFrame ?? (isReferenceModel(shot.videoModel ?? 'seedance') ? undefined : shot.refPhotos?.[0])) : undefined
   const lastRef = shot?.lastFrame
   useEffect(() => {
     if (!firstRef && !lastRef) return

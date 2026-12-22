@@ -38,7 +38,7 @@ npm test             # vitest
 powershell -ExecutionPolicy Bypass -File scripts\desktop-shortcut.ps1   # Windows desktop shortcut
 ```
 
-Expected test results are 107 passed and 2 skipped on Linux, and 106 passed and 3 skipped on
+Expected test results are 108 passed and 2 skipped on Linux, and 107 passed and 3 skipped on
 Windows, where the fake-claude script test is skipped.
 
 The Blender tests run only when `STORYFRAME_TEST_BPY_PYTHON` points at a Python that has the
@@ -99,6 +99,14 @@ work on a headless Linux box. Under `xvfb-run`, add `--use-angle=swiftshader
 - **Adding an agent tool:** add it to `TOOL_DEFS` in `tools.ts` with a clear description and JSON
   schema, implement it in the same file, and add a test in `tests/agent.test.ts`. MCP and the
   built-in agent both get it automatically.
+- **Adding a video generator:** add it to `VIDEO_MODELS` and fill in its row of `VIDEO_MODEL_INFO`
+  (`src/shared/video.ts`): how many photos it takes (`maxImages`, first and last frames included),
+  whether it takes a list of reference photos (`references`) and whether it can open and end a clip
+  on set pictures (`frames`). Check these against the service's own docs. The photo menus, the
+  counts and the "not sent" marks in the shot list, and `shotPhotos` follow that row; do not test
+  for the model's name there. Then add its price to `estimateCost`, its photo naming to `composePrompt`,
+  its request to `src/main/video/` (`services.ts`, `generate.ts`), its key check and help text to
+  `ShotVideo.tsx`, and tests to `tests/video.test.ts`.
 - **Blender bridge:** each request is one line of JSON over TCP and carries a token. Saving a
   `.blend` never leaves `.blend1` backups. Call `use_png(scene)` before writing a PNG (Blender 5
   needs `media_type` set first). Recorded camera paths are keyed with LINEAR interpolation.

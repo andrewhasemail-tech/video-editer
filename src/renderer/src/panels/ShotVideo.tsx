@@ -113,7 +113,7 @@ export function ShotVideo({ root, sceneId, shot, label, edit, flush, onTake, bus
       ? model === 'ltx'
         ? 'Set the camera in the 3D preview first (it becomes the guide video), or pick "No guide" under Follow the guide.'
         : `Set the camera in the 3D preview first: ${info.name} follows its move (the guide video).`
-      : model !== 'ltx' && noGuide && !shotPhotos(model, shot).refs.length
+      : info.references && noGuide && !shotPhotos(model, shot).refs.length
         ? `Without the Blender camera move, ${info.name} needs a first frame or photo to work from.`
         : !shot.prompt?.trim()
           ? 'Write a prompt first.'
@@ -144,12 +144,12 @@ export function ShotVideo({ root, sceneId, shot, label, edit, flush, onTake, bus
     }
   }
 
-  // LTX falls back to reference 1 when no first frame is picked.
-  const firstShown = shot.firstFrame ?? (model === 'ltx' ? refs[0] : undefined)
-  // Seedance's 9 photos (Wan's 10) include the first and last frames.
-  const wanted = new Set([...refs, ...(model !== 'ltx' ? [shot.firstFrame, shot.lastFrame].filter(Boolean) : [])]).size
-  const sending = model !== 'ltx' ? shotPhotos(model, shot).refs.length : [firstShown, shot.lastFrame].filter(Boolean).length
-  const over = wanted > info.maxImages
+  // A generator without a reference list (LTX) falls back to reference 1 when no first frame is picked.
+  const firstShown = shot.firstFrame ?? (info.references ? undefined : refs[0])
+  // The generator's photo limit includes the first and last frames.
+  const wanted = new Set([...refs, ...[shot.firstFrame, shot.lastFrame].filter(Boolean)]).size
+  const sending = info.references ? shotPhotos(model, shot).refs.length : [firstShown, shot.lastFrame].filter(Boolean).length
+  const over = info.references && wanted > info.maxImages
   const groups = [
     ...(sceneRefs.length ? [{ name: '', notes: '', photos: sceneRefs, top: 'References' }] : []),
     ...(lib ? [...lib.characters.map((g) => ({ ...g, top: 'Characters' })), ...lib.locations.map((g) => ({ ...g, top: 'Locations' }))] : [])
@@ -178,8 +178,10 @@ export function ShotVideo({ root, sceneId, shot, label, edit, flush, onTake, bus
       <div className="muted small">
         {name}
         {n > 0 && <span title={`Call it Image ${n} when you mention it in the prompt`}> · Image {n}</span>}
-        {ref && !n && model !== 'ltx' && <span className="warn"> · not sent</span>}
-        {model === 'ltx' && ref && ref !== firstShown && ref !== shot.lastFrame && <span title="LTX only takes a first and a last frame"> · not sent</span>}
+        {ref && !n && info.references && <span className="warn"> · not sent</span>}
+        {!info.references && ref && ref !== firstShown && ref !== shot.lastFrame && (
+          <span title={`${info.name} only takes a first and a last frame`}> · not sent</span>
+        )}
       </div>
     )
   }
@@ -363,9 +365,11 @@ export function ShotVideo({ root, sceneId, shot, label, edit, flush, onTake, bus
         ))}
       </div>
       <p className="muted small">
-        {model !== 'ltx'
-          ? `First and last frame are optional: ${info.name} opens and ends the clip on them. They count toward its ${info.maxImages} photos. Use each photo’s menu to change what it is.`
-          : 'LTX opens the clip on the first frame and steers it to end on the last frame.'}
+        {!info.frames
+          ? `${info.name} can’t open or end a clip on a set picture, so photos picked as first or last frame go as references. It takes up to ${info.maxImages} photos.`
+          : info.references
+            ? `First and last frame are optional: ${info.name} opens and ends the clip on them. They count toward its ${info.maxImages} photos. Use each photo’s menu to change what it is.`
+            : `${info.name} opens the clip on the first frame and steers it to end on the last frame. It doesn’t take other references.`}
       </p>
       {lib && !groups.length && (
         <p className="muted small">Add characters and locations in the Photos panel, or reference pictures to this scene, to send them with the prompt.</p>

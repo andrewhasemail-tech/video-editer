@@ -13,7 +13,10 @@ import {
   photoPlaces,
   placePhoto,
   shotPhotos,
-  starterPrompt
+  starterPrompt,
+  MAX_REF_PHOTOS,
+  VIDEO_MODELS,
+  VIDEO_MODEL_INFO
 } from '../src/shared/video'
 import { cleanEndpointId, generateLtx, generateSeedance, generateSeedanceAivideoapi, generateWan, type Fetch } from '../src/main/video/services'
 import { VideoService, type StoredVideoSettings } from '../src/main/video/generate'
@@ -98,6 +101,30 @@ describe('shot video fields', () => {
     expect(placePhoto(five, b, null).refPhotos).toEqual([a, c, d, e])
     expect(placePhoto({ firstFrame: a, lastFrame: a }, a, null)).toEqual({ firstFrame: undefined, lastFrame: undefined, refPhotos: undefined })
     expect(placePhoto({ firstFrame: a, lastFrame: a }, b, 'first')).toEqual({ firstFrame: b, lastFrame: a, refPhotos: undefined })
+  })
+
+  it('follows each generator’s own photo rules', () => {
+    const many = {
+      refPhotos: Array.from({ length: MAX_REF_PHOTOS }, (_, i) => `Characters/Mia/${i}.jpg`),
+      firstFrame: 'References/a.png',
+      lastFrame: 'References/b.png'
+    }
+    for (const m of VIDEO_MODELS) {
+      const { maxImages, references } = VIDEO_MODEL_INFO[m]
+      const { refs, first, last } = shotPhotos(m, many)
+      expect(references ? refs.length : [first, last].filter(Boolean).length).toBe(maxImages)
+      expect(MAX_REF_PHOTOS).toBeGreaterThanOrEqual(maxImages)
+    }
+    // A generator that can't open or end on a set picture gets those photos as plain references.
+    const wan = VIDEO_MODEL_INFO.wan
+    VIDEO_MODEL_INFO.wan = { ...wan, frames: false, maxImages: 3 }
+    try {
+      expect(shotPhotos('wan', { refPhotos: ['References/c.png'], firstFrame: 'References/a.png', lastFrame: 'References/b.png' })).toEqual({
+        refs: ['References/a.png', 'References/c.png', 'References/b.png']
+      })
+    } finally {
+      VIDEO_MODEL_INFO.wan = wan
+    }
   })
 
   it('orders the photos with the first frame first and the last frame last', () => {

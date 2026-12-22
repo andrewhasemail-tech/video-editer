@@ -6,15 +6,29 @@
 export const VIDEO_MODELS = ['seedance', 'wan', 'ltx'] as const
 export type VideoModel = (typeof VIDEO_MODELS)[number]
 
-export const VIDEO_MODEL_INFO: Record<VideoModel, { name: string; service: string; maxImages: number; minSeconds: number; maxSeconds: number }> = {
-  seedance: { name: 'Seedance 2.0', service: 'fal.ai', maxImages: 9, minSeconds: 4, maxSeconds: 15 },
-  // Wan 3.0 reference-to-video on fal.ai: up to 10 photos and 15 s of reference video (the guide), clips of 2 to 15 s.
-  wan: { name: 'Wan 3.0', service: 'fal.ai', maxImages: 10, minSeconds: 2, maxSeconds: 15 },
-  ltx: { name: 'LTX 2.5', service: 'RunPod', maxImages: 1, minSeconds: 1, maxSeconds: 10 }
+export interface VideoModelInfo {
+  name: string
+  service: string
+  /** The most photos one clip takes, first and last frames included. */
+  maxImages: number
+  /** Takes a list of reference photos. False: only a first and a last frame. */
+  references: boolean
+  /** Can open and end the clip on set pictures. False: photos picked as first or last frame go as plain references. */
+  frames: boolean
+  minSeconds: number
+  maxSeconds: number
 }
 
-/** Seedance and Wan both take a guide video and a list of photos, and run on fal.ai. */
-export const isReferenceModel = (m: VideoModel): boolean => m === 'seedance' || m === 'wan'
+/** What each generator takes. The photo menus, the counts in the shot list and what is sent all follow this table. */
+export const VIDEO_MODEL_INFO: Record<VideoModel, VideoModelInfo> = {
+  seedance: { name: 'Seedance 2.0', service: 'fal.ai', maxImages: 9, references: true, frames: true, minSeconds: 4, maxSeconds: 15 },
+  // Wan 3.0 reference-to-video on fal.ai: up to 10 photos and 15 s of reference video (the guide), clips of 2 to 15 s.
+  wan: { name: 'Wan 3.0', service: 'fal.ai', maxImages: 10, references: true, frames: true, minSeconds: 2, maxSeconds: 15 },
+  ltx: { name: 'LTX 2.5', service: 'RunPod', maxImages: 2, references: false, frames: true, minSeconds: 1, maxSeconds: 10 }
+}
+
+/** Takes a guide video and a list of photos (Seedance and Wan, both on fal.ai). */
+export const isReferenceModel = (m: VideoModel): boolean => VIDEO_MODEL_INFO[m].references
 
 /** Wan 3.0 output size; fal bills $0.05, $0.10 or $0.20 a second (input video seconds too). */
 export const WAN_RESOLUTIONS = ['480p', '720p', '1080p'] as const
@@ -168,16 +182,19 @@ export function shotPhotos(
   shot: { refPhotos?: string[]; firstFrame?: string; lastFrame?: string }
 ): { refs: string[]; first?: string; last?: string } {
   const ticked = shot.refPhotos ?? []
-  if (model === 'ltx') return { refs: [], first: shot.firstFrame ?? ticked[0], last: shot.lastFrame }
+  const { references, frames, maxImages } = VIDEO_MODEL_INFO[model]
+  if (!references) return { refs: [], first: shot.firstFrame ?? ticked[0], last: shot.lastFrame }
   const { firstFrame: first, lastFrame: last } = shot
-  const room = VIDEO_MODEL_INFO[model].maxImages - (first ? 1 : 0) - (last && last !== first ? 1 : 0)
+  // No set opening or ending picture: those photos still go, as plain references.
+  if (!frames) return { refs: [...new Set([first, ...ticked, last].filter((r): r is string => !!r))].slice(0, maxImages) }
+  const room = maxImages - (first ? 1 : 0) - (last && last !== first ? 1 : 0)
   const middle = ticked.filter((r) => r !== first && r !== last).slice(0, Math.max(0, room))
   const refs = [...new Set([...(first ? [first] : []), ...middle, ...(last ? [last] : [])])]
   return { refs, first, last }
 }
 
-/** The most photos a shot keeps besides its first and last frames. */
-export const MAX_REF_PHOTOS = 12
+/** The most photos a shot keeps besides its first and last frames: at least as many as any generator takes. */
+export const MAX_REF_PHOTOS = Math.max(12, ...VIDEO_MODELS.map((m) => VIDEO_MODEL_INFO[m].maxImages))
 
 /** A photo's place in a shot: the first frame, the last frame, or reference 1, 2, 3… */
 export type PhotoPlace = 'first' | 'last' | number
