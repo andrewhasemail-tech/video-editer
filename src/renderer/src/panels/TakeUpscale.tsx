@@ -3,8 +3,8 @@ import type { Take, UpscaleEngine, UpscaleProgress, UpscaleSettingsView } from '
 
 /** Topaz's models on fal.ai, with a plain note on each. */
 const TOPAZ_MODEL_LABEL: Record<string, string> = {
-  Proteus: 'Proteus: sharpens and cleans, fits most footage',
-  'Starlight Precise 2.5': 'Starlight Precise 2.5: rebuilds detail, most faithful',
+  'Starlight Precise 2.5': 'Starlight Precise 2.5: rebuilds real detail (best, a few minutes)',
+  Proteus: 'Proteus: sharpens and cleans, quick, steadier on close faces',
   'Starlight Fast 2': 'Starlight Fast 2: rebuilds detail, quicker',
   'Starlight HQ': 'Starlight HQ: rebuilds detail',
   'Starlight Sharp': 'Starlight Sharp: rebuilds detail, crisper',
@@ -24,7 +24,7 @@ const TOPAZ_MODEL_LABEL: Record<string, string> = {
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e)).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 
 const ENGINE_LABEL: Record<UpscaleEngine, string> = {
-  topaz: 'Topaz on fal.ai (about $0.08 per second of 4K, a minute or so, no GPU to rent)',
+  topaz: 'Topaz on fal.ai (about $0.08 per second of 4K, no GPU to rent)',
   seedvr2: 'SeedVR2 (best for live action, about 3 min of GPU per second of video)',
   realesrgan: 'Real-ESRGAN (quicker, about 30 s per second of video)'
 }

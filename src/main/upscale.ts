@@ -50,7 +50,7 @@ export const TOPAZ_MODELS = [
   'Nyx XL',
   'Nyx HF'
 ] as const
-export const DEFAULT_TOPAZ_MODEL = 'Proteus'
+export const DEFAULT_TOPAZ_MODEL = 'Starlight Precise 2.5'
 /** fal's price per second of output above 1080p (December 2026); Gaia 2 costs half, 60 fps double. */
 export const TOPAZ_USD_PER_SECOND_4K = 0.08
 

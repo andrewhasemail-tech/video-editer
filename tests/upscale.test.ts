@@ -315,6 +315,7 @@ describe('4K upscale', () => {
       await svc.update({ topazModel: 'Starlight Fast 2', engine: 'topaz' })
       await svc.update({ topazModel: 'Made up' })
       expect(stored()).toMatchObject({ topazModel: 'Starlight Fast 2', engine: 'topaz' })
+      await expect((await setup(fakeFal().fetch, {})).svc.settings()).resolves.toMatchObject({ topazModel: 'Starlight Precise 2.5' })
     })
   })
 })
