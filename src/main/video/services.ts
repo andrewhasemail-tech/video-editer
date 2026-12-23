@@ -146,6 +146,46 @@ export async function falUpload(fetch: Fetch, key: string, file: MediaFile, sign
   return file_url
 }
 
+/** fal's own interface for accounts and prices, apart from the one that runs generators. */
+export const FAL_API = 'https://api.fal.ai/v1'
+
+/** The account's credit. Needs a key that may read billing (fal's Billing, Read only or Full kind). */
+export async function falBalance(fetch: Fetch, key: string): Promise<{ balance: number; currency: string; account: string }> {
+  const res = await fetch(`${FAL_API}/account/billing?expand=credits`, { headers: { Authorization: `Key ${key}` }, signal: AbortSignal.timeout(20_000) })
+  if (res.status === 401) throw new Error('fal.ai did not accept this key. Copy it again from fal.ai, whole.')
+  if (res.status === 403) throw new Error('This key may not read the balance. Make one of the kind “Billing” on fal.ai.')
+  if (!res.ok) throw await failure(res, 'Reading the fal.ai balance')
+  const r = (await res.json()) as { username?: unknown; credits?: { current_balance?: unknown; currency?: unknown } }
+  const balance = r.credits?.current_balance
+  if (typeof balance !== 'number' || !Number.isFinite(balance)) throw new Error('fal.ai did not say what the balance is')
+  return { balance, currency: typeof r.credits?.currency === 'string' ? r.credits.currency : 'USD', account: typeof r.username === 'string' ? r.username : '' }
+}
+
+/**
+ * What fal.ai would bill this account for one request, in US dollars. `total` is after the account's discounts and
+ * `subtotal` before; `partial` when fal could price only some of it. Null when it can't price the request at all.
+ */
+export async function falEstimate(
+  fetch: Fetch,
+  key: string,
+  endpoint: string,
+  input: Record<string, unknown>
+): Promise<{ total: number | null; subtotal: number | null; partial: boolean } | null> {
+  const res = await fetch(`${FAL_API}/models/pricing/estimate?expand=account_pricing`, {
+    method: 'POST',
+    headers: { Authorization: `Key ${key}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ items: [{ endpoint_id: endpoint, input }] }),
+    signal: AbortSignal.timeout(20_000)
+  })
+  if (!res.ok) throw await failure(res, 'Asking fal.ai for the price')
+  const item = ((await res.json()) as { items?: { status?: string; cost_total?: unknown; cost_subtotal?: unknown }[] }).items?.[0]
+  if (!item || item.status === 'unavailable') return null
+  const n = (v: unknown): number | null => (typeof v === 'string' && v.trim() && Number.isFinite(Number(v)) ? Number(v) : null)
+  const subtotal = n(item.cost_subtotal)
+  // The total is missing when fal can't tell the discount: the price before it is the best there is.
+  return { total: n(item.cost_total) ?? subtotal, subtotal, partial: item.status !== 'complete' }
+}
+
 export interface SeedanceOptions {
   key: string
   tier?: SeedanceTier

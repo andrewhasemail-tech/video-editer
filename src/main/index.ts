@@ -353,7 +353,10 @@ const video = new VideoService({
   ask: (system, text, images, signal) => hub.ask(system, text, images, signal),
   seesPictures: () => hub.seesPictures(),
   tempFile: (ext) => cacheFile(ext),
-  progress: (p) => sendAll('videoProgress', p)
+  progress: (p) => {
+    sendAll('videoProgress', p)
+    if (!p.text) sendAll('falBalanceStale', null)
+  }
 })
 
 // "Upscale to 4K" for takes, on the user's Upscale4K GPU worker on RunPod (see upscale.ts).
@@ -522,7 +525,13 @@ function registerAgentIpc(): void {
   ipcMain.handle('proposalResolve', (_e, id: string, verdict: 'accept' | 'reject', appliedLocally: boolean) => hub.resolve(id, verdict, appliedLocally))
 
   ipcMain.handle('videoSettings', () => video.settings())
-  ipcMain.handle('videoUpdateSettings', (_e, patch) => video.update(patch ?? {}))
+  ipcMain.handle('videoUpdateSettings', async (_e, patch) => {
+    const view = await video.update(patch ?? {})
+    if (patch?.falKey !== undefined || patch?.falBillingKey !== undefined) sendAll('falBalanceStale', null)
+    return view
+  })
+  ipcMain.handle('falBalance', () => video.balance())
+  ipcMain.handle('videoCost', (_e, shot) => video.cost(shot))
   ipcMain.handle('videoCheckLtx', () => video.checkLtx())
   ipcMain.handle('falModels', (_e, refresh?: boolean) => falModels.list(!!refresh))
   ipcMain.handle('falSpec', (_e, id: string) => falModels.spec(id))
@@ -919,7 +928,9 @@ function registerIpc(): void {
     const src = project.takePath(root, metaFor(root), sceneId, t)
     // Saved beside the take; a take approved meanwhile takes its 4K copy along (see approveTake).
     const tmpDest = cacheFile('mp4')
-    await upscaler.upscale(src, tmpDest, file, sceneId, { ...(engine ? { engine } : {}), frames: await framePhotos(root, sceneId, t.shotId) })
+    await upscaler
+      .upscale(src, tmpDest, file, sceneId, { ...(engine ? { engine } : {}), frames: await framePhotos(root, sceneId, t.shotId) })
+      .finally(() => sendAll('falBalanceStale', null))
     let faceError = ''
     if ((await upscaler.settings()).fixFaces) {
       // Faces after the upscale: at 4K a far-off face is three times as tall, so the redraw has
@@ -1070,8 +1081,7 @@ app.whenReady().then(() => {
   void hub.init()
   void readSettings().then((s) => void (eeveeBroken ||= !!s.eeveeBroken))
   createWindow()
-  if (process.platform === 'win32')
-    renameOldShortcut(app.getPath('desktop'), app.getAppPath(), (file) => shell.readShortcutLink(file).args ?? '')
+  if (process.platform === 'win32') renameOldShortcut(app.getPath('desktop'), app.getAppPath(), (file) => shell.readShortcutLink(file).args ?? '')
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
   })

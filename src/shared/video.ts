@@ -172,7 +172,8 @@ export function estimateCost(
       return { low: c, high: c }
     }
     const tokens = (1280 * 720 * 24 * billed) / 1024
-    const c = (tokens / 1000) * 0.0086016
+    // $0.014 per 1,000 tokens, times 0.6144 when a video is sent.
+    const c = (tokens / 1000) * (seedance.noVideo ? 0.014 : 0.0086016)
     return { low: c, high: c }
   }
   const perSecond = 0.00116 // H100 serverless, flex worker

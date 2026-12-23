@@ -117,6 +117,8 @@ export interface VideoProgress {
 /** Video service settings as the window sees them: never the keys themselves. */
 export interface VideoSettingsView {
   hasFalKey: boolean
+  /** The fal.ai key that only reads the balance. */
+  hasFalBillingKey: boolean
   hasAivideoapiKey: boolean
   hasRunpodKey: boolean
   runpodEndpoint: string
@@ -128,6 +130,20 @@ export interface VideoSettingsView {
   wanAudio: boolean
   /** Settings every shot starts with, by fal.ai endpoint. */
   falDefaults: FalSettings
+}
+
+/** The fal.ai account's credit, read with the billing key (or the generating key when that one may). */
+export type FalBalance = { state: 'none' } | { state: 'ok'; balance: number; currency: string; account: string } | { state: 'error'; text: string }
+
+/** What a shot's next clip will cost, in US dollars. */
+export interface ClipCost {
+  /** Null when nobody can say before the clip is made. */
+  low: number | null
+  high: number | null
+  /** `fal`: fal.ai priced this very request for this account. `list`: worked out from published prices. */
+  from: 'fal' | 'list'
+  /** Only part of the price could be worked out. */
+  atLeast?: boolean
 }
 
 export interface StoryframeApi {
@@ -237,6 +253,7 @@ export interface StoryframeApi {
   /** A key given as null is removed; keys are stored encrypted and never come back. */
   videoUpdateSettings(patch: {
     falKey?: string | null
+    falBillingKey?: string | null
     aivideoapiKey?: string | null
     runpodKey?: string | null
     runpodEndpoint?: string
@@ -249,6 +266,12 @@ export interface StoryframeApi {
     /** Keeps a fal.ai generator's settings for every shot; null forgets them. */
     falDefaults?: { id: string; values: FalValues | null }
   }): Promise<VideoSettingsView>
+  /** The credit left on the fal.ai account. */
+  falBalance(): Promise<FalBalance>
+  /** Something that changes the balance happened: a key was saved, or a clip or upscale ended. */
+  onFalBalanceStale(cb: () => void): () => void
+  /** What making this shot's clip will cost with its settings as they are now. Never charged for. */
+  videoCost(shot: Shot): Promise<ClipCost>
   /** Asks the LTX endpoint whether it answers; returns a short status line. */
   videoCheckLtx(): Promise<string>
   /** The video generators on fal.ai. `refresh` asks fal.ai again even when the list is recent. */

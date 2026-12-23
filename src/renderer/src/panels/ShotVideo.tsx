@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { missingMoveWarning, type Shot } from '../../../shared/shots'
 import { figureSizeWarning } from '../../../shared/walker'
-import type { PhotoLibrary, Take, VideoProgress, VideoSettingsView } from '../../../shared/types'
+import type { ClipCost, PhotoLibrary, Take, VideoProgress, VideoSettingsView } from '../../../shared/types'
 import {
   GUIDE_FOLLOW,
   GUIDE_FOLLOW_INFO,
@@ -16,7 +16,6 @@ import {
   WAN_PRICE,
   WAN_RESOLUTIONS,
   clipSeconds,
-  estimateCost,
   money,
   photoPlace,
   placeName,
@@ -49,6 +48,7 @@ import {
   type FalSpec,
   type FalValues
 } from '../../../shared/fal'
+import { FalBillingKey } from '../FalBalance'
 import { FalPicker } from './FalPicker'
 import { FalSettings } from './FalSettings'
 import { PhotoPlaceMenu } from './PhotoPlaceMenu'
@@ -107,6 +107,36 @@ export function ShotVideo({ root, sceneId, shot, label, edit, flush, onTake, bus
   const own: FalValues = (endpoint && shot.falSettings?.[endpoint]) || {}
   const values = { ...kept, ...own }
   const plan = model === 'fal' && falSpec ? falPhotos(falSpec, shot) : null
+
+  // The cost follows every setting that can change it. The prompt can't, so typing asks nothing.
+  const costKey = JSON.stringify([
+    model,
+    shot.falModel,
+    own,
+    shot.length,
+    refs,
+    shot.firstFrame,
+    shot.lastFrame,
+    shot.guideOff,
+    shot.guideFollow,
+    !!shot.camera,
+    settings
+  ])
+  const [cost, setCost] = useState<ClipCost | null | 'reading'>('reading')
+  useEffect(() => {
+    let gone = false
+    setCost('reading')
+    const timer = setTimeout(() => {
+      window.storyframe.videoCost(shot).then(
+        (c) => !gone && setCost(c),
+        () => !gone && setCost(null)
+      )
+    }, 400)
+    return () => {
+      gone = true
+      clearTimeout(timer)
+    }
+  }, [costKey]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const readCatalog = (refresh = false): void => {
     setRefreshing(true)
@@ -167,13 +197,6 @@ export function ShotVideo({ root, sceneId, shot, label, edit, flush, onTake, bus
         ? falSeconds(falSpec, shot.length, values)
         : shot.length
       : parseFloat(String(values.duration ?? '')) || clipSeconds(model, shot.length)
-  const cost = estimateCost(model, seconds, {
-    service: settings?.seedanceService,
-    tier: settings?.seedanceTier,
-    ltxSize: settings?.ltxSize,
-    noVideo: noGuide,
-    wanResolution: WAN_RESOLUTIONS.find((r) => r === values.resolution) ?? settings?.wanResolution
-  })
   // Small people lose their legs in AI video: warn when the walking figure is under about 120 px tall.
   const outHeight =
     model === 'ltx'
@@ -205,15 +228,18 @@ export function ShotVideo({ root, sceneId, shot, label, edit, flush, onTake, bus
                 : 'Loading Video settings…'
               : null
   const moveWarning = noGuide ? null : missingMoveWarning(shot)
-  // Seedance's estimate is for 720p; for other sizes, and every other generator, fal.ai's own price is shown.
-  const byFal = model === 'fal' || (model === 'seedance' && !!endpoint && values.resolution !== undefined && values.resolution !== '720p')
-  const costText = byFal
-    ? picked?.price
-      ? 'priced by fal.ai as shown in the settings'
-      : 'priced on its fal.ai page'
-    : cost.low === cost.high
-      ? `about ${money(cost.low)}`
-      : `about ${money(cost.low)} to ${money(cost.high)}`
+  const costText = cost === 'reading' ? 'Working out the cost…' : clipCostText(cost)
+  const costTitle =
+    cost === 'reading'
+      ? 'Asking what this clip will cost'
+      : !cost || cost.low === null
+        ? 'This generator’s price depends on the clip it makes. Its price is described in the settings above'
+        : cost.from === 'fal'
+          ? 'fal.ai’s own price for this clip with these settings, at your account’s rates' +
+            (cost.high !== cost.low ? '. The higher figure counts the camera guide video too' : '')
+          : model === 'ltx'
+            ? 'Worked out from RunPod’s price for the GPU time this clip usually takes'
+            : 'Worked out from the published price for these settings. Discounts are not counted, and the bill can differ a little'
 
   const place = (ref: string, to: PhotoPlace | null): void => edit(placePhoto(shot, ref, to))
   const toggle = (ref: string): void => place(ref, photoPlace(shot, ref) ? null : refs.length + 1)
@@ -607,7 +633,7 @@ export function ShotVideo({ root, sceneId, shot, label, edit, flush, onTake, bus
                   : shot.walker
                     ? ' The walking figure goes with it as a pose skeleton, so the person walks like it.'
                     : ' To steer how a person walks, add a walking figure in the 3D preview (Figure: Add here).')}{' '}
-        {seconds}s clip, {costText}.
+        {seconds}s clip.
       </p>
       {moveWarning && (
         <p className="error small" role="alert" title="The guide video comes from the shot's camera in the 3D preview">
@@ -723,13 +749,16 @@ export function ShotVideo({ root, sceneId, shot, label, edit, flush, onTake, bus
             disabled={!!blockedBy}
             title={
               blockedBy ??
-              `${noGuide ? 'Send the prompt and photos' : 'Render the guide video, send it with the prompt and photos'} to ${modelName}, and add the clip to the takes (${costText})`
+              `${noGuide ? 'Send the prompt and photos' : 'Render the guide video, send it with the prompt and photos'} to ${modelName}, and add the clip to the takes`
             }
             onClick={() => void generate()}
           >
             Generate with {modelName}
           </button>
         )}
+        <span className={cost !== 'reading' && cost?.low != null ? 'clip-cost' : 'muted small'} title={costTitle} aria-live="polite">
+          {costText}
+        </span>
         {blockedBy && <span className="warn small">{blockedBy}</span>}
         {!ready && settings && (
           <button className="link small" title={`Open Video settings to add your ${serviceName} key`} onClick={() => setShowSettings(true)}>
@@ -741,6 +770,15 @@ export function ShotVideo({ root, sceneId, shot, label, edit, flush, onTake, bus
       {done && <p className="ok small">{done}</p>}
     </div>
   )
+}
+
+/** The cost beside the Generate button. */
+function clipCostText(cost: ClipCost | null): string {
+  if (!cost || cost.low === null || cost.high === null) return 'Cost not known before it runs'
+  if (cost.atLeast) return `At least ${money(cost.low)}`
+  const low = money(cost.low)
+  const high = money(cost.high)
+  return low === high ? `About ${low}` : `About ${low} to ${high}`
 }
 
 /** What the picked generator does with the shot's photos. */
@@ -854,6 +892,16 @@ function VideoSettings({ settings, onChange }: { settings: VideoSettingsView; on
           </button>
         )}
       </div>
+      <div className="small">
+        fal.ai billing key (only reads the balance shown at the top right) ·{' '}
+        {settings.hasFalBillingKey ? <span className="ok">key saved</span> : <span className="muted">no key</span>}
+      </div>
+      <FalBillingKey
+        saved={settings.hasFalBillingKey}
+        onSaved={() => {
+          void window.storyframe.videoSettings().then(onChange)
+        }}
+      />
       <div className="row">
         <label className="small" style={{ display: 'inline-flex', flexDirection: 'row', alignItems: 'center', gap: 6 }}>
           Version
