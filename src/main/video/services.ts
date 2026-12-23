@@ -43,7 +43,20 @@ export interface GenerateJob {
   pollMs?: number
   /** Give up after this long, in ms. */
   timeoutMs?: number
+  /** Called once the service has taken the job, with what is needed to find it again after a restart. */
+  onQueued?: (job: PendingJob) => Promise<void>
 }
+
+/** A job a service has taken (and may charge for), as kept on disk until its clip is in. Never holds a key. */
+export type PendingJob =
+  | { service: 'fal'; name: string; id: string; statusUrl: string; responseUrl: string; cancelUrl: string }
+  | { service: 'aivideoapi'; id: string }
+  | { service: 'runpod'; id: string; endpointId: string }
+
+type Waiting = Pick<GenerateJob, 'signal' | 'onStatus' | 'pollMs' | 'timeoutMs'>
+
+/** An error that doesn't mean the clip is lost: the job is still at the service and can be picked up later. */
+export class ClipStillThere extends Error {}
 
 export interface GenerateResult {
   video: Buffer
@@ -103,25 +116,95 @@ async function failure(res: Response, what: string): Promise<Error> {
   return new Error(`${what} failed (HTTP ${res.status})${detail ? `: ${detail}` : ''}`)
 }
 
+/** Whether an HTTP error is likely to pass by itself. */
+const passing = (status: number): boolean => status >= 500 || status === 408 || status === 425 || status === 429
+
+/**
+ * Asks a service about a job until `read` returns something. The job may already be paid for, so a lost connection, a
+ * busy server or a garbled answer never ends it: the question is asked again, less and less often.
+ */
+async function ask<S, R>(
+  fetch: Fetch,
+  url: string,
+  headers: Record<string, string>,
+  job: Waiting,
+  o: {
+    name: string
+    /** What was being done, for error messages. */
+    what: string
+    pollMs: number
+    /** Wait before the first question too. */
+    waitFirst?: boolean
+    /** Give up after this many unanswered questions in a row; without it, never. */
+    tries?: number
+    /** Believe a refusal (such as "not found") after this many in a row. */
+    refusals: number
+    /** How long one answer may take, in ms. */
+    answerMs?: number
+  },
+  read: (answer: S, waitedMs: number) => R | undefined
+): Promise<R> {
+  const { signal } = job
+  let failed = 0
+  let refused = 0
+  let waited = 0
+  let last = Date.now()
+  for (let first = true; ; first = false) {
+    if (!first || o.waitFirst) await sleep(failed ? Math.max(o.pollMs, Math.min(30_000, o.pollMs * 2 ** Math.min(failed, 10))) : o.pollMs, signal)
+    let answer: S
+    let status = 0
+    try {
+      const limit = AbortSignal.timeout(o.answerMs ?? 30_000)
+      const res = await fetch(url, { headers, signal: signal ? AbortSignal.any([signal, limit]) : limit })
+      if (!res.ok) {
+        status = res.status
+        throw await failure(res, o.what)
+      }
+      answer = (await res.json()) as S
+      if (!answer || typeof answer !== 'object') throw new Error(`${o.what} failed: the answer made no sense`)
+    } catch (e) {
+      if (signal?.aborted) throw new Error('Cancelled')
+      failed++
+      refused = status && !passing(status) ? refused + 1 : 0
+      const text = e instanceof Error ? e.message : String(e)
+      if (refused >= o.refusals) {
+        // A refused key says nothing about the job.
+        if (status === 401 || status === 403) throw new ClipStillThere(text)
+        throw new Error(status === 404 ? `${o.name} no longer has this clip (${text})` : text)
+      }
+      if (o.tries && failed >= o.tries) throw new ClipStillThere(text)
+      job.onStatus?.(status ? `${o.name} is not answering properly, trying again` : `No connection to ${o.name}, trying again`)
+      continue
+    }
+    failed = refused = 0
+    // Time the computer was asleep or offline doesn't count as the service being slow.
+    const now = Date.now()
+    waited += Math.min(now - last, 60_000)
+    last = now
+    const r = read(answer, waited)
+    if (r !== undefined) return r
+  }
+}
+
 /** Downloads the finished clip, trying again on network errors and busy servers: the clip is already paid for. */
 async function download(fetch: Fetch, url: string, signal?: AbortSignal, tries = 5): Promise<Buffer> {
   if (!/^https:\/\//.test(url)) throw new Error('The service returned a video address that is not https')
   let last: unknown
-  for (let i = 0; i < tries; i++) {
+  let gone = false
+  for (let i = 0; i < tries && !gone; i++) {
     if (i) await sleep(Math.min(30_000, 1000 * 2 ** i), signal)
     try {
       const res = await fetch(url, { signal })
       if (res.ok) return Buffer.from(await res.arrayBuffer())
       last = await failure(res, 'Downloading the clip')
-      if (res.status < 500 && res.status !== 408 && res.status !== 429) break
+      gone = !passing(res.status)
     } catch (e) {
       if (signal?.aborted) throw e
       last = e
     }
   }
-  const err = last instanceof Error ? last : new Error(String(last))
-  ;(err as Error & { url?: string }).url = url
-  throw err
+  const text = last instanceof Error ? last.message : String(last)
+  throw Object.assign(gone ? new Error(text) : new ClipStillThere(text), { url })
 }
 
 // ---------------------------------------------------------------- Seedance 2.0 on fal.ai
@@ -215,7 +298,6 @@ export function seedanceInput(
 
 export async function generateSeedance(fetch: Fetch, job: GenerateJob, opts: SeedanceOptions): Promise<GenerateResult> {
   const { signal, onStatus } = job
-  const auth = { Authorization: `Key ${opts.key}` }
   // Without a camera there is no guide video: Seedance works from the photos and prompt alone.
   if (!job.video && !job.images.length) throw new Error('Seedance needs a guide video or at least one photo')
   if (job.video) onStatus?.('Uploading the guide video')
@@ -236,50 +318,72 @@ export async function generateSeedance(fetch: Fetch, job: GenerateJob, opts: See
   )
 }
 
-/** Runs one job on fal's queue: submit, poll, fetch the result and download its video. Cancels the job if anything goes wrong. */
+/** Runs one job on fal's queue: submit, poll, fetch the result and download its video. */
 async function falQueue(
   fetch: Fetch,
   key: string,
   endpoint: string,
   input: Record<string, unknown>,
-  job: Pick<GenerateJob, 'signal' | 'onStatus' | 'pollMs' | 'timeoutMs'>,
+  job: Waiting & Pick<GenerateJob, 'onQueued'>,
   name: string
 ): Promise<GenerateResult> {
-  const { signal, onStatus } = job
-  const auth = { Authorization: `Key ${key}` }
   const sub = await fetch(`${FAL_QUEUE}/${endpoint}`, {
     method: 'POST',
-    headers: { ...auth, 'Content-Type': 'application/json' },
+    headers: { Authorization: `Key ${key}`, 'Content-Type': 'application/json' },
     body: JSON.stringify(input),
-    signal
+    signal: job.signal
   })
   if (!sub.ok) throw await failure(sub, name)
   const queued = (await sub.json()) as { request_id?: string; status_url?: string; response_url?: string; cancel_url?: string }
   if (!queued.request_id || !queued.status_url || !queued.response_url) throw new Error('fal.ai did not accept the job')
-  const statusUrl = queued.status_url
-  const cancel = (): void =>
-    void fetch(queued.cancel_url ?? `${statusUrl.replace(/\/status$/, '')}/cancel`, { method: 'PUT', headers: auth }).catch(() => undefined)
-  const deadline = Date.now() + (job.timeoutMs ?? 30 * 60_000)
+  const pending = {
+    service: 'fal' as const,
+    name,
+    id: queued.request_id,
+    statusUrl: queued.status_url,
+    responseUrl: queued.response_url,
+    cancelUrl: queued.cancel_url ?? `${queued.status_url.replace(/\/status$/, '')}/cancel`
+  }
+  await job.onQueued?.(pending)
+  return falFinish(fetch, key, pending, job)
+}
+
+/** Waits for a job on fal's queue and downloads its clip. Cancels it only when it failed, took too long or the user stopped it. */
+async function falFinish(fetch: Fetch, key: string, pending: PendingJob & { service: 'fal' }, job: Waiting): Promise<GenerateResult> {
+  const { signal, onStatus } = job
+  const { name } = pending
+  const auth = { Authorization: `Key ${key}` }
+  const pollMs = job.pollMs ?? 4000
   try {
-    for (;;) {
-      await sleep(job.pollMs ?? 4000, signal)
-      const st = await fetch(`${statusUrl}?logs=0`, { headers: auth, signal })
-      if (!st.ok) throw await failure(st, `Checking on ${name}`)
-      const s = (await st.json()) as { status?: string; queue_position?: number; error?: string }
-      if (s.error) throw new Error(`${name} could not make the clip: ${String(s.error).slice(0, 400)}`)
-      if (s.status === 'COMPLETED') break
-      onStatus?.(s.status === 'IN_QUEUE' ? `In queue${typeof s.queue_position === 'number' ? ` (position ${s.queue_position + 1})` : ''}` : 'Generating')
-      if (Date.now() > deadline) throw new Error(`${name} took too long; the job was cancelled`)
-    }
+    await ask<{ status?: string; queue_position?: number; error?: string }, true>(
+      fetch,
+      `${pending.statusUrl}?logs=0`,
+      auth,
+      job,
+      { name, what: `Checking on ${name}`, pollMs, waitFirst: true, refusals: 5 },
+      (s, waited) => {
+        if (s.error) throw new Error(`${name} could not make the clip: ${String(s.error).slice(0, 400)}`)
+        if (s.status === 'COMPLETED') return true
+        onStatus?.(s.status === 'IN_QUEUE' ? `In queue${typeof s.queue_position === 'number' ? ` (position ${s.queue_position + 1})` : ''}` : 'Generating')
+        if (waited > (job.timeoutMs ?? 30 * 60_000)) throw new Error(`${name} took too long; the job was cancelled`)
+        return undefined
+      }
+    )
   } catch (e) {
-    cancel()
+    if (!(e instanceof ClipStillThere)) void fetch(pending.cancelUrl, { method: 'PUT', headers: auth }).catch(() => undefined)
     throw e
   }
-  const res = await fetch(queued.response_url, { headers: auth, signal })
-  if (!res.ok) throw await failure(res, name)
-  const out = (await res.json()) as { video?: { url?: string }; seed?: number; detail?: unknown }
+  const out = await ask<{ video?: { url?: string }; seed?: number; detail?: unknown }, { video?: { url?: string }; seed?: number; detail?: unknown }>(
+    fetch,
+    pending.responseUrl,
+    auth,
+    job,
+    { name, what: name, pollMs, tries: 6, refusals: 1 },
+    (r) => r
+  )
   if (!out.video?.url) throw new Error(`${name} returned no video${out.detail ? `: ${JSON.stringify(out.detail).slice(0, 300)}` : ''}`)
-  return { video: await download(fetch, out.video.url, signal), jobId: queued.request_id, seed: out.seed }
+  onStatus?.('Downloading the clip')
+  return { video: await download(fetch, out.video.url, signal), jobId: pending.id, seed: out.seed }
 }
 
 // ---------------------------------------------------------------- Wan 3.0 on fal.ai
@@ -334,7 +438,7 @@ export async function generateFal(
   key: string,
   endpoint: string,
   input: Record<string, unknown>,
-  job: Pick<GenerateJob, 'signal' | 'onStatus' | 'pollMs' | 'timeoutMs'>,
+  job: Waiting & Pick<GenerateJob, 'onQueued'>,
   name: string
 ): Promise<GenerateResult> {
   if (!isFalId(endpoint)) throw new Error('That is not a fal.ai generator')
@@ -410,28 +514,38 @@ export async function generateSeedanceAivideoapi(fetch: Fetch, job: GenerateJob,
   const created = (await sub.json()) as { code?: number; msg?: string; data?: AivideoapiTask } & AivideoapiTask
   const taskId = created.data?.taskId ?? created.data?.task_id ?? created.taskId ?? created.task_id
   if (!taskId) throw new Error(`aivideoapi.ai did not accept the job${created.msg ? `: ${created.msg}` : ''}`)
-  const deadline = Date.now() + (job.timeoutMs ?? 30 * 60_000)
-  let task: AivideoapiTask
-  for (;;) {
-    await sleep(job.pollMs ?? 5000, signal)
-    const st = await fetch(`${AIVIDEOAPI}/v1/tasks/${encodeURIComponent(taskId)}`, { headers: auth, signal })
-    if (!st.ok) throw await failure(st, 'Checking on Seedance')
-    const body = (await st.json()) as { data?: AivideoapiTask } & AivideoapiTask
-    task = body.data ?? body
-    const status = (task.status ?? '').toLowerCase()
-    if (status === 'completed' || status === 'succeeded' || status === 'success') break
-    if (status === 'failed' || status === 'error' || status === 'cancelled') {
-      const e = task.error
-      const why = typeof e === 'string' ? e : e?.message || e?.code || 'no reason given'
-      throw new Error(`Seedance could not make the clip: ${String(why).slice(0, 400)}. aivideoapi.ai refunds failed jobs.`)
+  const pending = { service: 'aivideoapi' as const, id: taskId }
+  await job.onQueued?.(pending)
+  return aivideoapiFinish(fetch, opts.key, pending, job)
+}
+
+/** Waits for a job on aivideoapi.ai, which has no way to cancel one, and downloads its clip. */
+async function aivideoapiFinish(fetch: Fetch, key: string, pending: PendingJob & { service: 'aivideoapi' }, job: Waiting): Promise<GenerateResult> {
+  const { signal, onStatus } = job
+  const task = await ask<{ data?: AivideoapiTask } & AivideoapiTask, AivideoapiTask>(
+    fetch,
+    `${AIVIDEOAPI}/v1/tasks/${encodeURIComponent(pending.id)}`,
+    { Authorization: `Bearer ${key}` },
+    job,
+    { name: 'aivideoapi.ai', what: 'Checking on Seedance', pollMs: job.pollMs ?? 5000, waitFirst: true, refusals: 5 },
+    (body, waited) => {
+      const t = body.data ?? body
+      const status = (t.status ?? '').toLowerCase()
+      if (status === 'completed' || status === 'succeeded' || status === 'success') return t
+      if (status === 'failed' || status === 'error' || status === 'cancelled') {
+        const e = t.error
+        const why = typeof e === 'string' ? e : e?.message || e?.code || 'no reason given'
+        throw new Error(`Seedance could not make the clip: ${String(why).slice(0, 400)}. aivideoapi.ai refunds failed jobs.`)
+      }
+      onStatus?.(status === 'pending' ? 'In queue' : 'Generating')
+      if (waited > (job.timeoutMs ?? 30 * 60_000)) throw new ClipStillThere('Seedance is taking very long')
+      return undefined
     }
-    onStatus?.(status === 'pending' ? 'In queue' : 'Generating')
-    if (Date.now() > deadline) throw new Error('Seedance took too long. Check the job on aivideoapi.ai before trying again.')
-  }
+  )
   const url = task.output?.urls?.[0]
   if (!url) throw new Error('Seedance finished but returned no video (it may have been blocked by the content filter)')
   onStatus?.('Downloading the clip')
-  return { video: await download(fetch, url, signal), jobId: taskId, seed: task.output?.metadata?.seed }
+  return { video: await download(fetch, url, signal), jobId: pending.id, seed: task.output?.metadata?.seed }
 }
 
 // ---------------------------------------------------------------- LTX 2.5 on RunPod
@@ -478,45 +592,85 @@ export const cleanEndpointId = (id: string): string => {
 
 export async function generateLtx(fetch: Fetch, job: GenerateJob, opts: LtxOptions): Promise<GenerateResult> {
   const { signal, onStatus } = job
-  const base = `${RUNPOD_API}/${cleanEndpointId(opts.endpointId)}`
+  const endpointId = cleanEndpointId(opts.endpointId)
   const auth = { Authorization: `Bearer ${opts.key}` }
   onStatus?.('Sending to your RunPod server')
   const body = JSON.stringify(ltxInput(job, opts.seed, opts.size))
   if (body.length > 9.5 * 1024 * 1024)
     throw new Error('The guide video and photos are too big for one RunPod request (10 MB). Use fewer photos or a shorter shot.')
-  const sub = await fetch(`${base}/run`, { method: 'POST', headers: { ...auth, 'Content-Type': 'application/json' }, body, signal })
+  const sub = await fetch(`${RUNPOD_API}/${endpointId}/run`, { method: 'POST', headers: { ...auth, 'Content-Type': 'application/json' }, body, signal })
   if (!sub.ok) throw await failure(sub, 'RunPod')
   const { id } = (await sub.json()) as { id?: string }
   if (!id) throw new Error('RunPod did not accept the job')
-  const cancel = (): void => void fetch(`${base}/cancel/${id}`, { method: 'POST', headers: auth }).catch(() => undefined)
-  const deadline = Date.now() + (job.timeoutMs ?? 40 * 60_000)
-  let out: { video?: string; video_url?: string; seed?: number; error?: string } | undefined
+  const pending = { service: 'runpod' as const, id, endpointId }
+  await job.onQueued?.(pending)
+  return ltxFinish(fetch, opts.key, pending, job)
+}
+
+interface LtxOutput {
+  video?: string
+  video_url?: string
+  seed?: number
+  error?: string
+}
+
+/** Waits for an LTX job on RunPod and takes its clip. RunPod keeps a finished job for 30 minutes. */
+async function ltxFinish(fetch: Fetch, key: string, pending: PendingJob & { service: 'runpod' }, job: Waiting): Promise<GenerateResult> {
+  const { signal, onStatus } = job
+  const { id } = pending
+  const base = `${RUNPOD_API}/${cleanEndpointId(pending.endpointId)}`
+  const auth = { Authorization: `Bearer ${key}` }
+  let out: LtxOutput
   try {
-    for (;;) {
-      await sleep(job.pollMs ?? 4000, signal)
-      const st = await fetch(`${base}/status/${id}`, { headers: auth, signal })
-      if (!st.ok) throw await failure(st, 'Checking on RunPod')
-      const s = (await st.json()) as { status?: string; output?: typeof out; error?: unknown }
-      if (s.status === 'COMPLETED') {
-        out = s.output
-        break
+    out = await ask<{ status?: string; output?: LtxOutput; error?: unknown }, LtxOutput>(
+      fetch,
+      `${base}/status/${encodeURIComponent(id)}`,
+      auth,
+      job,
+      // The last answer holds the whole clip, so it gets longer to arrive.
+      { name: 'RunPod', what: 'Checking on RunPod', pollMs: job.pollMs ?? 4000, waitFirst: true, refusals: 5, answerMs: 5 * 60_000 },
+      (s, waited) => {
+        if (s.status === 'COMPLETED') return s.output ?? {}
+        if (s.status === 'FAILED' || s.status === 'CANCELLED' || s.status === 'TIMED_OUT') {
+          const e = typeof s.error === 'string' ? s.error : JSON.stringify(s.error ?? s.output?.error ?? '')
+          throw new Error(`The LTX server could not make the clip (${s.status.toLowerCase().replace('_', ' ')})${e ? `: ${e.slice(0, 400)}` : ''}`)
+        }
+        onStatus?.(s.status === 'IN_QUEUE' ? 'Starting a GPU (the first clip after a break takes a few minutes)' : 'Generating')
+        if (waited > (job.timeoutMs ?? 40 * 60_000)) throw new Error('The LTX server took too long; the job was cancelled')
+        return undefined
       }
-      if (s.status === 'FAILED' || s.status === 'CANCELLED' || s.status === 'TIMED_OUT') {
-        const e = typeof s.error === 'string' ? s.error : JSON.stringify(s.error ?? s.output?.error ?? '')
-        throw new Error(`The LTX server could not make the clip (${s.status.toLowerCase().replace('_', ' ')})${e ? `: ${e.slice(0, 400)}` : ''}`)
-      }
-      onStatus?.(s.status === 'IN_QUEUE' ? 'Starting a GPU (the first clip after a break takes a few minutes)' : 'Generating')
-      if (Date.now() > deadline) throw new Error('The LTX server took too long; the job was cancelled')
-    }
+    )
   } catch (e) {
-    cancel()
+    if (!(e instanceof ClipStillThere)) void fetch(`${base}/cancel/${encodeURIComponent(id)}`, { method: 'POST', headers: auth }).catch(() => undefined)
     throw e
   }
-  if (out?.error) throw new Error(`The LTX server could not make the clip: ${out.error.slice(0, 400)}`)
+  if (out.error) throw new Error(`The LTX server could not make the clip: ${out.error.slice(0, 400)}`)
   onStatus?.('Downloading the clip')
-  if (out?.video) return { video: Buffer.from(out.video, 'base64'), jobId: id, seed: out.seed }
-  if (out?.video_url) return { video: await download(fetch, out.video_url, signal), jobId: id, seed: out.seed }
+  if (out.video) return { video: Buffer.from(out.video, 'base64'), jobId: id, seed: out.seed }
+  if (out.video_url) return { video: await download(fetch, out.video_url, signal), jobId: id, seed: out.seed }
   throw new Error('The LTX server returned no video')
+}
+
+// ---------------------------------------------------------------- picking a job up again
+
+/** A pending job read back from disk, or null when it isn't one. fal's addresses must be fal's own: the key is sent to them. */
+export function parsePendingJob(v: unknown): PendingJob | null {
+  const o = (v && typeof v === 'object' ? v : {}) as Record<string, unknown>
+  if (typeof o.id !== 'string' || !o.id) return null
+  const { id } = o
+  if (o.service === 'aivideoapi') return { service: 'aivideoapi', id }
+  if (o.service === 'runpod')
+    return typeof o.endpointId === 'string' && /^[a-z0-9]{8,32}$/i.test(o.endpointId) ? { service: 'runpod', id, endpointId: o.endpointId } : null
+  const { statusUrl, responseUrl, cancelUrl } = o
+  const fals = (u: unknown): u is string => typeof u === 'string' && u.startsWith(`${FAL_QUEUE}/`)
+  if (o.service !== 'fal' || !fals(statusUrl) || !fals(responseUrl) || !fals(cancelUrl)) return null
+  return { service: 'fal', name: typeof o.name === 'string' ? o.name : 'fal.ai', id, statusUrl, responseUrl, cancelUrl }
+}
+
+/** Waits for a job sent earlier and downloads its clip. Sends nothing new, so it costs nothing. */
+export async function finishJob(fetch: Fetch, key: string, pending: PendingJob, job: Waiting): Promise<GenerateResult> {
+  if (pending.service === 'fal') return falFinish(fetch, key, pending, job)
+  return pending.service === 'runpod' ? ltxFinish(fetch, key, pending, job) : aivideoapiFinish(fetch, key, pending, job)
 }
 
 /** Checks a RunPod endpoint answers with this key; returns its worker counts. */

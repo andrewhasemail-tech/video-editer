@@ -21,6 +21,8 @@ export function ShotsPanel(_: IDockviewPanelProps): ReactNode {
   const [exportQuality, setExportQuality] = useState<'quick' | 'final'>(() => (localStorage.getItem('storyframe.exportQuality') === 'final' ? 'final' : 'quick'))
   const [progress, setProgress] = useState<RenderProgress | null>(null)
   const [takeError, setTakeError] = useState<string | null>(null)
+  /** Clips that were still being made when the app was last closed, and how each turned out. */
+  const [resumed, setResumed] = useState<{ ok: boolean; text: string }[]>([])
   const scenes = listScenes(meta.binder)
   const scene = selectedId ? findNode(meta.binder, selectedId) : undefined
   const takeSceneId = scene?.kind === 'scene' ? scene.id : null
@@ -36,6 +38,16 @@ export function ShotsPanel(_: IDockviewPanelProps): ReactNode {
     }
   }, [root, takeSceneId])
   useEffect(() => window.storyframe.onRenderProgress(setProgress), [])
+  useEffect(
+    () =>
+      window.storyframe.onVideoProgress((p) => {
+        if (!p.resumed) return
+        const news = p.resumed
+        setResumed((r) => [...r, news])
+        if (p.sceneId === takeSceneId) window.storyframe.listTakes(root, p.sceneId).then(setTakes, () => undefined)
+      }),
+    [root, takeSceneId]
+  )
   const sceneNumber = scene ? scenes.findIndex((s) => s.id === scene.id) + 1 : 0
 
   if (!scene || scene.kind !== 'scene') {
@@ -139,6 +151,12 @@ export function ShotsPanel(_: IDockviewPanelProps): ReactNode {
         </div>
       </div>
       {exportMsg && <p className="muted small export-msg" role="status">{exportMsg}</p>}
+      {resumed.map((r, i) => (
+        <p key={i} className={`${r.ok ? 'ok' : 'error'} small export-msg`} role="status">
+          {r.text}{' '}
+          <button className="link small" title="Hide this message" onClick={() => setResumed((all) => all.filter((x) => x !== r))}>Hide</button>
+        </p>
+      ))}
       {shotsError && <p className="error small" role="alert">Could not save: {shotsError}</p>}
       {shots.length === 0 && (
         <p className="muted empty-hint">No shots yet. Add one with + Shot, or select words in the scene and choose Make shot from selection.</p>
