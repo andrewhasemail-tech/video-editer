@@ -152,7 +152,7 @@ export function ShotsPanel(_: IDockviewPanelProps): ReactNode {
       </div>
       {exportMsg && <p className="muted small export-msg" role="status">{exportMsg}</p>}
       {resumed.map((r, i) => (
-        <p key={i} className={`${r.ok ? 'ok' : 'error'} small export-msg`} role="status">
+        <p key={i} className={`${r.ok ? 'ok' : 'error'} small clip-news`} role="status">
           {r.text}{' '}
           <button className="link small" title="Hide this message" onClick={() => setResumed((all) => all.filter((x) => x !== r))}>Hide</button>
         </p>
