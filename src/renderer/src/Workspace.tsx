@@ -14,6 +14,7 @@ import { PhotosPanel } from './panels/Photos'
 import { ViewportPanel } from './panels/Viewport'
 import { AgentPanel } from './panels/Agent'
 import { PanelBoundary } from './PanelBoundary'
+import { FalBalanceBadge } from './FalBalance'
 import { UpdateButton } from './UpdateButton'
 
 const guard =
@@ -228,6 +229,7 @@ export function Workspace(): ReactNode {
         <button className="btn" onClick={close}>
           Close project
         </button>
+        <FalBalanceBadge />
       </header>
       <div className="dock-row">
         {collapsed.length > 0 && (

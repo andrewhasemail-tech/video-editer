@@ -16,6 +16,7 @@ import {
   WAN_RESOLUTIONS,
   clipSeconds,
   composePrompt,
+  estimateCost,
   shotPhotos,
   withoutGuide,
   splitRef,
@@ -38,6 +39,7 @@ import {
   falSeconds,
   isFalId,
   mapFalMedia,
+  mergeFalInput,
   parseFalSettings,
   usesScenes,
   type FalPhotoPlan,
@@ -47,8 +49,11 @@ import {
 } from '../../shared/fal'
 import type { FalModels } from './falCatalog'
 import type { Shot } from '../../shared/shots'
-import type { VideoProgress, VideoSettingsView } from '../../shared/types'
+import { falTextPrice } from '../../shared/falPrice'
+import type { ClipCost, FalBalance, VideoProgress, VideoSettingsView } from '../../shared/types'
 import {
+  falBalance,
+  falEstimate,
   falUpload,
   generateFal,
   generateLtx,
@@ -56,6 +61,8 @@ import {
   generateSeedanceAivideoapi,
   generateWan,
   ltxHealth,
+  seedanceInput,
+  wanInput,
   type Fetch,
   type GenerateResult,
   type MediaFile
@@ -66,6 +73,8 @@ import { walkerFrames } from '../../shared/walker'
 /** What Video Generating App keeps in settings.json under "video". Keys are encrypted with safeStorage. */
 export interface StoredVideoSettings {
   falKey?: string
+  /** Reads the fal.ai balance; never used to make a clip. */
+  falBillingKey?: string
   aivideoapiKey?: string
   seedanceService?: SeedanceService
   runpodKey?: string
@@ -160,6 +169,7 @@ export class VideoService {
     const s = await this.deps.readSettings()
     return {
       hasFalKey: !!s.falKey,
+      hasFalBillingKey: !!s.falBillingKey,
       hasAivideoapiKey: !!s.aivideoapiKey,
       hasRunpodKey: !!s.runpodKey,
       runpodEndpoint: s.runpodEndpoint ?? '',
@@ -175,6 +185,7 @@ export class VideoService {
 
   async update(patch: {
     falKey?: string | null
+    falBillingKey?: string | null
     aivideoapiKey?: string | null
     runpodKey?: string | null
     runpodEndpoint?: string
@@ -187,12 +198,13 @@ export class VideoService {
     falDefaults?: { id: string; values: FalValues | null }
   }): Promise<VideoSettingsView> {
     const s = { ...(await this.deps.readSettings()) }
-    const setKey = (field: 'falKey' | 'aivideoapiKey' | 'runpodKey', v: string | null | undefined): void => {
+    const setKey = (field: 'falKey' | 'falBillingKey' | 'aivideoapiKey' | 'runpodKey', v: string | null | undefined): void => {
       if (v === undefined) return
       if (v && v.trim()) s[field] = this.deps.encrypt(v.trim())
       else delete s[field]
     }
     setKey('falKey', patch.falKey)
+    setKey('falBillingKey', patch.falBillingKey)
     setKey('runpodKey', patch.runpodKey)
     setKey('aivideoapiKey', patch.aivideoapiKey)
     if ((SEEDANCE_SERVICES as readonly unknown[]).includes(patch.seedanceService)) s.seedanceService = patch.seedanceService
@@ -208,6 +220,118 @@ export class VideoService {
     }
     await this.deps.writeSettings(s)
     return this.settings()
+  }
+
+  /** The credit left on the fal.ai account. Without a billing key, the generating key is tried: some may read it too. */
+  async balance(): Promise<FalBalance> {
+    const s = await this.deps.readSettings()
+    const blob = s.falBillingKey ?? s.falKey
+    if (!blob) return { state: 'none' }
+    try {
+      return { state: 'ok', ...(await falBalance(this.deps.fetch, this.deps.decrypt(blob))) }
+    } catch (e) {
+      // A key that is only for making clips is no error: the billing key is simply still missing.
+      if (!s.falBillingKey) return { state: 'none' }
+      return { state: 'error', text: e instanceof Error ? e.message : String(e) }
+    }
+  }
+
+  /**
+   * What the shot's next clip will cost. fal.ai prices the request the app would send (files stand in as made-up
+   * addresses, nothing is uploaded or charged); where it can't, its published price is worked out for the clip.
+   */
+  async cost(shot: Shot): Promise<ClipCost> {
+    const s = await this.deps.readSettings()
+    const model: VideoModel = shot.videoModel ?? 'seedance'
+    const fal = model === 'fal' ? await this.falShot(shot, s) : null
+    const info = fal ? falInfo(fal, fal.spec) : VIDEO_MODEL_INFO[model]
+    const guide = !withoutGuide(model, shot, info)
+    const tier = s.seedanceTier ?? 'standard'
+    const endpoint = fal?.id ?? (model === 'wan' ? WAN_ENDPOINT : model === 'seedance' && s.seedanceService !== 'aivideoapi' ? SEEDANCE_ENDPOINTS[tier] : null)
+    const own = (seconds: number, wanResolution = s.wanResolution): ClipCost => ({
+      ...estimateCost(model, seconds, { service: s.seedanceService, tier, ltxSize: s.ltxSize, noVideo: !guide, wanResolution }),
+      from: 'list'
+    })
+    if (!endpoint) return own(clipSeconds(model, shot.length))
+
+    const file = (name: string): string => `https://v3b.fal.media/files/b/estimate/${name}`
+    const video = guide ? file('guide.mp4') : undefined
+    const spec = fal?.spec ?? (await this.deps.falModels?.spec(endpoint).catch(() => undefined))
+    const values: FalValues = { ...s.falDefaults?.[endpoint], ...shot.falSettings?.[endpoint] }
+    const extras = spec
+      ? await mapFalMedia(spec, falExtras(spec, values), async (ref) => (/^https:\/\//.test(ref) ? ref : file(`setting${path.extname(ref) || '.jpg'}`)))
+      : {}
+    const prompt = shot.prompt?.trim() || shot.description?.trim() || 'A scene'
+    let input: FalValues
+    if (fal) {
+      const { plan } = fal
+      input = falInput(fal.spec, {
+        prompt,
+        plan,
+        files: {
+          first: plan.first && file('first.jpg'),
+          last: plan.last && file('last.jpg'),
+          refs: plan.refs.map((_, i) => file(`${i + 1}.jpg`)),
+          elements: plan.elements.map((e, n) => ({ name: e.name, photos: e.photos.map((_, i) => file(`${n + 1}-${i + 1}.jpg`)) })),
+          video
+        },
+        length: shot.length,
+        extras
+      })
+    } else {
+      const images = shotPhotos(model, shot).refs.map((_, i) => file(`${i + 1}.jpg`))
+      const job = { prompt, seconds: clipSeconds(model, shot.length) }
+      input = mergeFalInput(
+        model === 'wan'
+          ? wanInput(job, video ?? null, images, { resolution: s.wanResolution, audio: s.wanAudio })
+          : seedanceInput(job, video ?? null, images, { audio: s.seedanceAudio }),
+        extras
+      )
+    }
+
+    const seconds = fal ? falSeconds(fal.spec, shot.length, values) : parseFloat(String(input.duration)) || clipSeconds(model, shot.length)
+    const audioField = spec && falRoles(spec).audio
+    const resolution = String(input.resolution ?? spec?.fields.find((f) => f.key === 'resolution')?.default ?? '') || undefined
+    const price = (await this.deps.falModels?.model(endpoint).catch(() => undefined))?.price ?? ''
+    const listed = (): number | null => {
+      // The guide is as long as the shot, whatever length the clip is.
+      if (model === 'wan')
+        return own(
+          seconds,
+          WAN_RESOLUTIONS.find((r) => r === resolution)
+        ).low
+      return falTextPrice(price, { seconds, resolution, audio: !!audioField && input[audioField.key] === true, videoSeconds: guide ? shot.length : 0 })
+    }
+    let list = listed()
+    if (list === null && model === 'seedance' && resolution === '720p' && tier === 'standard') list = own(seconds).low
+
+    const blob = s.falKey ?? s.falBillingKey
+    const quote = blob ? await this.quote(this.deps.decrypt(blob), endpoint, input) : null
+    if (quote && !quote.partial && quote.total !== null) {
+      // fal can't measure the guide before it is rendered. If its figure looks like it left the guide out, say so as a range.
+      const full = guide && list !== null && quote.subtotal ? list * (quote.total / quote.subtotal) : quote.total
+      return { low: quote.total, high: full > quote.total * 1.05 ? full : quote.total, from: 'fal' }
+    }
+    if (list !== null) return { low: list, high: list, from: 'list' }
+    if (quote?.subtotal) return { low: quote.subtotal, high: quote.subtotal, from: 'fal', atLeast: true }
+    return { low: null, high: null, from: 'list' }
+  }
+
+  private quotes = new Map<string, { at: number; quote: Awaited<ReturnType<typeof falEstimate>> }>()
+
+  /** fal.ai's price for a request, kept for ten minutes; null when it has none. */
+  private async quote(key: string, endpoint: string, input: FalValues): Promise<Awaited<ReturnType<typeof falEstimate>>> {
+    const id = JSON.stringify([endpoint, input])
+    const kept = this.quotes.get(id)
+    if (kept && Date.now() - kept.at < 10 * 60_000) return kept.quote
+    try {
+      const quote = await falEstimate(this.deps.fetch, key, endpoint, input)
+      if (this.quotes.size > 200) this.quotes.clear()
+      this.quotes.set(id, { at: Date.now(), quote })
+      return quote
+    } catch {
+      return null
+    }
   }
 
   /** Checks the LTX endpoint with the saved key. */
