@@ -14,8 +14,10 @@ import { PhoneLink } from './phone'
 import { faststart } from './mp4'
 import { PolyHaven } from './polyhaven'
 import * as photos from './photos'
+import { MEDIA_TYPES, type FalMedia } from '../shared/fal'
 import { listReferenceFiles, referencesDir } from './agent/tools'
 import type { ProviderId } from '../shared/agent'
+import { FalModels } from './video/falCatalog'
 import { VideoService, type StoredVideoSettings } from './video/generate'
 import { UpscaleService, readTrayAppSettings, type StoredUpscaleSettings } from './upscale'
 import { FaceRefineService } from './faceRefine'
@@ -303,12 +305,19 @@ const hub = new AgentHub({
 })
 
 // AI video for a shot: Seedance 2.0 on fal.ai or LTX 2.5 on the user's RunPod endpoint (see video/).
+// For end-to-end tests, STORYFRAME_TEST_VIDEO_SERVER stands in for fal.ai and RunPod.
+const videoFetch = (url: string, init?: RequestInit): Promise<Response> => {
+  const fake = process.env.STORYFRAME_TEST_VIDEO_SERVER
+  return net.fetch(fake ? url.replace(/^https:\/\/[^/]+/, fake) : url, init)
+}
+const falModels = new FalModels({
+  fetch: videoFetch,
+  shippedFile: path.join(app.getAppPath(), 'resources', 'fal-models.json'),
+  cacheFile: path.join(app.getPath('userData'), 'fal-models.json')
+})
 const video = new VideoService({
-  // For end-to-end tests, STORYFRAME_TEST_VIDEO_SERVER stands in for fal.ai and RunPod.
-  fetch: (url, init) => {
-    const fake = process.env.STORYFRAME_TEST_VIDEO_SERVER
-    return net.fetch(fake ? url.replace(/^https:\/\/[^/]+/, fake) : url, init)
-  },
+  fetch: videoFetch,
+  falModels,
   encrypt: (t) => (safeStorage.isEncryptionAvailable() ? safeStorage.encryptString(t).toString('base64') : `plain:${Buffer.from(t).toString('base64')}`),
   decrypt: (b) => (b.startsWith('plain:') ? Buffer.from(b.slice(6), 'base64').toString('utf8') : safeStorage.decryptString(Buffer.from(b, 'base64'))),
   readSettings: async () => (await readSettings()).video ?? {},
@@ -335,6 +344,13 @@ const video = new VideoService({
   },
   addTake: (root, sceneId, info, file) =>
     serial(root, async () => withUrl(root, sceneId, [await project.addTake(root, metaFor(root), sceneId, { ...info, quality: 'final' }, file)])[0]),
+  scene: (root, sceneId) =>
+    serial(root, async () => {
+      const meta = metaFor(root)
+      return { title: findNode(meta.binder, sceneId)?.title ?? '', text: await project.readScene(root, meta, sceneId) }
+    }),
+  ask: (system, text, images, signal) => hub.ask(system, text, images, signal),
+  seesPictures: () => hub.seesPictures(),
   tempFile: (ext) => cacheFile(ext),
   progress: (p) => sendAll('videoProgress', p)
 })
@@ -405,7 +421,10 @@ const upscaler = new UpscaleService({
   falKey: async () => {
     const k = (await readSettings()).video?.falKey
     if (!k) return null
-    return (k.startsWith('plain:') ? Buffer.from(k.slice(6), 'base64').toString('utf8') : safeStorage.decryptString(Buffer.from(k, 'base64'))).replace(/\s+/g, '') || null
+    return (
+      (k.startsWith('plain:') ? Buffer.from(k.slice(6), 'base64').toString('utf8') : safeStorage.decryptString(Buffer.from(k, 'base64'))).replace(/\s+/g, '') ||
+      null
+    )
   },
   trayAppSettings: () => readTrayAppSettings(process.env.APPDATA),
   progress: (p) => sendAll('upscaleProgress', p),
@@ -504,7 +523,23 @@ function registerAgentIpc(): void {
   ipcMain.handle('videoSettings', () => video.settings())
   ipcMain.handle('videoUpdateSettings', (_e, patch) => video.update(patch ?? {}))
   ipcMain.handle('videoCheckLtx', () => video.checkLtx())
+  ipcMain.handle('falModels', (_e, refresh?: boolean) => falModels.list(!!refresh))
+  ipcMain.handle('falSpec', (_e, id: string) => falModels.spec(id))
+  ipcMain.handle('falPickFile', async (e, root: string, media: FalMedia) => {
+    metaFor(root)
+    const extensions = MEDIA_TYPES[media] ?? MEDIA_TYPES.file
+    const res = await dialog.showOpenDialog(BrowserWindow.fromWebContents(e.sender)!, {
+      title: media === 'audio' ? 'Pick a sound file' : media === 'video' ? 'Pick a video' : media === 'image' ? 'Pick a picture' : 'Pick a file',
+      properties: ['openFile'],
+      filters: [{ name: 'Files it takes', extensions }]
+    })
+    const src = res.canceled ? undefined : res.filePaths[0]
+    if (!src) return null
+    return photos.addMedia(root, src, extensions)
+  })
   ipcMain.handle('videoGenerate', (_e, root: string, sceneId: string, shotId: string) => video.generate(root, sceneId, shotId))
+  ipcMain.handle('videoWritePrompt', (_e, root: string, sceneId: string, shotId: string) => video.writePrompt(root, sceneId, shotId))
+  ipcMain.handle('videoCancelPrompt', (_e, shotId: string) => video.cancelPrompt(shotId))
   ipcMain.handle('videoCancel', (_e, shotId?: string) => {
     video.cancel(shotId)
     // The guide render may still be running in Blender.

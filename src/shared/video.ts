@@ -3,7 +3,8 @@
  * become one request, and rough costs. Pure code, used by main and the window.
  */
 
-export const VIDEO_MODELS = ['seedance', 'wan', 'ltx'] as const
+/** `fal` is any other generator on fal.ai: the shot's `falModel` says which, and shared/fal.ts reads what it takes. */
+export const VIDEO_MODELS = ['seedance', 'wan', 'ltx', 'fal'] as const
 export type VideoModel = (typeof VIDEO_MODELS)[number]
 
 export interface VideoModelInfo {
@@ -15,16 +16,20 @@ export interface VideoModelInfo {
   references: boolean
   /** Can open and end the clip on set pictures. False: photos picked as first or last frame go as plain references. */
   frames: boolean
+  /** Can follow the Blender camera move (the guide video). */
+  guide: boolean
   minSeconds: number
   maxSeconds: number
 }
 
 /** What each generator takes. The photo menus, the counts in the shot list and what is sent all follow this table. */
 export const VIDEO_MODEL_INFO: Record<VideoModel, VideoModelInfo> = {
-  seedance: { name: 'Seedance 2.0', service: 'fal.ai', maxImages: 9, references: true, frames: true, minSeconds: 4, maxSeconds: 15 },
+  seedance: { name: 'Seedance 2.0', service: 'fal.ai', maxImages: 9, references: true, frames: true, guide: true, minSeconds: 4, maxSeconds: 15 },
   // Wan 3.0 reference-to-video on fal.ai: up to 10 photos and 15 s of reference video (the guide), clips of 2 to 15 s.
-  wan: { name: 'Wan 3.0', service: 'fal.ai', maxImages: 10, references: true, frames: true, minSeconds: 2, maxSeconds: 15 },
-  ltx: { name: 'LTX 2.5', service: 'RunPod', maxImages: 2, references: false, frames: true, minSeconds: 1, maxSeconds: 10 }
+  wan: { name: 'Wan 3.0', service: 'fal.ai', maxImages: 10, references: true, frames: true, guide: true, minSeconds: 2, maxSeconds: 15 },
+  ltx: { name: 'LTX 2.5', service: 'RunPod', maxImages: 2, references: false, frames: true, guide: true, minSeconds: 1, maxSeconds: 10 },
+  // Stands in until the picked generator's own settings are read (falInfo in shared/fal.ts).
+  fal: { name: 'fal.ai generator', service: 'fal.ai', maxImages: 10, references: true, frames: true, guide: true, minSeconds: 1, maxSeconds: 60 }
 }
 
 /** Takes a guide video and a list of photos (Seedance and Wan, both on fal.ai). */
@@ -61,10 +66,15 @@ export const GUIDE_FOLLOW_INFO: Record<GuideFollow, { name: string; strength: nu
 }
 /**
  * Whether the shot's AI video goes without the Blender guide video: the "Send the Blender camera
- * move" box is off, LTX is set to No guide, or a Seedance shot has no camera.
+ * move" box is off, LTX is set to No guide, the generator can't follow one, or a shot for a generator
+ * other than LTX has no camera.
  */
-export function withoutGuide(model: VideoModel, shot: { camera?: unknown; guideFollow?: GuideFollow; guideOff?: boolean }): boolean {
-  return !!shot.guideOff || (model === 'ltx' && shot.guideFollow === 'none') || (isReferenceModel(model) && !shot.camera)
+export function withoutGuide(
+  model: VideoModel,
+  shot: { camera?: unknown; guideFollow?: GuideFollow; guideOff?: boolean },
+  info: Pick<VideoModelInfo, 'guide'> = VIDEO_MODEL_INFO[model]
+): boolean {
+  return !!shot.guideOff || !info.guide || (model === 'ltx' ? shot.guideFollow === 'none' : !shot.camera)
 }
 
 export const isGuideFollow = (v: unknown): v is GuideFollow => (GUIDE_FOLLOW as readonly unknown[]).includes(v)
@@ -75,6 +85,13 @@ export type SeedanceService = (typeof SEEDANCE_SERVICES)[number]
 export const SEEDANCE_TIERS = ['standard', 'fast', 'v2.5'] as const
 export type SeedanceTier = (typeof SEEDANCE_TIERS)[number]
 export const SEEDANCE_TIER_NAME: Record<SeedanceTier, string> = { standard: 'Seedance 2.0', fast: 'Seedance 2.0 Fast', 'v2.5': 'Seedance 2.5' }
+/** Where Seedance and Wan run on fal.ai. */
+export const SEEDANCE_ENDPOINTS: Record<SeedanceTier, string> = {
+  standard: 'bytedance/seedance-2.0/reference-to-video',
+  fast: 'bytedance/seedance-2.0/fast/reference-to-video',
+  'v2.5': 'bytedance/seedance-2.5/reference-to-video'
+}
+export const WAN_ENDPOINT = 'alibaba/wan-3.0/reference-to-video'
 
 /**
  * LTX output size. 1080p takes about 2.5 times the GPU time of 720p and shows far more detail full screen;
@@ -138,6 +155,8 @@ export function estimateCost(
   seconds: number,
   seedance: { service?: SeedanceService; tier?: SeedanceTier; ltxSize?: LtxSize; noVideo?: boolean; wanResolution?: WanResolution } = {}
 ): { low: number; high: number } {
+  // fal.ai's own words on the price are shown instead: every generator bills differently.
+  if (model === 'fal') return { low: 0, high: 0 }
   if (model === 'wan') {
     // Per second of clip, plus the guide video's seconds (as long as the clip).
     const c = WAN_PRICE[seedance.wanResolution ?? WAN_DEFAULT_RESOLUTION] * (seedance.noVideo ? seconds : seconds * 2)
@@ -194,7 +213,7 @@ export function shotPhotos(
 }
 
 /** The most photos a shot keeps besides its first and last frames: at least as many as any generator takes. */
-export const MAX_REF_PHOTOS = Math.max(12, ...VIDEO_MODELS.map((m) => VIDEO_MODEL_INFO[m].maxImages))
+export const MAX_REF_PHOTOS = Math.max(30, ...VIDEO_MODELS.map((m) => VIDEO_MODEL_INFO[m].maxImages))
 
 /** A photo's place in a shot: the first frame, the last frame, or reference 1, 2, 3… */
 export type PhotoPlace = 'first' | 'last' | number
@@ -270,19 +289,21 @@ export interface PromptParts {
   last?: string
   /** Seedance only: false when no guide video is sent (the shot has no camera). */
   video?: boolean
+  /** How the generator's prompts name the files, for the ones on fal.ai. */
+  names?: { video: string; image: (n: number) => string }
 }
 
 /**
  * The text sent to the model: the user's prompt, then a short key that says what each attached
  * file is. Seedance names files @Video1, @Image1…; LTX gets the guide video as its control signal.
  */
-export function composePrompt({ prompt, model, refs, notes = {}, first, last, video = true }: PromptParts): string {
+export function composePrompt({ prompt, model, refs, notes = {}, first, last, video = true, names }: PromptParts): string {
   const text = prompt.trim()
   if (model === 'ltx') return text
   const lines: string[] = []
   // Seedance names the files @Video1, @Image1…; Wan names them Video 1, Image 1….
-  const vid = model === 'wan' ? 'Video 1' : '@Video1'
-  const img = (n: number): string => (model === 'wan' ? `Image ${n}` : `@Image${n}`)
+  const vid = names?.video ?? (model === 'wan' ? 'Video 1' : '@Video1')
+  const img = names?.image ?? ((n: number): string => (model === 'wan' ? `Image ${n}` : `@Image${n}`))
   if (video)
     lines.push(
       `${vid} is the camera reference: a plain grey layout render. Follow its camera position, framing and movement exactly, but replace the grey shapes with the real scene described here.`
@@ -308,38 +329,4 @@ export function composePrompt({ prompt, model, refs, notes = {}, first, last, vi
     lines.push(line)
   })
   return `${text}\n\n${lines.join('\n')}`.trim()
-}
-
-/** A first draft of a prompt from the shot's own details, for the user to rewrite. */
-export function starterPrompt(shot: { description: string; type: string; lens: number; move: string; notes?: string; quote?: string }, refs: string[]): string {
-  const who = [
-    ...new Set(
-      refs
-        .map(splitRef)
-        .filter((r) => r.kind === 'characters')
-        .map((r) => r.group)
-    )
-  ]
-  const where = [
-    ...new Set(
-      refs
-        .map(splitRef)
-        .filter((r) => r.kind === 'locations')
-        .map((r) => r.group)
-    )
-  ]
-  const parts = [
-    `${shot.type} shot, ${shot.lens}mm lens, ${shot.move.toLowerCase()} camera.`,
-    shot.description.trim(),
-    who.length ? `With ${who.join(' and ')}.` : '',
-    where.length ? `Set in ${where.join(' and ')}.` : '',
-    shot.quote ? `The moment in the script: "${shot.quote.trim()}"` : '',
-    shot.notes?.trim() ?? '',
-    'Cinematic, natural light, realistic film look.'
-  ]
-  return parts
-    .map((p) => p.trim())
-    .filter(Boolean)
-    .map((p) => (/[.!?"”]$/.test(p) ? p : `${p}.`))
-    .join(' ')
 }

@@ -1,4 +1,6 @@
 import { parseShotCamera, type ShotCamera } from './camera'
+import { parseWrittenFor, type PromptWrittenFor } from './promptGuides'
+import { isFalId, parseFalSettings, type FalSettings } from './fal'
 import { parseWalker, type Walker } from './walker'
 import { isGuideFollow, isVideoModel, parseRefPhotos, type GuideFollow, type VideoModel } from './video'
 
@@ -40,8 +42,14 @@ export interface Shot {
   camera?: ShotCamera
   /** What the AI video model is asked to make of this shot. */
   prompt?: string
+  /** Which generator's prompt guide the prompt was written by; missing when it was typed by hand. */
+  promptFor?: PromptWrittenFor
   /** Which model makes the shot's video. */
   videoModel?: VideoModel
+  /** With videoModel "fal": the generator's endpoint on fal.ai, such as "kling/v4/image-to-video". */
+  falModel?: string
+  /** The settings picked for this shot, by fal.ai endpoint, so going back to a generator brings them back. */
+  falSettings?: FalSettings
   /** Photos from the Photos panel sent with the prompt, as "Characters/Mia/front.jpg". */
   refPhotos?: string[]
   /** LTX only: how closely the clip copies the guide video's shapes. */
@@ -103,7 +111,12 @@ export function parseShotFile(text: string): ShotFile {
       const camera = parseShotCamera(s.camera)
       if (camera) shot.camera = camera
       if (str(s.prompt, 8000)) shot.prompt = str(s.prompt, 8000)
-      if (isVideoModel(s.videoModel)) shot.videoModel = s.videoModel
+      const promptFor = parseWrittenFor(s.promptFor)
+      if (promptFor && shot.prompt) shot.promptFor = promptFor
+      if (isFalId(s.falModel)) shot.falModel = s.falModel
+      if (isVideoModel(s.videoModel) && (s.videoModel !== 'fal' || shot.falModel)) shot.videoModel = s.videoModel
+      const falSettings = parseFalSettings(s.falSettings)
+      if (falSettings) shot.falSettings = falSettings
       const refs = parseRefPhotos(s.refPhotos)
       if (refs) shot.refPhotos = refs
       if (isGuideFollow(s.guideFollow)) shot.guideFollow = s.guideFollow

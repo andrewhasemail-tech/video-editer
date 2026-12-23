@@ -59,6 +59,11 @@ describe('Claude Code runner', () => {
     expect(args[args.indexOf('--tools') + 1]).toBe('')
     expect(args).not.toContain('--model')
     expect(claudeArgs({ model: 'sonnet', systemPrompt: '', resume: 's1' }, 'x').join(' ')).toContain('--model sonnet --resume s1')
+    // Writing a prompt is one answer in text: no tools at all.
+    const plain = claudeArgs({ model: 'default', systemPrompt: 'hi', resume: null }, '/tmp/c.json', false)
+    expect(plain).not.toContain('--allowedTools')
+    expect(plain[plain.indexOf('--tools') + 1]).toBe('')
+    expect(plain[plain.indexOf('--max-turns') + 1]).toBe('1')
     process.env.ANTHROPIC_API_KEY_TEST = 'x'
     process.env.CLAUDE_TEST_VAR = 'x'
     const env = cleanEnv()

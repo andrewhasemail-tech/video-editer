@@ -13,7 +13,6 @@ import {
   photoPlaces,
   placePhoto,
   shotPhotos,
-  starterPrompt,
   MAX_REF_PHOTOS,
   VIDEO_MODELS,
   VIDEO_MODEL_INFO
@@ -169,9 +168,6 @@ describe('shot video fields', () => {
     expect(p).toContain('@Image1 shows the character Mia. Red hoodie, 16.')
     expect(p).toContain('@Image2 shows the location Gym.')
     expect(composePrompt({ prompt: ' Mia walks in. ', model: 'ltx', refs: ['Characters/Mia/a.jpg'] })).toBe('Mia walks in.')
-    expect(starterPrompt({ description: 'Mia enters', type: 'Wide', lens: 24, move: 'Dolly', quote: 'She stops.' }, ['Characters/Mia/a.jpg'])).toContain(
-      'With Mia.'
-    )
   })
 })
 

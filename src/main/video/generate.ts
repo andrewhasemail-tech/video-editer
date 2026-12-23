@@ -6,11 +6,13 @@ import {
   LTX_SIZE_PX,
   ltxFrameSide,
   REF_PHOTO,
+  SEEDANCE_ENDPOINTS,
   SEEDANCE_SERVICES,
   SEEDANCE_TIERS,
   SEEDANCE_TIER_NAME,
   VIDEO_MODEL_INFO,
   WAN_DEFAULT_RESOLUTION,
+  WAN_ENDPOINT,
   WAN_RESOLUTIONS,
   clipSeconds,
   composePrompt,
@@ -23,9 +25,42 @@ import {
   type VideoModel,
   type WanResolution
 } from '../../shared/video'
+import {
+  MEDIA_REF,
+  composeFalPrompt,
+  falFileName,
+  falExtras,
+  falInfo,
+  falInput,
+  falMissing,
+  falPhotos,
+  falRoles,
+  falSeconds,
+  isFalId,
+  mapFalMedia,
+  parseFalSettings,
+  usesScenes,
+  type FalPhotoPlan,
+  type FalSettings,
+  type FalSpec,
+  type FalValues
+} from '../../shared/fal'
+import type { FalModels } from './falCatalog'
 import type { Shot } from '../../shared/shots'
 import type { VideoProgress, VideoSettingsView } from '../../shared/types'
-import { generateLtx, generateSeedance, generateSeedanceAivideoapi, generateWan, ltxHealth, type Fetch, type MediaFile } from './services'
+import {
+  falUpload,
+  generateFal,
+  generateLtx,
+  generateSeedance,
+  generateSeedanceAivideoapi,
+  generateWan,
+  ltxHealth,
+  type Fetch,
+  type GenerateResult,
+  type MediaFile
+} from './services'
+import { PROMPT_GUIDES, cleanPrompt, promptGuideId, promptRequest, writtenFor, type PromptWrittenFor } from '../../shared/promptGuides'
 import { walkerFrames } from '../../shared/walker'
 
 /** What Story Creator keeps in settings.json under "video". Keys are encrypted with safeStorage. */
@@ -40,6 +75,8 @@ export interface StoredVideoSettings {
   seedanceAudio?: boolean
   wanResolution?: WanResolution
   wanAudio?: boolean
+  /** Settings to start every shot with, by fal.ai endpoint. */
+  falDefaults?: FalSettings
 }
 
 export interface VideoDeps {
@@ -54,6 +91,14 @@ export interface VideoDeps {
   guideVideo(root: string, sceneId: string, shotId: string): Promise<string>
   /** A photo, shrunk to at most `max` px on its long side, as JPEG; null if it cannot be read. */
   shrinkImage(data: Buffer, max: number): Buffer | null
+  /** The scene's title and text, for writing a prompt. */
+  scene?(root: string, sceneId: string): Promise<{ title: string; text: string }>
+  /** Asks the agent the user picked one question, outside its chat. */
+  ask?(system: string, text: string, images: { mime: string; data: string }[], signal: AbortSignal): Promise<string>
+  /** Whether that agent can be shown pictures. */
+  seesPictures?(): boolean
+  /** fal.ai's generators and their settings. */
+  falModels?: Pick<FalModels, 'spec' | 'model'>
   /** Files a finished clip as the shot's next take. */
   addTake(root: string, sceneId: string, info: { shotId: string; label: string; engine: string; prompt: string }, file: string): Promise<unknown>
   tempFile(ext: string): string
@@ -63,10 +108,51 @@ export interface VideoDeps {
   pollMs?: number
 }
 
+interface FalShot {
+  id: string
+  spec: FalSpec
+  name: string
+  plan: FalPhotoPlan
+  values: FalValues
+  /** Whether the clip comes with sound. */
+  sound: boolean
+}
+
+/** The photos that are sent, in order, and which of them open and close the clip. */
+const falPicks = (plan: FalPhotoPlan): { refs: string[]; first?: string; last?: string } => ({
+  refs: [...new Set([plan.first, ...plan.refs, ...plan.elements.flatMap((e) => e.photos), plan.last].filter((r): r is string => !!r))],
+  first: plan.first,
+  last: plan.last
+})
+
+const MEDIA_MIME: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.mp4': 'video/mp4',
+  '.mov': 'video/quicktime',
+  '.webm': 'video/webm',
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+  '.m4a': 'audio/mp4',
+  '.aac': 'audio/aac',
+  '.flac': 'audio/flac',
+  '.ogg': 'audio/ogg',
+  '.pdf': 'application/pdf',
+  '.txt': 'text/plain'
+}
+
 const NOTE_LIMIT = 600
+/** Pictures shown to the agent writing a prompt: enough for the people and the place, small enough to be quick. */
+const PROMPT_PICTURES = 6
+const PROMPT_PICTURE_SIDE = 768
+const PROMPT_TIMEOUT_MS = 5 * 60_000
 
 export class VideoService {
   private running = new Map<string, AbortController>()
+  private writing = new Map<string, AbortController>()
 
   constructor(private deps: VideoDeps) {}
 
@@ -82,7 +168,8 @@ export class VideoService {
       seedanceTier: s.seedanceTier ?? 'standard',
       seedanceAudio: !!s.seedanceAudio,
       wanResolution: s.wanResolution ?? WAN_DEFAULT_RESOLUTION,
-      wanAudio: !!s.wanAudio
+      wanAudio: !!s.wanAudio,
+      falDefaults: s.falDefaults ?? {}
     }
   }
 
@@ -97,6 +184,7 @@ export class VideoService {
     seedanceAudio?: boolean
     wanResolution?: WanResolution
     wanAudio?: boolean
+    falDefaults?: { id: string; values: FalValues | null }
   }): Promise<VideoSettingsView> {
     const s = { ...(await this.deps.readSettings()) }
     const setKey = (field: 'falKey' | 'aivideoapiKey' | 'runpodKey', v: string | null | undefined): void => {
@@ -114,6 +202,10 @@ export class VideoService {
     if (typeof patch.seedanceAudio === 'boolean') s.seedanceAudio = patch.seedanceAudio
     if ((WAN_RESOLUTIONS as readonly unknown[]).includes(patch.wanResolution)) s.wanResolution = patch.wanResolution
     if (typeof patch.wanAudio === 'boolean') s.wanAudio = patch.wanAudio
+    if (patch.falDefaults && isFalId(patch.falDefaults.id)) {
+      const { [patch.falDefaults.id]: _, ...others } = s.falDefaults ?? {}
+      s.falDefaults = { ...others, ...parseFalSettings({ [patch.falDefaults.id]: patch.falDefaults.values }) }
+    }
     await this.deps.writeSettings(s)
     return this.settings()
   }
@@ -134,6 +226,154 @@ export class VideoService {
     return this.running.has(shotId)
   }
 
+  /** A shot's photo from the project, and its folder's notes (empty for a scene reference picture). Null data when it can't be read. */
+  private async readPhoto(root: string, referencesDir: string, ref: string, side: number): Promise<{ data: Buffer | null; key: string; notes: string }> {
+    const { kind, group, file } = splitRef(ref)
+    const dir = kind === 'references' ? referencesDir : path.join(root, 'Photos', kind === 'characters' ? 'Characters' : 'Locations', path.basename(group))
+    const data = await fs.readFile(path.join(dir, path.basename(file))).catch(() => null)
+    const key = kind === 'references' ? '' : `${kind === 'characters' ? 'Characters' : 'Locations'}/${group}`
+    const notes = key ? (await fs.readFile(path.join(dir, 'notes.md'), 'utf8').catch(() => '')).slice(0, NOTE_LIMIT) : ''
+    return { data: data && this.deps.shrinkImage(data, side), key, notes }
+  }
+
+  /** The picked generator on fal.ai: its settings, what each photo is for, and the values the user set. */
+  private async falShot(shot: Shot, s: StoredVideoSettings): Promise<FalShot> {
+    if (!shot.falModel || !this.deps.falModels) throw new Error('Pick a generator for this shot first')
+    const id = shot.falModel
+    const spec = await this.deps.falModels.spec(id)
+    const model = await this.deps.falModels.model(id)
+    const values: FalValues = { ...s.falDefaults?.[id], ...shot.falSettings?.[id] }
+    const audio = falRoles(spec).audio
+    return {
+      id,
+      spec,
+      name: model?.name ?? id,
+      plan: falPhotos(spec, {
+        refPhotos: (shot.refPhotos ?? []).filter((r) => REF_PHOTO.test(r)),
+        firstFrame: shot.firstFrame && REF_PHOTO.test(shot.firstFrame) ? shot.firstFrame : undefined,
+        lastFrame: shot.lastFrame && REF_PHOTO.test(shot.lastFrame) ? shot.lastFrame : undefined
+      }),
+      values,
+      // Without a switch for it, fal's description says whether the generator makes sound.
+      sound: audio ? values[audio.key] === true : /\b(audio|sound|dialogue)\b/i.test(model?.about ?? '')
+    }
+  }
+
+  /** The user's settings for an endpoint with every file in them on fal's storage. */
+  private async uploadExtras(root: string, referencesDir: string, spec: FalSpec, values: FalValues, key: string, signal: AbortSignal): Promise<FalValues> {
+    return mapFalMedia(spec, falExtras(spec, values), async (ref) => {
+      if (/^https:\/\//.test(ref)) return ref
+      if (REF_PHOTO.test(ref)) {
+        const { data } = await this.readPhoto(root, referencesDir, ref, 1920)
+        if (!data) throw new Error(`Could not read the photo ${ref}. It may have been moved or deleted.`)
+        return falUpload(this.deps.fetch, key, { name: 'picture.jpg', mime: 'image/jpeg', data }, signal)
+      }
+      if (!MEDIA_REF.test(ref)) throw new Error(`${ref} is not a file of this project`)
+      const file = path.join(root, 'Media', path.basename(ref))
+      const data = await fs.readFile(file).catch(() => null)
+      if (!data) throw new Error(`Could not read ${ref}. It may have been moved or deleted.`)
+      const ext = path.extname(file).toLowerCase()
+      return falUpload(this.deps.fetch, key, { name: `file${ext}`, mime: MEDIA_MIME[ext] ?? 'application/octet-stream', data }, signal)
+    })
+  }
+
+  /** Has the agent write the shot's prompt (or rewrite the one it has) the way the shot's generator likes. Saves nothing. */
+  async writePrompt(root: string, sceneId: string, shotId: string): Promise<{ prompt: string; promptFor: PromptWrittenFor }> {
+    if (!this.deps.ask) throw new Error('No agent is set up to write prompts')
+    if (this.writing.has(shotId)) throw new Error('This prompt is already being written')
+    const ctrl = new AbortController()
+    this.writing.set(shotId, ctrl)
+    let late = false
+    const timer = setTimeout(() => ((late = true), ctrl.abort()), PROMPT_TIMEOUT_MS)
+    try {
+      const { shot, referencesDir } = await this.deps.shot(root, sceneId, shotId)
+      if (!shot.description.trim() && !shot.quote?.trim() && !shot.prompt?.trim())
+        throw new Error('Say what happens in the shot first, in its description or as a rough prompt')
+      const model: VideoModel = shot.videoModel ?? 'seedance'
+      const s = await this.deps.readSettings()
+      const guide = promptGuideId(model, s.seedanceTier, shot.falModel)
+      const fal = model === 'fal' ? await this.falShot(shot, s) : null
+      const { refs, first, last } = fal ? falPicks(fal.plan) : shotPhotos(model, shot)
+      const notes: Record<string, string> = {}
+      const images: { mime: string; data: string }[] = []
+      const pictures: string[] = []
+      const sees = this.deps.seesPictures?.() ?? true
+      // LTX has no photo list; its first and last frames are what it sees.
+      const all = refs.length ? refs : [...new Set([first, last].filter((r): r is string => !!r))]
+      for (const [i, ref] of all.entries()) {
+        const photo = await this.readPhoto(root, referencesDir, ref, PROMPT_PICTURE_SIDE)
+        if (photo.key) notes[photo.key] = photo.notes
+        if (!photo.data || !sees || images.length >= PROMPT_PICTURES) continue
+        images.push({ mime: 'image/jpeg', data: photo.data.toString('base64') })
+        const { kind, group } = splitRef(ref)
+        const role = [ref === first && 'the first frame', ref === last && 'the last frame'].filter(Boolean).join(' and ')
+        // The number the prompt calls it by: on fal.ai only plain references have one.
+        const n = fal ? fal.plan.refs.indexOf(ref) + 1 : refs.length ? i + 1 : 0
+        pictures.push(
+          [n ? (fal ? falFileName(fal.spec, 'image', n) : `Image ${n}`) : '', kind === 'references' ? 'a scene reference' : group, role]
+            .filter(Boolean)
+            .join(', ')
+        )
+      }
+      // One entry per generator, so a new one has to say. LTX always makes sound with the picture.
+      const own = (id: string, key: string, set: boolean | undefined): boolean => {
+        const v = shot.falSettings?.[id]?.[key] ?? s.falDefaults?.[id]?.[key]
+        return typeof v === 'boolean' ? v : !!set
+      }
+      const sound: Record<VideoModel, boolean> = {
+        seedance: own(SEEDANCE_ENDPOINTS[s.seedanceTier ?? 'standard'], 'generate_audio', s.seedanceAudio),
+        wan: own(WAN_ENDPOINT, 'audio', s.wanAudio),
+        ltx: true,
+        fal: !!fal && fal.sound
+      }
+      const scene = await this.deps.scene?.(root, sceneId)
+      const { system, text } = promptRequest({
+        model,
+        tier: s.seedanceTier,
+        shot,
+        seconds: fal ? falSeconds(fal.spec, shot.length, fal.values) : clipSeconds(model, shot.length),
+        audio: sound[model],
+        refs,
+        first,
+        last,
+        notes,
+        sceneTitle: scene?.title,
+        sceneText: scene?.text,
+        pictures,
+        fal: fal
+          ? {
+              id: fal.id,
+              name: fal.name,
+              info: falInfo(fal, fal.spec),
+              promptHelp: falRoles(fal.spec).prompt?.help,
+              key: composeFalPrompt(fal.spec, {
+                prompt: '',
+                plan: fal.plan,
+                notes,
+                video: !withoutGuide('fal', shot, falInfo(fal, fal.spec)),
+                first: shot.firstFrame,
+                last: shot.lastFrame
+              }).trim()
+            }
+          : undefined
+      })
+      const prompt = cleanPrompt(await this.deps.ask(system, text, images, ctrl.signal))
+      if (!prompt) throw new Error(`The agent sent back no prompt for ${PROMPT_GUIDES[guide].name}. Try again.`)
+      return { prompt, promptFor: writtenFor(guide) }
+    } catch (e) {
+      if (late) throw new Error('The agent took too long. Try again.')
+      if (ctrl.signal.aborted) throw new Error('Cancelled')
+      throw e
+    } finally {
+      clearTimeout(timer)
+      this.writing.delete(shotId)
+    }
+  }
+
+  cancelPrompt(shotId: string): void {
+    this.writing.get(shotId)?.abort()
+  }
+
   /** Renders the guide, sends prompt, guide and photos to the shot's model, and files the clip as a take. */
   async generate(root: string, sceneId: string, shotId: string): Promise<unknown> {
     if (this.running.has(shotId)) throw new Error('This shot is already being generated')
@@ -143,6 +383,7 @@ export class VideoService {
     try {
       const { shot, label, referencesDir } = await this.deps.shot(root, sceneId, shotId)
       const model: VideoModel = shot.videoModel ?? 'seedance'
+      if (model === 'fal') return await this.generateOnFal(root, sceneId, shotId, { shot, label, referencesDir }, ctrl.signal, status)
       const info = VIDEO_MODEL_INFO[model]
       if (!shot.prompt?.trim()) throw new Error('Write a prompt for this shot first')
       // LTX "No guide", or a Seedance shot with no camera: no guide video, just the photos and prompt.
@@ -176,16 +417,10 @@ export class VideoService {
       // Seedance's reference photos go at 1280 px. LTX's first and last frames become frames of the clip, so they
       // go at the output size: shrinking them to 1280 left a 1080p clip with only 720p worth of starting detail.
       const load = async (ref: string, name: string, side = 1280): Promise<MediaFile> => {
-        const { kind, group, file } = splitRef(ref)
-        const dir = kind === 'references' ? referencesDir : path.join(root, 'Photos', kind === 'characters' ? 'Characters' : 'Locations', path.basename(group))
-        const data = await fs.readFile(path.join(dir, path.basename(file))).catch(() => null)
-        const small = data && this.deps.shrinkImage(data, side)
-        if (!small) throw new Error(`Could not read the photo ${ref}. It may have been moved or deleted.`)
-        if (kind !== 'references') {
-          const key = `${kind === 'characters' ? 'Characters' : 'Locations'}/${group}`
-          if (!(key in notes)) notes[key] = (await fs.readFile(path.join(dir, 'notes.md'), 'utf8').catch(() => '')).slice(0, NOTE_LIMIT)
-        }
-        return { name, mime: 'image/jpeg', data: small }
+        const photo = await this.readPhoto(root, referencesDir, ref, side)
+        if (!photo.data) throw new Error(`Could not read the photo ${ref}. It may have been moved or deleted.`)
+        if (photo.key) notes[photo.key] = photo.notes
+        return { name, mime: 'image/jpeg', data: photo.data }
       }
       const images: MediaFile[] = []
       for (const ref of refs) images.push(await load(ref, `${images.length + 1}.jpg`))
@@ -202,6 +437,13 @@ export class VideoService {
       }
       const prompt = composePrompt({ prompt: shot.prompt, model, refs, notes, first, last, video: !!video })
       const guideStrength = model === 'ltx' ? GUIDE_FOLLOW_INFO[shot.guideFollow ?? 'layout'].strength : undefined
+      // Seedance and Wan on fal.ai take the rest of their settings from the shot too.
+      const endpoint = model === 'wan' ? WAN_ENDPOINT : model === 'seedance' && !viaAivideoapi ? SEEDANCE_ENDPOINTS[s.seedanceTier ?? 'standard'] : null
+      const values = endpoint ? { ...s.falDefaults?.[endpoint], ...shot.falSettings?.[endpoint] } : {}
+      const extra =
+        endpoint && Object.keys(values).length && this.deps.falModels
+          ? await this.uploadExtras(root, referencesDir, await this.deps.falModels.spec(endpoint), values, this.deps.decrypt(s.falKey!), ctrl.signal)
+          : undefined
       const job = {
         prompt,
         video,
@@ -217,9 +459,6 @@ export class VideoService {
         pollMs: this.deps.pollMs
       }
 
-      // Every clip is also kept in <Project>/Generated with its prompt, whatever happens to the take later.
-      const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
-      const archive = path.join(root, 'Generated', `${stamp} ${label} ${model}`)
       const record = {
         shot: label,
         shot_id: shotId,
@@ -227,64 +466,174 @@ export class VideoService {
         ...(model === 'seedance' ? { service: viaAivideoapi ? 'aivideoapi.ai' : 'fal.ai' } : {}),
         ...(model === 'wan' ? { service: 'fal.ai', resolution: s.wanResolution ?? WAN_DEFAULT_RESOLUTION } : {}),
         prompt: shot.prompt.trim(),
+        prompt_guide: shot.promptFor ?? null,
         sent_prompt: prompt,
         photos: refs,
         first_frame: first ?? null,
         last_frame: last ?? null,
         ...(model === 'ltx' ? { guide_follow: shot.guideFollow ?? 'layout', guide_strength: guideStrength, walking_figure: pose ? shot.walker : null } : {}),
         seconds: job.seconds,
+        ...(extra ? { settings: values } : {}),
         started_at: new Date().toISOString()
       }
-      const keep = async (extra: Record<string, unknown>): Promise<void> => {
-        await fs.mkdir(path.dirname(archive), { recursive: true })
-        await fs.writeFile(`${archive}.json`, JSON.stringify({ ...record, ...extra }, null, 2))
-      }
 
-      let result: Awaited<ReturnType<typeof generateSeedance>>
-      try {
-        result =
-          model === 'seedance'
-            ? viaAivideoapi
-              ? await generateSeedanceAivideoapi(this.deps.fetch, job, {
-                  key: this.deps.decrypt(s.aivideoapiKey!),
-                  falKey: this.deps.decrypt(s.falKey!),
-                  tier: s.seedanceTier,
-                  audio: s.seedanceAudio
-                })
-              : await generateSeedance(this.deps.fetch, job, { key: this.deps.decrypt(s.falKey!), tier: s.seedanceTier, audio: s.seedanceAudio })
-            : model === 'wan'
-              ? await generateWan(this.deps.fetch, job, { key: this.deps.decrypt(s.falKey!), resolution: s.wanResolution, audio: s.wanAudio })
-              : await generateLtx(this.deps.fetch, job, {
-                  key: this.deps.decrypt(s.runpodKey!),
-                  endpointId: s.runpodEndpoint!,
-                  size: LTX_SIZE_PX[s.ltxSize ?? '720p']
-                })
-      } catch (e) {
-        // A clip the service made but that could not be downloaded: keep its address so it can be fetched by hand.
-        const url = (e as { url?: string }).url
-        if (url) await keep({ error: e instanceof Error ? e.message : String(e), video_url: url }).catch(() => undefined)
-        throw url ? new Error(`${e instanceof Error ? e.message : String(e)}. Its address is saved in the project's Generated folder.`) : e
-      }
+      const run = async (): Promise<GenerateResult> =>
+        model === 'seedance'
+          ? viaAivideoapi
+            ? await generateSeedanceAivideoapi(this.deps.fetch, job, {
+                key: this.deps.decrypt(s.aivideoapiKey!),
+                falKey: this.deps.decrypt(s.falKey!),
+                tier: s.seedanceTier,
+                audio: s.seedanceAudio
+              })
+            : await generateSeedance(this.deps.fetch, job, { key: this.deps.decrypt(s.falKey!), tier: s.seedanceTier, audio: s.seedanceAudio, extra })
+          : model === 'wan'
+            ? await generateWan(this.deps.fetch, job, { key: this.deps.decrypt(s.falKey!), resolution: s.wanResolution, audio: s.wanAudio, extra })
+            : await generateLtx(this.deps.fetch, job, {
+                key: this.deps.decrypt(s.runpodKey!),
+                endpointId: s.runpodEndpoint!,
+                size: LTX_SIZE_PX[s.ltxSize ?? '720p']
+              })
 
-      await fs.mkdir(path.dirname(archive), { recursive: true })
-      await fs.writeFile(`${archive}.mp4`, result.video)
-      await keep({ job_id: result.jobId, seed: result.seed ?? null, file: path.basename(`${archive}.mp4`) })
-
-      const tmp = this.deps.tempFile('mp4')
-      await fs.mkdir(path.dirname(tmp), { recursive: true })
-      await fs.copyFile(`${archive}.mp4`, tmp)
-      status('Adding the clip to the takes')
-      try {
-        return await this.deps.addTake(root, sceneId, { shotId, label, engine, prompt: shot.prompt.trim() }, tmp)
-      } finally {
-        await fs.rm(tmp, { force: true }).catch(() => undefined)
-      }
+      return await this.fileClip(root, sceneId, { shotId, label, engine, prompt: shot.prompt.trim() }, model, record, run, status)
     } catch (e) {
       if (ctrl.signal.aborted) throw new Error('Cancelled')
       throw e
     } finally {
       this.running.delete(shotId)
       this.deps.progress({ sceneId, shotId, text: '' })
+    }
+  }
+
+  /** Any generator picked from fal.ai's list: its request is built from its own settings (shared/fal.ts). */
+  private async generateOnFal(
+    root: string,
+    sceneId: string,
+    shotId: string,
+    { shot, label, referencesDir }: { shot: Shot; label: string; referencesDir: string },
+    signal: AbortSignal,
+    status: (text: string) => void
+  ): Promise<unknown> {
+    const s = await this.deps.readSettings()
+    if (!s.falKey) throw new Error('Add your fal.ai API key in Video settings first')
+    const { id, spec, name, plan, values } = await this.falShot(shot, s)
+    const guide = !withoutGuide('fal', shot, falInfo({ name }, spec))
+    const missing = falMissing(spec, { plan, prompt: shot.prompt, guide, values })
+    if (missing) throw new Error(missing)
+
+    // Every photo is read and the prompt checked before Blender renders or anything is uploaded.
+    const notes: Record<string, string> = {}
+    const size = parseInt(String(values.resolution ?? spec.fields.find((f) => f.key === 'resolution')?.default ?? ''), 10)
+    // Frames become part of the clip, so they go at its size; references are only looked at.
+    const frameSide = Math.min(2560, Math.max(1280, Math.round(((size >= 100 ? size : size === 4 ? 2160 : 720) * 16) / 9)))
+    const read = async (ref: string, side: number): Promise<Buffer> => {
+      const photo = await this.readPhoto(root, referencesDir, ref, side)
+      if (!photo.data) throw new Error(`Could not read the photo ${ref}. It may have been moved or deleted.`)
+      if (photo.key) notes[photo.key] = photo.notes
+      return photo.data
+    }
+    const photos = new Map<string, Buffer>()
+    for (const ref of falPicks(plan).refs) photos.set(ref, await read(ref, ref === plan.first || ref === plan.last ? frameSide : 1280))
+
+    const limit = falRoles(spec).prompt?.maxLength ?? Infinity
+    const write = (withNotes: boolean): string =>
+      composeFalPrompt(spec, { prompt: shot.prompt ?? '', plan, notes: withNotes ? notes : {}, video: guide, first: shot.firstFrame, last: shot.lastFrame })
+    const scenes = usesScenes(spec, values)
+    let prompt = write(true)
+    if (prompt.length > limit) prompt = write(false)
+    if (prompt.length > limit && !scenes)
+      throw new Error(`${name} takes prompts of at most ${limit} characters; this one is ${prompt.length} with the lines about its photos. Shorten it.`)
+
+    const key = this.deps.decrypt(s.falKey)
+    let video: string | undefined
+    if (guide) {
+      status('Rendering the guide video in Blender')
+      const file = await this.deps.guideVideo(root, sceneId, shotId)
+      if (signal.aborted) throw new Error('Cancelled')
+      status('Uploading the guide video')
+      video = await falUpload(this.deps.fetch, key, { name: `${label}_guide.mp4`, mime: 'video/mp4', data: await fs.readFile(file) }, signal)
+    }
+    const urls = new Map<string, string>()
+    for (const [ref, data] of photos) {
+      status(`Uploading photo ${urls.size + 1} of ${photos.size}`)
+      urls.set(ref, await falUpload(this.deps.fetch, key, { name: `${urls.size + 1}.jpg`, mime: 'image/jpeg', data }, signal))
+    }
+    const url = (ref: string): string => urls.get(ref)!
+    const extras = await this.uploadExtras(root, referencesDir, spec, values, key, signal)
+    const input = falInput(spec, {
+      prompt,
+      plan,
+      files: {
+        first: plan.first && url(plan.first),
+        last: plan.last && url(plan.last),
+        refs: plan.refs.map(url),
+        elements: plan.elements.map((e) => ({ name: e.name, photos: e.photos.map(url) })),
+        video
+      },
+      length: shot.length,
+      extras
+    })
+    const record = {
+      shot: label,
+      shot_id: shotId,
+      model: name,
+      service: 'fal.ai',
+      endpoint: id,
+      prompt: shot.prompt?.trim() ?? '',
+      prompt_guide: shot.promptFor ?? null,
+      sent_prompt: scenes ? null : prompt,
+      photos: falPicks(plan).refs,
+      first_frame: plan.first ?? null,
+      last_frame: plan.last ?? null,
+      guide_video: guide,
+      seconds: falSeconds(spec, shot.length, values),
+      settings: values,
+      request: input,
+      started_at: new Date().toISOString()
+    }
+    const run = (): Promise<GenerateResult> => generateFal(this.deps.fetch, key, id, input, { signal, onStatus: status, pollMs: this.deps.pollMs }, name)
+    // A clip made from scenes has its prompts there.
+    const words = shot.prompt?.trim() || shot.description
+    return this.fileClip(root, sceneId, { shotId, label, engine: name, prompt: words }, name.toLowerCase().replace(/[^a-z0-9.]+/g, '-'), record, run, status)
+  }
+
+  /** Makes the clip, keeps it in <Project>/Generated with how it was made, whatever happens to the take later, and files the take. */
+  private async fileClip(
+    root: string,
+    sceneId: string,
+    take: { shotId: string; label: string; engine: string; prompt: string },
+    slug: string,
+    record: Record<string, unknown>,
+    run: () => Promise<GenerateResult>,
+    status: (text: string) => void
+  ): Promise<unknown> {
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
+    const archive = path.join(root, 'Generated', `${stamp} ${take.label} ${slug}`)
+    const keep = async (more: Record<string, unknown>): Promise<void> => {
+      await fs.mkdir(path.dirname(archive), { recursive: true })
+      await fs.writeFile(`${archive}.json`, JSON.stringify({ ...record, ...more }, null, 2))
+    }
+    let result: GenerateResult
+    try {
+      result = await run()
+    } catch (e) {
+      // A clip the service made but that could not be downloaded: keep its address so it can be fetched by hand.
+      const url = (e as { url?: string }).url
+      if (url) await keep({ error: e instanceof Error ? e.message : String(e), video_url: url }).catch(() => undefined)
+      throw url ? new Error(`${e instanceof Error ? e.message : String(e)}. Its address is saved in the project's Generated folder.`) : e
+    }
+    await fs.mkdir(path.dirname(archive), { recursive: true })
+    await fs.writeFile(`${archive}.mp4`, result.video)
+    await keep({ job_id: result.jobId, seed: result.seed ?? null, file: path.basename(`${archive}.mp4`) })
+
+    const tmp = this.deps.tempFile('mp4')
+    await fs.mkdir(path.dirname(tmp), { recursive: true })
+    await fs.copyFile(`${archive}.mp4`, tmp)
+    status('Adding the clip to the takes')
+    try {
+      return await this.deps.addTake(root, sceneId, take, tmp)
+    } finally {
+      await fs.rm(tmp, { force: true }).catch(() => undefined)
     }
   }
 }

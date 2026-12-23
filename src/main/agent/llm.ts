@@ -116,6 +116,9 @@ class AnthropicConversation extends Conversation {
   }
 }
 
+const imageParts = (images: { mime: string; data: string }[]): OpenAI.Chat.ChatCompletionContentPartImage[] =>
+  images.map((im) => ({ type: 'image_url', image_url: { url: `data:${im.mime};base64,${im.data}` } }))
+
 /** OpenAI, Google Gemini (through its OpenAI-compatible endpoint) and local servers. */
 class OpenAIConversation extends Conversation {
   private client: OpenAI
@@ -127,12 +130,8 @@ class OpenAIConversation extends Conversation {
     this.client = new OpenAI({ apiKey: cfg.apiKey || 'not-needed', baseURL: base })
   }
 
-  private static imageParts(images: { mime: string; data: string }[]): OpenAI.Chat.ChatCompletionContentPartImage[] {
-    return images.map((im) => ({ type: 'image_url', image_url: { url: `data:${im.mime};base64,${im.data}` } }))
-  }
-
   async send(text: string, images: { mime: string; data: string }[], runTool: RunTool, ev: TurnEvents, signal: AbortSignal): Promise<void> {
-    this.messages.push({ role: 'user', content: images.length ? [...OpenAIConversation.imageParts(images), { type: 'text', text }] : text })
+    this.messages.push({ role: 'user', content: images.length ? [...imageParts(images), { type: 'text', text }] : text })
     const tools: OpenAI.Chat.ChatCompletionTool[] = TOOL_DEFS.map((t) => ({
       type: 'function',
       function: { name: t.name, description: t.description, parameters: t.input_schema as unknown as Record<string, unknown> }
@@ -166,10 +165,52 @@ class OpenAIConversation extends Conversation {
         this.messages.push({ role: 'tool', tool_call_id: call.id, content: (r.isError ? 'Error: ' : '') + r.text + (r.images?.length ? ' (picture attached in the next message)' : '') })
       }
       // Tool messages carry text only, so pictures follow as a user message.
-      if (pictures.length) this.messages.push({ role: 'user', content: [{ type: 'text', text: 'Pictures from the tool results:' }, ...OpenAIConversation.imageParts(pictures)] })
+      if (pictures.length) this.messages.push({ role: 'user', content: [{ type: 'text', text: 'Pictures from the tool results:' }, ...imageParts(pictures)] })
     }
     ev.part({ type: 'text', text: '(Stopped after many tool steps. Ask me to carry on if needed.)' })
   }
+}
+
+/** One question and its answer in text, without tools. */
+export async function completeText(cfg: LlmConfig, system: string, text: string, images: { mime: string; data: string }[], signal: AbortSignal): Promise<string> {
+  if (cfg.provider === 'anthropic') {
+    const res = await new Anthropic({ apiKey: cfg.apiKey }).beta.messages.create(
+      {
+        model: cfg.model,
+        max_tokens: 16000,
+        system,
+        messages: [
+          {
+            role: 'user',
+            content: [
+              ...images.map((im) => ({ type: 'image' as const, source: { type: 'base64' as const, media_type: im.mime as 'image/png', data: im.data } })),
+              { type: 'text' as const, text }
+            ]
+          }
+        ],
+        ...(FALLBACK_MODELS.has(cfg.model) ? { betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' as const } : {})
+      },
+      { signal }
+    )
+    if (res.stop_reason === 'refusal') throw new Error('The model declined this request')
+    if (res.stop_reason === 'max_tokens') throw new Error('The answer was cut off at its length limit')
+    return res.content.map((b) => (b.type === 'text' ? b.text : '')).join('')
+  }
+  const client = new OpenAI({ apiKey: cfg.apiKey || 'not-needed', baseURL: cfg.baseURL || PROVIDERS[cfg.provider].baseURL || undefined })
+  const res = await client.chat.completions.create(
+    {
+      model: cfg.model,
+      messages: [
+        { role: 'system', content: system },
+        { role: 'user', content: images.length ? [...imageParts(images), { type: 'text', text }] : text }
+      ]
+    },
+    { signal }
+  )
+  const choice = res.choices[0]
+  if (choice?.message.refusal) throw new Error(`The model declined this request: ${choice.message.refusal}`)
+  if (choice?.finish_reason === 'length') throw new Error('The answer was cut off at its length limit')
+  return choice?.message.content ?? ''
 }
 
 /** Models the provider offers, newest first where the API says. */

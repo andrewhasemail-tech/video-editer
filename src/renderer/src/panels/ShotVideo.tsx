@@ -7,11 +7,12 @@ import {
   GUIDE_FOLLOW_INFO,
   LTX_SIZES,
   LTX_SIZE_PX,
+  SEEDANCE_ENDPOINTS,
   SEEDANCE_TIERS,
   SEEDANCE_TIER_NAME,
-  VIDEO_MODELS,
   VIDEO_MODEL_INFO,
   WAN_DEFAULT_RESOLUTION,
+  WAN_ENDPOINT,
   WAN_PRICE,
   WAN_RESOLUTIONS,
   clipSeconds,
@@ -22,7 +23,6 @@ import {
   placePhoto,
   shotPhotos,
   shotReferences,
-  starterPrompt,
   withoutGuide,
   type GuideFollow,
   type PhotoPlace,
@@ -30,8 +30,27 @@ import {
   type SeedanceService,
   type SeedanceTier,
   type WanResolution,
-  type VideoModel
+  type VideoModel,
+  type VideoModelInfo
 } from '../../../shared/video'
+import { PROMPT_GUIDES, promptGuideId, promptMismatch, promptModelName, quickDraft, writtenFor, type PromptWrittenFor } from '../../../shared/promptGuides'
+import {
+  falAppDefaults,
+  falFileName,
+  falInfo,
+  falMissing,
+  falPhotoCount,
+  falPhotos,
+  falRoles,
+  falSeconds,
+  usesScenes,
+  type FalCatalog,
+  type FalModel,
+  type FalSpec,
+  type FalValues
+} from '../../../shared/fal'
+import { FalPicker } from './FalPicker'
+import { FalSettings } from './FalSettings'
 import { PhotoPlaceMenu } from './PhotoPlaceMenu'
 
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e)).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
@@ -59,9 +78,57 @@ export function ShotVideo({ root, sceneId, shot, label, edit, flush, onTake, bus
   const [progress, setProgress] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [done, setDone] = useState<string | null>(null)
+  const [writing, setWriting] = useState(false)
+  const [promptError, setPromptError] = useState<string | null>(null)
+  /** The prompt before the last rewrite, and the rewrite itself: Undo goes once the prompt is edited again. */
+  const [before, setBefore] = useState<{ prompt?: string; promptFor?: PromptWrittenFor; now: string } | null>(null)
   const model: VideoModel = shot.videoModel ?? 'seedance'
-  const info = VIDEO_MODEL_INFO[model]
   const refs = shotReferences(shot)
+  const [catalog, setCatalog] = useState<FalCatalog | null>(null)
+  const [refreshing, setRefreshing] = useState(false)
+  const [spec, setSpec] = useState<FalSpec | null>(null)
+  const [specError, setSpecError] = useState<string | null>(null)
+  // Seedance and Wan are set up by the app, but on fal.ai they have the same kind of settings as the rest.
+  const endpoint =
+    model === 'fal'
+      ? (shot.falModel ?? null)
+      : model === 'wan'
+        ? WAN_ENDPOINT
+        : model === 'seedance' && settings?.seedanceService === 'fal'
+          ? SEEDANCE_ENDPOINTS[settings.seedanceTier]
+          : null
+  const picked = catalog?.models.find((m) => m.id === endpoint)
+  // The settings of the generator before this one must not show while the new one's are read.
+  const falSpec = spec && spec.id === endpoint ? spec : null
+  const falName = picked?.name ?? shot.falModel ?? VIDEO_MODEL_INFO.fal.name
+  const info: VideoModelInfo =
+    model !== 'fal' ? VIDEO_MODEL_INFO[model] : falSpec ? falInfo({ name: falName }, falSpec) : { ...VIDEO_MODEL_INFO.fal, name: falName }
+  const kept: FalValues = (endpoint && settings?.falDefaults[endpoint]) || {}
+  const own: FalValues = (endpoint && shot.falSettings?.[endpoint]) || {}
+  const values = { ...kept, ...own }
+  const plan = model === 'fal' && falSpec ? falPhotos(falSpec, shot) : null
+
+  const readCatalog = (refresh = false): void => {
+    setRefreshing(true)
+    window.storyframe
+      .falModels(refresh)
+      .then(setCatalog, () => undefined)
+      .finally(() => setRefreshing(false))
+  }
+  useEffect(() => readCatalog(), [])
+  const readSpec = (id: string | null): (() => void) => {
+    let gone = false
+    setSpecError(null)
+    if (id)
+      window.storyframe.falSpec(id).then(
+        (s) => !gone && setSpec(s),
+        (e) => !gone && setSpecError(errText(e))
+      )
+    return () => {
+      gone = true
+    }
+  }
+  useEffect(() => readSpec(endpoint), [endpoint])
 
   useEffect(() => {
     window.storyframe.videoSettings().then(setSettings, () => undefined)
@@ -85,48 +152,113 @@ export function ShotVideo({ root, sceneId, shot, label, edit, flush, onTake, bus
 
   const viaAivideoapi = settings?.seedanceService === 'aivideoapi'
   // LTX "No guide", or Seedance with no camera: no guide video, the clip comes from the photos and prompt.
-  const noGuide = withoutGuide(model, shot)
+  const noGuide = withoutGuide(model, shot, info)
   const ready =
-    model === 'wan'
+    model === 'wan' || model === 'fal'
       ? settings?.hasFalKey
       : model === 'seedance'
         ? settings?.hasFalKey && (!viaAivideoapi || settings?.hasAivideoapiKey)
         : settings?.hasRunpodKey && !!settings?.runpodEndpoint
   const modelName = model === 'seedance' ? SEEDANCE_TIER_NAME[settings?.seedanceTier ?? 'standard'] : info.name
   const serviceName = model === 'seedance' && viaAivideoapi ? 'aivideoapi.ai' : info.service
-  const seconds = clipSeconds(model, shot.length)
+  const seconds =
+    model === 'fal'
+      ? falSpec
+        ? falSeconds(falSpec, shot.length, values)
+        : shot.length
+      : parseFloat(String(values.duration ?? '')) || clipSeconds(model, shot.length)
   const cost = estimateCost(model, seconds, {
     service: settings?.seedanceService,
     tier: settings?.seedanceTier,
     ltxSize: settings?.ltxSize,
     noVideo: noGuide,
-    wanResolution: settings?.wanResolution
+    wanResolution: WAN_RESOLUTIONS.find((r) => r === values.resolution) ?? settings?.wanResolution
   })
   // Small people lose their legs in AI video: warn when the walking figure is under about 120 px tall.
   const outHeight =
-    model === 'ltx' ? LTX_SIZE_PX[settings?.ltxSize ?? '720p'].height : model === 'wan' ? parseInt(settings?.wanResolution ?? WAN_DEFAULT_RESOLUTION, 10) : 720
+    model === 'ltx'
+      ? LTX_SIZE_PX[settings?.ltxSize ?? '720p'].height
+      : (/^\d{3,4}(?=p)/.exec(String(values.resolution ?? (model === 'wan' ? settings?.wanResolution : '')))?.map(Number)[0] ??
+        (model === 'wan' ? parseInt(WAN_DEFAULT_RESOLUTION, 10) : 720))
   const sizeWarning = shot.walker && shot.camera ? figureSizeWarning(shot.walker, shot.camera, outHeight, shot.length) : null
   // Why Generate is greyed out, shown beside it (not only on hover).
   const blockedBy = busy
     ? 'Wait for the render or export that is running for this scene.'
-    : !shot.camera && !noGuide
-      ? model === 'ltx'
-        ? 'Set the camera in the 3D preview first (it becomes the guide video), or pick "No guide" under Follow the guide.'
-        : `Set the camera in the 3D preview first: ${info.name} follows its move (the guide video).`
-      : info.references && noGuide && !shotPhotos(model, shot).refs.length
-        ? `Without the Blender camera move, ${info.name} needs a first frame or photo to work from.`
-        : !shot.prompt?.trim()
-          ? 'Write a prompt first.'
-          : !ready
-            ? settings
-              ? `Add your ${serviceName} key in Video settings first.`
-              : 'Loading Video settings…'
-            : null
+    : model === 'fal'
+      ? specError
+        ? 'This generator’s settings could not be read.'
+        : !falSpec || !plan
+          ? 'Reading the generator’s settings…'
+          : (falMissing(falSpec, { plan, prompt: shot.prompt, guide: !noGuide, values }) ??
+            (ready ? null : settings ? 'Add your fal.ai key in Video settings first.' : 'Loading Video settings…'))
+      : !shot.camera && !noGuide
+        ? model === 'ltx'
+          ? 'Set the camera in the 3D preview first (it becomes the guide video), or pick "No guide" under Follow the guide.'
+          : `Set the camera in the 3D preview first: ${info.name} follows its move (the guide video).`
+        : info.references && noGuide && !shotPhotos(model, shot).refs.length
+          ? `Without the Blender camera move, ${info.name} needs a first frame or photo to work from.`
+          : !shot.prompt?.trim()
+            ? 'Write a prompt first.'
+            : !ready
+              ? settings
+                ? `Add your ${serviceName} key in Video settings first.`
+                : 'Loading Video settings…'
+              : null
   const moveWarning = noGuide ? null : missingMoveWarning(shot)
-  const costText = cost.low === cost.high ? `about ${money(cost.low)}` : `about ${money(cost.low)} to ${money(cost.high)}`
+  // Seedance's estimate is for 720p; for other sizes, and every other generator, fal.ai's own price is shown.
+  const byFal = model === 'fal' || (model === 'seedance' && !!endpoint && values.resolution !== undefined && values.resolution !== '720p')
+  const costText = byFal
+    ? picked?.price
+      ? 'priced by fal.ai as shown in the settings'
+      : 'priced on its fal.ai page'
+    : cost.low === cost.high
+      ? `about ${money(cost.low)}`
+      : `about ${money(cost.low)} to ${money(cost.high)}`
 
   const place = (ref: string, to: PhotoPlace | null): void => edit(placePhoto(shot, ref, to))
   const toggle = (ref: string): void => place(ref, photoPlace(shot, ref) ? null : refs.length + 1)
+
+  const guideId = promptGuideId(model, settings?.seedanceTier, shot.falModel)
+  const guide = PROMPT_GUIDES[guideId]
+  const promptName = promptModelName(model, settings?.seedanceTier, falName)
+  const mismatch = settings ? promptMismatch(shot, guideId) : null
+  const hasPrompt = !!shot.prompt?.trim()
+  const setPrompt = (next: { prompt: string; promptFor: PromptWrittenFor }): void => {
+    setBefore(hasPrompt ? { prompt: shot.prompt, promptFor: shot.promptFor, now: next.prompt } : null)
+    edit(next)
+  }
+  const writePrompt = async (): Promise<void> => {
+    setPromptError(null)
+    setWriting(true)
+    try {
+      await flush()
+      setPrompt(await window.storyframe.videoWritePrompt(root, sceneId, shot.id))
+    } catch (e) {
+      const msg = errText(e)
+      if (msg !== 'Cancelled') setPromptError(msg)
+    } finally {
+      setWriting(false)
+    }
+  }
+  const draft = (): void => {
+    const notes = Object.fromEntries([
+      ...(lib?.characters ?? []).map((g) => [`Characters/${g.name}`, g.notes]),
+      ...(lib?.locations ?? []).map((g) => [`Locations/${g.name}`, g.notes])
+    ])
+    const photos = [shot.firstFrame, ...refs, shot.lastFrame].filter((r): r is string => !!r)
+    setPromptError(null)
+    setPrompt({
+      prompt: quickDraft({
+        model,
+        tier: settings?.seedanceTier,
+        shot,
+        refs: photos,
+        notes,
+        fal: model === 'fal' && shot.falModel ? { id: shot.falModel, name: falName, info } : undefined
+      }),
+      promptFor: writtenFor(guideId)
+    })
+  }
 
   const generate = async (): Promise<void> => {
     setError(null)
@@ -145,11 +277,11 @@ export function ShotVideo({ root, sceneId, shot, label, edit, flush, onTake, bus
   }
 
   // A generator without a reference list (LTX) falls back to reference 1 when no first frame is picked.
-  const firstShown = shot.firstFrame ?? (info.references ? undefined : refs[0])
+  const firstShown = shot.firstFrame ?? (plan ? plan.first : info.references ? undefined : refs[0])
   // The generator's photo limit includes the first and last frames.
   const wanted = new Set([...refs, ...[shot.firstFrame, shot.lastFrame].filter(Boolean)]).size
-  const sending = info.references ? shotPhotos(model, shot).refs.length : [firstShown, shot.lastFrame].filter(Boolean).length
-  const over = info.references && wanted > info.maxImages
+  const sending = plan ? falPhotoCount(plan) : info.references ? shotPhotos(model, shot).refs.length : [firstShown, shot.lastFrame].filter(Boolean).length
+  const over = !plan && info.references && wanted > info.maxImages
   const groups = [
     ...(sceneRefs.length ? [{ name: '', notes: '', photos: sceneRefs, top: 'References' }] : []),
     ...(lib ? [...lib.characters.map((g) => ({ ...g, top: 'Characters' })), ...lib.locations.map((g) => ({ ...g, top: 'Locations' }))] : [])
@@ -171,9 +303,25 @@ export function ShotVideo({ root, sceneId, shot, label, edit, flush, onTake, bus
     )
   }
   // Which image number the prompt calls a photo: the first frame, when there is one, is image 1.
-  const sent = shotPhotos(model, shot).refs
+  const sent = plan ? plan.refs : shotPhotos(model, shot).refs
   const slotName = (ref: string | undefined, name: string): ReactNode => {
     const n = ref ? sent.indexOf(ref) + 1 : 0
+    if (plan && falSpec) {
+      const person = ref ? plan.elements.findIndex((e) => e.photos.includes(ref)) + 1 : 0
+      const called = n > 0 ? falFileName(falSpec, 'image', n) : person > 0 ? falFileName(falSpec, 'element', person) : ''
+      return (
+        <div className="muted small">
+          {name}
+          {called && <span title={`Call it ${called} when you mention it in the prompt`}> · {called}</span>}
+          {ref && plan.unsent.includes(ref) && (
+            <span className="warn" title={`${info.name} has no place for this photo`}>
+              {' '}
+              · not sent
+            </span>
+          )}
+        </div>
+      )
+    }
     return (
       <div className="muted small">
         {name}
@@ -231,6 +379,51 @@ export function ShotVideo({ root, sceneId, shot, label, edit, flush, onTake, bus
     )
   }
 
+  // Picking the exact endpoint the app sets up itself uses that set-up.
+  const pickFal = (m: FalModel): void => {
+    if (m.id === WAN_ENDPOINT) edit({ videoModel: 'wan', falModel: undefined })
+    else if (settings?.seedanceService === 'fal' && m.id === SEEDANCE_ENDPOINTS[settings.seedanceTier]) edit({ videoModel: 'seedance', falModel: undefined })
+    else edit({ videoModel: 'fal', falModel: m.id })
+  }
+  const seedanceName = SEEDANCE_TIER_NAME[settings?.seedanceTier ?? 'standard']
+  const set = (m: VideoModel): void => edit({ videoModel: m, falModel: undefined })
+  const ownGenerators = [
+    { key: 'seedance', name: seedanceName, note: viaAivideoapi ? 'aivideoapi.ai' : 'fal.ai', on: model === 'seedance', pick: () => set('seedance') },
+    { key: 'wan', name: 'Wan 3.0', note: 'fal.ai', on: model === 'wan', pick: () => set('wan') },
+    { key: 'ltx', name: 'LTX 2.5', note: 'your RunPod server', on: model === 'ltx', pick: () => set('ltx') }
+  ]
+  const siblings = picked ? (catalog?.models.filter((m) => m.generator === picked.generator) ?? []) : []
+  const appValues: FalValues = falSpec
+    ? {
+        ...falAppDefaults(falSpec, shot.length, values),
+        ...(model === 'wan'
+          ? {
+              duration: clipSeconds('wan', shot.length),
+              resolution: settings?.wanResolution ?? WAN_DEFAULT_RESOLUTION,
+              audio: !!settings?.wanAudio,
+              enable_prompt_expansion: false
+            }
+          : model === 'seedance'
+            ? { duration: String(clipSeconds('seedance', shot.length)), resolution: '720p', generate_audio: !!settings?.seedanceAudio }
+            : {})
+      }
+    : {}
+  const saveSettings = (v: FalValues): void => {
+    if (!endpoint) return
+    const { [endpoint]: _, ...others } = shot.falSettings ?? {}
+    const next = Object.keys(v).length ? { ...others, [endpoint]: v } : others
+    edit({ falSettings: Object.keys(next).length ? next : undefined })
+  }
+  const keepSettings = async (v: FalValues | null): Promise<void> => {
+    if (!endpoint) return
+    try {
+      setSettings(await window.storyframe.videoUpdateSettings({ falDefaults: { id: endpoint, values: v } }))
+      if (v) saveSettings({})
+    } catch (e) {
+      setError(errText(e))
+    }
+  }
+
   return (
     <div className="shot-video">
       <div className="takes-head">
@@ -241,61 +434,110 @@ export function ShotVideo({ root, sceneId, shot, label, edit, flush, onTake, bus
         </button>
       </div>
       {showSettings && settings && <VideoSettings settings={settings} onChange={setSettings} />}
-      <label>
-        Prompt
-        <textarea
-          rows={4}
-          value={shot.prompt ?? ''}
-          placeholder="Describe what happens in this shot: who is in it, what they do, the light and the mood. The camera move comes from the 3D preview."
-          onChange={(e) => edit({ prompt: e.target.value || undefined })}
+      <div className="gen-choice">
+        <span className="small">Generator</span>
+        <FalPicker
+          label={model === 'fal' ? falName : `${modelName} (${serviceName})`}
+          catalog={catalog}
+          own={ownGenerators}
+          endpoint={endpoint}
+          mode={picked?.mode}
+          onPick={pickFal}
+          onRefresh={() => readCatalog(true)}
+          refreshing={refreshing}
         />
-      </label>
-      <div className="row" style={{ flexWrap: 'wrap' }}>
-        <button
-          className="btn small"
-          title="Write a first draft from the shot's description, type, lens, move and chosen photos. It replaces the prompt."
-          onClick={() => {
-            if (shot.prompt?.trim() && !confirm('Replace the prompt with a draft made from the shot details?')) return
-            edit({
-              prompt: starterPrompt(
-                shot,
-                [shot.firstFrame, ...refs, shot.lastFrame].filter((r): r is string => !!r)
-              )
-            })
-          }}
-        >
-          Draft from shot
-        </button>
-        <label className="small" style={{ display: 'inline-flex', flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-          Model
+        {siblings.length > 1 && (
           <select
             className="small"
-            value={model}
-            title="Which AI video model makes this shot"
-            onChange={(e) => edit({ videoModel: e.target.value as VideoModel })}
+            value={endpoint ?? ''}
+            aria-label="What the clip is made from"
+            title="What this generator makes the clip from. Each way has its own settings"
+            onChange={(e) => {
+              const m = siblings.find((x) => x.id === e.target.value)
+              if (m) pickFal(m)
+            }}
           >
-            {VIDEO_MODELS.map((m) => (
-              <option key={m} value={m}>
-                {m === 'seedance'
-                  ? `${SEEDANCE_TIER_NAME[settings?.seedanceTier ?? 'standard']} (${viaAivideoapi ? 'aivideoapi.ai' : 'fal.ai'})`
-                  : `${VIDEO_MODEL_INFO[m].name} (${VIDEO_MODEL_INFO[m].service})`}
+            {siblings.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.mode}
               </option>
             ))}
           </select>
-        </label>
+        )}
+      </div>
+      {picked?.about && model === 'fal' && <p className="muted small">{picked.about}</p>}
+      <label>
+        Prompt
+        <textarea
+          rows={6}
+          value={shot.prompt ?? ''}
+          readOnly={writing}
+          placeholder="Describe what happens in this shot: who is in it, what they do, the light and the mood. The camera move comes from the 3D preview."
+          onChange={(e) => edit(e.target.value.trim() ? { prompt: e.target.value } : { prompt: e.target.value || undefined, promptFor: undefined })}
+        />
+      </label>
+      <div className="row" style={{ flexWrap: 'wrap' }}>
+        {writing ? (
+          <>
+            <span className="small" role="status">
+              Writing the prompt for {promptName}…
+            </span>
+            <button className="btn small" title="Stop writing and keep the prompt as it was" onClick={() => void window.storyframe.videoCancelPrompt(shot.id)}>
+              Cancel
+            </button>
+          </>
+        ) : (
+          <>
+            <button
+              className={`btn small ${mismatch ? 'primary' : ''}`}
+              disabled={!settings}
+              title={
+                hasPrompt
+                  ? `Have the agent rewrite this prompt the way ${promptName} likes, keeping what it asks for. You can undo it.`
+                  : `Have the agent write a prompt the way ${promptName} likes, from the shot, its scene and its photos`
+              }
+              onClick={() => void writePrompt()}
+            >
+              {hasPrompt ? 'Rewrite' : 'Write prompt'} for {promptName}
+            </button>
+            <button
+              className="btn small"
+              disabled={!settings}
+              title={`Fill in a simple ${promptName} prompt from the shot's details, at once and without the agent. ${hasPrompt ? 'It replaces the prompt; you can undo it.' : ''}`}
+              onClick={draft}
+            >
+              Quick draft
+            </button>
+            {before && before.now === shot.prompt && (
+              <button
+                className="link small"
+                title="Bring back the prompt as it was before"
+                onClick={() => {
+                  edit({ prompt: before.prompt, promptFor: before.promptFor })
+                  setBefore(null)
+                }}
+              >
+                Undo
+              </button>
+            )}
+          </>
+        )}
         <label
           className="small"
           style={{ display: 'inline-flex', flexDirection: 'row', alignItems: 'center', gap: 4 }}
           title={
-            shot.camera
-              ? "Send the shot's camera move from Blender (the grey guide video) with the prompt and photos, so the clip follows it. Off: the clip comes from the photos and prompt alone"
-              : 'This shot has no camera yet. Set one in the 3D preview to send its move'
+            !info.guide
+              ? `${info.name} can’t follow a guide video: describe the camera move in the prompt`
+              : shot.camera
+                ? "Send the shot's camera move from Blender (the grey guide video) with the prompt and photos, so the clip follows it. Off: the clip comes from the photos and prompt alone"
+                : 'This shot has no camera yet. Set one in the 3D preview to send its move'
           }
         >
           <input
             type="checkbox"
-            checked={!!shot.camera && !shot.guideOff}
-            disabled={!shot.camera}
+            style={{ width: 'auto', flex: 'none' }}
+            checked={info.guide && !!shot.camera && !shot.guideOff}
+            disabled={!info.guide || !shot.camera}
             onChange={(e) => edit({ guideOff: e.target.checked ? undefined : true })}
           />
           Send the Blender camera move
@@ -318,22 +560,53 @@ export function ShotVideo({ root, sceneId, shot, label, edit, flush, onTake, bus
           </label>
         )}
       </div>
+      {promptError && (
+        <p className="error small" role="alert">
+          Could not write the prompt: {promptError}
+        </p>
+      )}
+      {mismatch && !writing && (
+        <p className="warn small" role="status">
+          {mismatch} Press Rewrite to adapt it.
+        </p>
+      )}
+      <details className="small prompt-guide">
+        <summary title={`Tips the prompt is written by. They are reviewed with each app update`}>
+          What {guide.name} {guide === PROMPT_GUIDES.general ? 'like' : 'likes'} <span className="muted">· checked {guide.reviewed}</span>
+        </summary>
+        <ul>
+          {guide.tips.map((t) => (
+            <li key={t}>{t}</li>
+          ))}
+        </ul>
+        <p className="muted">
+          Last change, {guide.updated}: {guide.whatChanged}
+        </p>
+      </details>
       <p className="muted small">
-        {model === 'wan'
-          ? noGuide
-            ? 'No Blender camera move is sent, so Wan 3.0 works from the photos and prompt alone: describe the camera move in the prompt.'
-            : 'Wan 3.0 takes the guide video as Video 1 and the photos as Image 1, Image 2…: it keeps the guide’s framing, move and timing, and puts the people and places from the photos into it.'
-          : model === 'seedance'
+        {model === 'fal'
+          ? falSpec && usesScenes(falSpec, values)
+            ? 'The clip is made from the scenes in the settings, each with its own prompt; the prompt above is not sent.'
+            : !info.guide
+              ? `${info.name} can’t follow the Blender camera move, so describe the move in the prompt.`
+              : noGuide
+                ? `No Blender camera move is sent, so ${info.name} works from the photos and prompt alone: describe the camera move in the prompt.`
+                : `${info.name} gets the Blender camera move as a reference video, named ${falSpec ? falFileName(falSpec, 'video', 1) : 'Video 1'} in the prompt.`
+          : model === 'wan'
             ? noGuide
-              ? 'No Blender camera move is sent, so Seedance works from the photos and prompt alone: describe the camera move in the prompt.'
-              : 'Seedance follows the guide video’s camera and keeps faces and places close to the photos.'
-            : 'LTX follows the guide video’s camera move. It starts the clip on the first frame (or reference 1), so pick a picture framed like the shot’s opening, such as the scene reference the set was built from. It can’t copy faces from several photos the way Seedance can. ' +
-              GUIDE_FOLLOW_INFO[shot.guideFollow ?? 'layout'].help +
-              (noGuide
-                ? ''
-                : shot.walker
-                  ? ' The walking figure goes with it as a pose skeleton, so the person walks like it.'
-                  : ' To steer how a person walks, add a walking figure in the 3D preview (Figure: Add here).')}{' '}
+              ? 'No Blender camera move is sent, so Wan 3.0 works from the photos and prompt alone: describe the camera move in the prompt.'
+              : 'Wan 3.0 takes the guide video as Video 1 and the photos as Image 1, Image 2…: it keeps the guide’s framing, move and timing, and puts the people and places from the photos into it.'
+            : model === 'seedance'
+              ? noGuide
+                ? 'No Blender camera move is sent, so Seedance works from the photos and prompt alone: describe the camera move in the prompt.'
+                : 'Seedance follows the guide video’s camera and keeps faces and places close to the photos.'
+              : 'LTX follows the guide video’s camera move. It starts the clip on the first frame (or reference 1), so pick a picture framed like the shot’s opening, such as the scene reference the set was built from. It can’t copy faces from several photos the way Seedance can. ' +
+                GUIDE_FOLLOW_INFO[shot.guideFollow ?? 'layout'].help +
+                (noGuide
+                  ? ''
+                  : shot.walker
+                    ? ' The walking figure goes with it as a pose skeleton, so the person walks like it.'
+                    : ' To steer how a person walks, add a walking figure in the 3D preview (Figure: Add here).')}{' '}
         {seconds}s clip, {costText}.
       </p>
       {moveWarning && (
@@ -347,11 +620,33 @@ export function ShotVideo({ root, sceneId, shot, label, edit, flush, onTake, bus
         </p>
       )}
 
+      {endpoint && falSpec && settings && (
+        <FalSettings
+          key={endpoint}
+          name={model === 'fal' ? falName : modelName}
+          spec={falSpec}
+          values={own}
+          kept={kept}
+          app={appValues}
+          files={{ photos: allPhotos, pick: (media) => window.storyframe.falPickFile(root, media) }}
+          prompt={shot.prompt}
+          price={picked?.price}
+          onChange={saveSettings}
+          onKeep={(v) => void keepSettings(v)}
+        />
+      )}
+      {endpoint && !falSpec && (
+        <p className={specError ? 'error small' : 'muted small'} role="status">
+          {specError ?? 'Reading the generator’s settings from fal.ai…'}{' '}
+          {specError && (
+            <button className="link small" title="Read the settings from fal.ai again" onClick={() => readSpec(endpoint)}>
+              Try again
+            </button>
+          )}
+        </p>
+      )}
       <div className="small">
-        Photos to send{' '}
-        <span className="muted">
-          ({sending} of up to {info.maxImages})
-        </span>
+        Photos to send <span className="muted">{info.maxImages ? `(${sending} of up to ${info.maxImages})` : '(this generator takes none)'}</span>
       </div>
       <div className="frame-slots">
         {frameSlot('firstFrame', 'First frame')}
@@ -365,11 +660,13 @@ export function ShotVideo({ root, sceneId, shot, label, edit, flush, onTake, bus
         ))}
       </div>
       <p className="muted small">
-        {!info.frames
-          ? `${info.name} can’t open or end a clip on a set picture, so photos picked as first or last frame go as references. It takes up to ${info.maxImages} photos.`
-          : info.references
-            ? `First and last frame are optional: ${info.name} opens and ends the clip on them. They count toward its ${info.maxImages} photos. Use each photo’s menu to change what it is.`
-            : `${info.name} opens the clip on the first frame and steers it to end on the last frame. It doesn’t take other references.`}
+        {plan && falSpec
+          ? falPhotoText(info.name, falSpec)
+          : !info.frames
+            ? `${info.name} can’t open or end a clip on a set picture, so photos picked as first or last frame go as references. It takes up to ${info.maxImages} photos.`
+            : info.references
+              ? `First and last frame are optional: ${info.name} opens and ends the clip on them. They count toward its ${info.maxImages} photos. Use each photo’s menu to change what it is.`
+              : `${info.name} opens the clip on the first frame and steers it to end on the last frame. It doesn’t take other references.`}
       </p>
       {lib && !groups.length && (
         <p className="muted small">Add characters and locations in the Photos panel, or reference pictures to this scene, to send them with the prompt.</p>
@@ -444,6 +741,26 @@ export function ShotVideo({ root, sceneId, shot, label, edit, flush, onTake, bus
       {done && <p className="ok small">{done}</p>}
     </div>
   )
+}
+
+/** What the picked generator does with the shot's photos. */
+function falPhotoText(name: string, spec: FalSpec): string {
+  const r = falRoles(spec)
+  if (!r.first && !r.last && !r.refs && !r.elements)
+    return `${name} works from the prompt alone in this mode. Pick First frame or References beside its name, where it has them, to send photos.`
+  const parts: string[] = []
+  if (r.first)
+    parts.push(
+      `${name} opens the clip on the first frame${r.first.required ? ' (needed)' : ''}${r.last ? ` and ends it on the last frame${r.last.required ? ' (needed)' : ''}` : ''}.`
+    )
+  else if (r.last) parts.push(`${name} ends the clip on the last frame.`)
+  if (r.refs) {
+    parts.push(r.refs.max ? `It takes up to ${r.refs.max} reference photo${r.refs.max === 1 ? '' : 's'}.` : 'It takes reference photos; fal.ai gives no limit.')
+    if (!r.first && !r.last) parts.push('Photos picked as first or last frame go with them, and the prompt says which is which.')
+  }
+  if (r.elements)
+    parts.push(`Two or more photos of the same character go together as one element, the first as the front view (up to ${r.elements.max} characters).`)
+  return parts.join(' ')
 }
 
 function VideoSettings({ settings, onChange }: { settings: VideoSettingsView; onChange: (s: VideoSettingsView) => void }): ReactNode {

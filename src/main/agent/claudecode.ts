@@ -64,9 +64,8 @@ export interface ClaudeRun {
   /** Model alias or id; "default" leaves it to Claude Code and the user's plan. */
   model: string
   systemPrompt: string
-  mcpUrl: string
-  /** One-off token for this run. */
-  token: string
+  /** Story Creator's tools for this run, with a one-off token. Left out, Claude answers in text without any tools. */
+  mcp?: { url: string; token: string }
   resume: string | null
   text: string
   images: { mime: string; data: string }[]
@@ -79,7 +78,7 @@ export interface ClaudeRun {
 }
 
 /** Builds the arguments; exported for tests. */
-export function claudeArgs(r: Pick<ClaudeRun, 'model' | 'systemPrompt' | 'resume'>, mcpConfigFile: string): string[] {
+export function claudeArgs(r: Pick<ClaudeRun, 'model' | 'systemPrompt' | 'resume'>, mcpConfigFile: string, tools = true): string[] {
   const args = [
     '-p',
     '--input-format', 'stream-json',
@@ -90,12 +89,12 @@ export function claudeArgs(r: Pick<ClaudeRun, 'model' | 'systemPrompt' | 'resume
     '--tools', '',
     '--strict-mcp-config',
     '--mcp-config', mcpConfigFile,
-    '--allowedTools', 'mcp__storyframe__*',
+    ...(tools ? ['--allowedTools', 'mcp__storyframe__*'] : []),
     '--permission-mode', 'dontAsk',
     '--setting-sources', 'project',
     '--disable-slash-commands',
     '--no-chrome',
-    '--max-turns', '100'
+    '--max-turns', tools ? '100' : '1'
   ]
   if (r.model && r.model !== 'default') args.push('--model', r.model)
   if (r.resume) args.push('--resume', r.resume)
@@ -141,14 +140,15 @@ export function readEvent(line: string, st: ReadState, out: Pick<ClaudeRun, 'par
 /** Runs one message through Claude Code. Returns the session id to resume next time. */
 export async function runClaude(r: ClaudeRun): Promise<string | null> {
   await fs.mkdir(r.workDir, { recursive: true })
-  const cfgFile = path.join(r.workDir, `mcp-${process.pid}-${Date.now()}.json`)
-  const cfg = { mcpServers: { storyframe: { type: 'http', url: r.mcpUrl, headers: { Authorization: `Bearer ${r.token}` } } } }
+  // A random part too: the chat and a prompt can start in the same millisecond.
+  const cfgFile = path.join(r.workDir, `mcp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.json`)
+  const cfg = { mcpServers: r.mcp ? { storyframe: { type: 'http', url: r.mcp.url, headers: { Authorization: `Bearer ${r.mcp.token}` } } } : {} }
   await fs.writeFile(cfgFile, JSON.stringify(cfg), { mode: 0o600 })
   const st: ReadState = { text: null, sessionId: null, error: null }
   let stderr = ''
   try {
     return await new Promise<string | null>((resolve, reject) => {
-      const child = spawn(r.bin, claudeArgs(r, cfgFile), { cwd: r.workDir, env: cleanEnv(), windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] })
+      const child = spawn(r.bin, claudeArgs(r, cfgFile, !!r.mcp), { cwd: r.workDir, env: cleanEnv(), windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] })
       const onAbort = (): void => void child.kill()
       r.signal.addEventListener('abort', onAbort, { once: true })
       let buf = ''
