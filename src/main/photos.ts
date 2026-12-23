@@ -104,6 +104,32 @@ export async function setNotes(root: string, kind: PhotoKind, name: string, note
   await fs.writeFile(path.join(dir, 'notes.md'), String(notes).slice(0, 100_000))
 }
 
+/** Copies a file into a folder under its own name, with a number after it when that name is taken. */
+async function copyIn(dir: string, src: string, fallback: string): Promise<string> {
+  const ext = path.extname(src).toLowerCase()
+  const base =
+    path
+      .basename(src, path.extname(src))
+      .replace(/[\\/:*?"<>|]/g, '_')
+      .slice(0, 80) || fallback
+  await fs.mkdir(dir, { recursive: true })
+  for (let i = 1; ; i++) {
+    const file = i === 1 ? `${base}${ext}` : `${base} ${i}${ext}`
+    try {
+      await fs.copyFile(src, path.join(dir, file), fs.constants.COPYFILE_EXCL)
+      return file
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e
+    }
+  }
+}
+
+/** Copies a sound, video or picture for a generator's settings into <Project>/Media. Returns it as "Media/<name>". */
+export async function addMedia(root: string, src: string, extensions: string[]): Promise<string> {
+  if (!extensions.includes(path.extname(src).slice(1).toLowerCase())) throw new Error(`This setting takes ${extensions.join(', ')} files`)
+  return `Media/${await copyIn(path.join(root, 'Media'), src, 'file')}`
+}
+
 /** Copies pictures in; returns the names they got. */
 export async function importPhotos(root: string, kind: PhotoKind, name: string, files: string[]): Promise<string[]> {
   const dir = groupDir(root, kind, name)
@@ -112,22 +138,7 @@ export async function importPhotos(root: string, kind: PhotoKind, name: string, 
   for (const src of files.slice(0, 100)) {
     const ext = path.extname(src).toLowerCase()
     if (!PHOTO_EXT.includes(ext)) continue
-    const base =
-      path
-        .basename(src, path.extname(src))
-        .replace(/[\\/:*?"<>|]/g, '_')
-        .slice(0, 80) || 'photo'
-    let file = `${base}${ext}`
-    for (
-      let i = 2;
-      await fs.stat(path.join(dir, file)).then(
-        () => true,
-        () => false
-      );
-      i++
-    )
-      file = `${base} ${i}${ext}`
-    await fs.copyFile(src, path.join(dir, file))
+    const file = await copyIn(dir, src, 'photo')
     added.push(file)
   }
   return added

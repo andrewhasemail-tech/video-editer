@@ -9,7 +9,8 @@
  * Both take a `fetch` so tests can stand in for the services. Keys are only ever sent in headers.
  */
 
-import { WAN_DEFAULT_RESOLUTION, type SeedanceTier } from '../../shared/video'
+import { isFalId, mergeFalInput } from '../../shared/fal'
+import { SEEDANCE_ENDPOINTS, WAN_DEFAULT_RESOLUTION, WAN_ENDPOINT, type SeedanceTier } from '../../shared/video'
 import type { PoseFrame } from '../../shared/walker'
 
 export type Fetch = (url: string, init?: RequestInit) => Promise<Response>
@@ -65,6 +66,17 @@ const sleep = (ms: number, signal?: AbortSignal): Promise<void> =>
     )
   })
 
+/** fal's list of settings it refused, as "duration: must be at most 15". */
+const refusals = (list: unknown[]): string =>
+  list
+    .map((x) => {
+      const o = x as { loc?: unknown[]; msg?: unknown } | null
+      if (typeof o?.msg !== 'string') return JSON.stringify(x)
+      const where = Array.isArray(o.loc) ? o.loc.filter((l) => l !== 'body').join(' ') : ''
+      return where ? `${where.replace(/_/g, ' ')}: ${o.msg}` : o.msg
+    })
+    .join('; ')
+
 /** The service's own error message, without echoing anything that could hold a key. */
 async function failure(res: Response, what: string): Promise<Error> {
   let detail = ''
@@ -74,7 +86,7 @@ async function failure(res: Response, what: string): Promise<Error> {
       const j = JSON.parse(text) as { detail?: unknown; error?: unknown; message?: unknown; msg?: unknown }
       const d = j.detail ?? j.error ?? j.message ?? j.msg
       const m = d && typeof d === 'object' && 'message' in d ? (d as { message?: unknown }).message : undefined
-      detail = typeof d === 'string' ? d : typeof m === 'string' ? m : d === undefined ? text : JSON.stringify(d)
+      detail = Array.isArray(d) ? refusals(d) : typeof d === 'string' ? d : typeof m === 'string' ? m : d === undefined ? text : JSON.stringify(d)
     } catch {
       detail = text
     }
@@ -116,11 +128,6 @@ async function download(fetch: Fetch, url: string, signal?: AbortSignal, tries =
 
 export const FAL_REST = 'https://rest.fal.ai'
 export const FAL_QUEUE = 'https://queue.fal.run'
-export const SEEDANCE_ENDPOINTS: Record<SeedanceTier, string> = {
-  standard: 'bytedance/seedance-2.0/reference-to-video',
-  fast: 'bytedance/seedance-2.0/fast/reference-to-video',
-  'v2.5': 'bytedance/seedance-2.5/reference-to-video'
-}
 export type { SeedanceTier }
 
 /** Uploads one file to fal's storage and returns its public https address. */
@@ -145,6 +152,8 @@ export interface SeedanceOptions {
   resolution?: '480p' | '720p' | '1080p'
   /** Seedance can add sound; Story Creator leaves it off by default. */
   audio?: boolean
+  /** The shot's own settings for the generator, on top of the ones above. */
+  extra?: Record<string, unknown>
 }
 
 export function seedanceInput(
@@ -177,11 +186,25 @@ export async function generateSeedance(fetch: Fetch, job: GenerateJob, opts: See
     imageUrls.push(await falUpload(fetch, opts.key, img, signal))
   }
   onStatus?.('Sending to Seedance')
-  return falQueue(fetch, opts.key, SEEDANCE_ENDPOINTS[opts.tier ?? 'standard'], seedanceInput(job, videoUrl, imageUrls, opts), job, 'Seedance')
+  return falQueue(
+    fetch,
+    opts.key,
+    SEEDANCE_ENDPOINTS[opts.tier ?? 'standard'],
+    mergeFalInput(seedanceInput(job, videoUrl, imageUrls, opts), opts.extra ?? {}),
+    job,
+    'Seedance'
+  )
 }
 
 /** Runs one job on fal's queue: submit, poll, fetch the result and download its video. Cancels the job if anything goes wrong. */
-async function falQueue(fetch: Fetch, key: string, endpoint: string, input: Record<string, unknown>, job: GenerateJob, name: string): Promise<GenerateResult> {
+async function falQueue(
+  fetch: Fetch,
+  key: string,
+  endpoint: string,
+  input: Record<string, unknown>,
+  job: Pick<GenerateJob, 'signal' | 'onStatus' | 'pollMs' | 'timeoutMs'>,
+  name: string
+): Promise<GenerateResult> {
   const { signal, onStatus } = job
   const auth = { Authorization: `Key ${key}` }
   const sub = await fetch(`${FAL_QUEUE}/${endpoint}`, {
@@ -221,12 +244,12 @@ async function falQueue(fetch: Fetch, key: string, endpoint: string, input: Reco
 
 // ---------------------------------------------------------------- Wan 3.0 on fal.ai
 
-export const WAN_ENDPOINT = 'alibaba/wan-3.0/reference-to-video'
-
 export interface WanOptions {
   key: string
   resolution?: '480p' | '720p' | '1080p'
   audio?: boolean
+  /** The shot's own settings for Wan, on top of the ones above. */
+  extra?: Record<string, unknown>
 }
 
 export function wanInput(
@@ -260,7 +283,23 @@ export async function generateWan(fetch: Fetch, job: GenerateJob, opts: WanOptio
     imageUrls.push(await falUpload(fetch, opts.key, img, signal))
   }
   onStatus?.('Sending to Wan')
-  return falQueue(fetch, opts.key, WAN_ENDPOINT, wanInput(job, videoUrl, imageUrls, opts), job, 'Wan')
+  return falQueue(fetch, opts.key, WAN_ENDPOINT, mergeFalInput(wanInput(job, videoUrl, imageUrls, opts), opts.extra ?? {}), job, 'Wan')
+}
+
+// ---------------------------------------------------------------- any other generator on fal.ai
+
+/** Runs a request built from the generator's own settings (falInput in shared/fal.ts). Its files are already on fal's storage. */
+export async function generateFal(
+  fetch: Fetch,
+  key: string,
+  endpoint: string,
+  input: Record<string, unknown>,
+  job: Pick<GenerateJob, 'signal' | 'onStatus' | 'pollMs' | 'timeoutMs'>,
+  name: string
+): Promise<GenerateResult> {
+  if (!isFalId(endpoint)) throw new Error('That is not a fal.ai generator')
+  job.onStatus?.(`Sending to ${name}`)
+  return falQueue(fetch, key, endpoint, input, job, name)
 }
 
 // ---------------------------------------------------------------- Seedance on aivideoapi.ai

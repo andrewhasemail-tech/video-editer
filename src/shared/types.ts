@@ -1,5 +1,6 @@
 import type { AgentSettings, AgentState, Proposal, ProviderId } from './agent'
 import type { CamKey } from './camera'
+import type { FalCatalog, FalMedia, FalSettings, FalSpec, FalValues } from './fal'
 import type { Shot } from './shots'
 import type { PromptWrittenFor } from './promptGuides'
 import type { LtxSize, SeedanceService, SeedanceTier, WanResolution } from './video'
@@ -125,6 +126,8 @@ export interface VideoSettingsView {
   seedanceAudio: boolean
   wanResolution: WanResolution
   wanAudio: boolean
+  /** Settings every shot starts with, by fal.ai endpoint. */
+  falDefaults: FalSettings
 }
 
 export interface StoryframeApi {
@@ -167,7 +170,13 @@ export interface StoryframeApi {
   // 4K upscale of takes on the user's Upscale4K GPU worker (RunPod pod); see main/upscale.ts
   upscaleSettings(): Promise<UpscaleSettingsView>
   /** A password given as null is removed; it is stored encrypted and never comes back. */
-  upscaleUpdateSettings(patch: { podId?: string; token?: string | null; engine?: UpscaleEngine; fixFaces?: boolean; topazModel?: string }): Promise<UpscaleSettingsView>
+  upscaleUpdateSettings(patch: {
+    podId?: string
+    token?: string | null
+    engine?: UpscaleEngine
+    fixFaces?: boolean
+    topazModel?: string
+  }): Promise<UpscaleSettingsView>
   /** Saves a 4K copy of the take next to it and returns the scene's takes. */
   upscaleTake(root: string, sceneId: string, file: string, engine?: UpscaleEngine): Promise<Take[]>
   upscaleCancel(file?: string): Promise<void>
@@ -237,9 +246,17 @@ export interface StoryframeApi {
     seedanceAudio?: boolean
     wanResolution?: WanResolution
     wanAudio?: boolean
+    /** Keeps a fal.ai generator's settings for every shot; null forgets them. */
+    falDefaults?: { id: string; values: FalValues | null }
   }): Promise<VideoSettingsView>
   /** Asks the LTX endpoint whether it answers; returns a short status line. */
   videoCheckLtx(): Promise<string>
+  /** The video generators on fal.ai. `refresh` asks fal.ai again even when the list is recent. */
+  falModels(refresh?: boolean): Promise<FalCatalog>
+  /** One generator's settings, as fal.ai describes them. */
+  falSpec(id: string): Promise<FalSpec>
+  /** Asks for a file and copies it into the project's Media folder; returns it as "Media/<name>", or null when cancelled. */
+  falPickFile(root: string, media: FalMedia): Promise<string | null>
   /** Makes the shot's clip with its model and files it as the shot's next take. */
   videoGenerate(root: string, sceneId: string, shotId: string): Promise<Take>
   /** Has the agent write or rewrite the shot's prompt for its generator (see promptGuides.ts). It is returned, not saved. */

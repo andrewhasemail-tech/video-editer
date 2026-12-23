@@ -371,3 +371,34 @@ input:not([type]), input[type='text'], select { background: var(--bg); border: 1
   pointer-events: none;
   white-space: pre-line;
 }
+
+/* The generator drop-down and the picked generator's settings */
+.gen-picker { position: relative; flex: 1 1 200px; min-width: 0; }
+.gen-button { width: 100%; display: flex; justify-content: space-between; gap: 8px; text-align: left; background: var(--bg); border: 1px solid var(--line-2); border-radius: 6px; padding: 5px 8px; font-size: 13px; cursor: pointer; }
+.gen-button:hover, .gen-button[aria-expanded='true'] { border-color: #5a606a; }
+.gen-list { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; padding: 8px; background: var(--bg); border: 1px solid var(--line-2); border-radius: 6px; }
+.gen-list p { margin: 0; }
+.gen-rows { max-height: 320px; overflow-y: auto; display: flex; flex-direction: column; }
+.gen-maker { padding: 8px 6px 3px; font-size: 11px; font-weight: 600; color: var(--muted); }
+.gen-row { width: 100%; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 10px; text-align: left; background: none; border: 0; border-radius: 4px; padding: 5px 6px; font-size: 13px; cursor: pointer; }
+.gen-row:hover, .gen-row:focus-visible { background: #2a2d33; }
+.gen-row.on { background: var(--accent-soft); color: var(--accent-text); }
+.gen-settings { display: flex; flex-direction: column; gap: 6px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px; }
+.gen-settings p { margin: 0; }
+.gen-settings summary { cursor: pointer; }
+.gen-settings input, .gen-settings select, .gen-settings textarea { background: var(--panel); }
+.gen-fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px 10px; align-items: end; font-size: 12px; }
+details > .gen-fields { margin-top: 8px; }
+.gen-fields .wide { grid-column: 1 / -1; min-width: 0; }
+.gen-fields label { min-width: 0; }
+.gen-fields label.gen-check { display: flex; flex-direction: row; align-items: center; gap: 6px; padding-bottom: 6px; }
+.gen-fields label.gen-check input { width: auto; flex: none; }
+.gen-group { margin: 0; border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; }
+.gen-listfield { display: flex; flex-direction: column; gap: 6px; }
+.gen-item { display: flex; align-items: flex-start; gap: 8px; border-top: 1px solid var(--line); padding-top: 6px; }
+.gen-item-body { flex: 1; min-width: 0; }
+.gen-media { flex-wrap: wrap; }
+.shot-edit .gen-media select { flex: 1 1 120px; width: auto; }
+.gen-choice { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px 8px; }
+.gen-choice > .small:first-child { padding-top: 6px; }
+.shot-edit .gen-choice > select { width: auto; flex: 0 1 170px; }

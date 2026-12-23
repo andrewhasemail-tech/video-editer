@@ -14,11 +14,12 @@ import {
   withoutGuide,
   type GuideFollow,
   type SeedanceTier,
-  type VideoModel
+  type VideoModel,
+  type VideoModelInfo
 } from './video'
 
 /** One guide per way of prompting: Seedance 2.0 and 2.5 want different prompts, 2.0 Fast wants the same as 2.0. */
-export const PROMPT_GUIDE_IDS = ['seedance-2.0', 'seedance-2.5', 'wan-3.0', 'ltx-2.5'] as const
+export const PROMPT_GUIDE_IDS = ['seedance-2.0', 'seedance-2.5', 'wan-3.0', 'ltx-2.5', 'general'] as const
 export type PromptGuideId = (typeof PROMPT_GUIDE_IDS)[number]
 
 export interface PromptGuide {
@@ -43,7 +44,7 @@ export interface PromptGuide {
 export const PROMPT_GUIDES: Record<PromptGuideId, PromptGuide> = {
   'seedance-2.0': {
     name: 'Seedance 2.0',
-    reviewed: '2026-12-22',
+    reviewed: '2026-12-23',
     updated: '2026-12-22',
     whatChanged: 'First version of this guide.',
     tips: [
@@ -68,7 +69,7 @@ export const PROMPT_GUIDES: Record<PromptGuideId, PromptGuide> = {
   },
   'seedance-2.5': {
     name: 'Seedance 2.5',
-    reviewed: '2026-12-22',
+    reviewed: '2026-12-23',
     updated: '2026-12-22',
     whatChanged: 'First version of this guide.',
     tips: [
@@ -93,7 +94,7 @@ export const PROMPT_GUIDES: Record<PromptGuideId, PromptGuide> = {
   },
   'wan-3.0': {
     name: 'Wan 3.0',
-    reviewed: '2026-12-22',
+    reviewed: '2026-12-23',
     updated: '2026-12-22',
     whatChanged: 'First version of this guide.',
     tips: [
@@ -124,7 +125,7 @@ export const PROMPT_GUIDES: Record<PromptGuideId, PromptGuide> = {
   },
   'ltx-2.5': {
     name: 'LTX 2.5',
-    reviewed: '2026-12-22',
+    reviewed: '2026-12-23',
     updated: '2026-12-22',
     whatChanged: 'First version of this guide.',
     tips: [
@@ -149,11 +150,46 @@ export const PROMPT_GUIDES: Record<PromptGuideId, PromptGuide> = {
     ],
     withoutGuide: ['Say how and when the camera moves relative to the subject, and what is in view once the move ends.'],
     sources: ['https://ltx.io/blog/ltx-2-5-prompt-guide', 'https://docs.ltx.io/open-source-model/usage-guides/prompting-guide']
+  },
+  // For the generators on fal.ai that have no guide of their own yet: only what holds for all of them. fal's own
+  // note on the picked generator's prompt goes to the agent with it (PromptBrief.fal).
+  general: {
+    name: 'fal.ai generators',
+    reviewed: '2026-12-23',
+    updated: '2026-12-23',
+    whatChanged: 'First version, for generators without a guide of their own.',
+    tips: [
+      'This generator has no prompt guide of its own yet. These tips hold for most of them.',
+      'Say who does what first, then the place, the light, the camera and the style.',
+      'One clear action and one camera move per shot.',
+      'Describe people by what can be seen: age, hair, clothing.'
+    ],
+    rules: [
+      'Write plain, flowing sentences in this order: the subject and their action, the setting, the light and colour, the camera, the visual style.',
+      'About 60 to 120 words, with no repetition or contradictions.',
+      'Give each person two or three fixed, visible features once, and call them the same thing every time.',
+      'One clear action the clip has time for, and one camera movement at most.',
+      'Show emotion through visible detail, not abstract words.',
+      'It is one continuous shot: no cuts, shot numbers or timings.',
+      'Follow what fal.ai says about this generator’s prompt, if anything, over these rules.'
+    ],
+    withGuide: ['The camera move comes from the guide video. Name it in a few words at most and never describe a different one.'],
+    withoutGuide: ['No guide video is sent, so state the shot size and the one camera move, with its direction and speed.'],
+    sources: ['https://fal.ai/models']
   }
 }
 
+/** The guide for a generator picked from fal.ai's list: its model's own, where there is one. */
+function falGuideId(id: string): PromptGuideId {
+  if (/^bytedance\/seedance-2\.5(\/|$)/.test(id)) return 'seedance-2.5'
+  if (/^bytedance\/seedance-2\.0(\/|$)/.test(id)) return 'seedance-2.0'
+  if (/^alibaba\/wan-3\.0(-prime)?(\/|$)/.test(id)) return 'wan-3.0'
+  if (/^lightricks\/ltx-2\.5(\/|$)/.test(id)) return 'ltx-2.5'
+  return 'general'
+}
+
 /** The guide for a shot's generator. Seedance's depends on the version picked in Video settings. */
-export function promptGuideId(model: VideoModel, tier: SeedanceTier = 'standard'): PromptGuideId {
+export function promptGuideId(model: VideoModel, tier: SeedanceTier = 'standard', falModel = ''): PromptGuideId {
   switch (model) {
     case 'seedance':
       return tier === 'v2.5' ? 'seedance-2.5' : 'seedance-2.0'
@@ -161,6 +197,8 @@ export function promptGuideId(model: VideoModel, tier: SeedanceTier = 'standard'
       return 'wan-3.0'
     case 'ltx':
       return 'ltx-2.5'
+    case 'fal':
+      return falGuideId(falModel)
   }
 }
 
@@ -207,6 +245,17 @@ export interface PromptShot {
   guideOff?: boolean
 }
 
+/** A generator picked from fal.ai's list. */
+export interface FalBrief {
+  id: string
+  name: string
+  info: VideoModelInfo
+  /** What fal.ai says about its prompt setting. */
+  promptHelp?: string
+  /** The lines the app adds after the prompt. */
+  key?: string
+}
+
 export interface PromptBrief {
   model: VideoModel
   tier?: SeedanceTier
@@ -224,6 +273,7 @@ export interface PromptBrief {
   sceneText?: string
   /** Pictures shown to the writer, in order. */
   pictures?: string[]
+  fal?: FalBrief
 }
 
 const SCENE_LIMIT = 6000
@@ -244,8 +294,9 @@ const refName = (ref: string): string => {
 
 /** What the agent is asked, so that it answers with a prompt written the way this generator likes. */
 export function promptRequest(b: PromptBrief): { system: string; text: string } {
-  const g = PROMPT_GUIDES[promptGuideId(b.model, b.tier)]
-  const noGuide = withoutGuide(b.model, b.shot)
+  const guide = PROMPT_GUIDES[promptGuideId(b.model, b.tier, b.fal?.id)]
+  const g = b.fal ? { ...guide, name: b.fal.name } : guide
+  const noGuide = withoutGuide(b.model, b.shot, b.fal?.info)
   const system = [
     `You write prompts for ${g.name}, an AI video generator. You are given one shot from a film and answer with the prompt for that shot.`,
     `How ${g.name} wants its prompts:\n${[...g.rules, ...(noGuide ? g.withoutGuide : g.withGuide)].map((r) => `- ${r}`).join('\n')}`,
@@ -261,7 +312,7 @@ export function promptRequest(b: PromptBrief): { system: string; text: string } 
   ].join('\n\n')
 
   const s = b.shot
-  const key = composePrompt({ prompt: '', model: b.model, refs: b.refs, notes: b.notes, first: b.first, last: b.last, video: !noGuide })
+  const key = b.fal?.key ?? composePrompt({ prompt: '', model: b.model, refs: b.refs, notes: b.notes, first: b.first, last: b.last, video: !noGuide })
   const people = Object.entries(b.notes ?? {}).filter(([, v]) => v.trim())
   const parts = [
     [
@@ -280,7 +331,10 @@ export function promptRequest(b: PromptBrief): { system: string; text: string } 
       : `A guide video of the camera move, rendered from a plain grey 3D set, is sent with the prompt.${
           b.model === 'ltx' ? ` It is used like this: ${GUIDE_FOLLOW_INFO[s.guideFollow ?? 'layout'].help}` : ''
         }`,
-    b.model === 'ltx' && b.first ? `The clip opens on a picture of ${refName(b.first)}.${b.last ? ` It ends on a picture of ${refName(b.last)}.` : ''}` : '',
+    b.fal?.promptHelp ? `What fal.ai says about this generator's prompt: ${b.fal.promptHelp}` : '',
+    (b.model === 'ltx' || b.model === 'fal') && b.first
+      ? `The clip opens on a picture of ${refName(b.first)}.${b.last ? ` It ends on a picture of ${refName(b.last)}.` : ''}`
+      : '',
     key ? `The app adds these lines after your prompt by itself. Agree with them and do not repeat them:\n${key}` : '',
     people.length
       ? `Notes on the people and places:\n${people.map(([k, v]) => `- ${k.split('/').slice(1).join('/')}: ${v.replace(/\s+/g, ' ').trim()}`).join('\n')}`
@@ -325,9 +379,9 @@ const sentence = (p: string): string => {
 }
 
 /** A first draft from the shot's own details, in the shape its generator likes. Needs no agent; for the user to fill out. */
-export function quickDraft(b: Pick<PromptBrief, 'model' | 'tier' | 'shot' | 'refs' | 'notes'>): string {
+export function quickDraft(b: Pick<PromptBrief, 'model' | 'tier' | 'shot' | 'refs' | 'notes' | 'fal'>): string {
   const { shot, refs, notes = {} } = b
-  const id = promptGuideId(b.model, b.tier)
+  const id = promptGuideId(b.model, b.tier, b.fal?.id)
   const names = (kind: 'characters' | 'locations'): string[] => [
     ...new Set(
       refs
@@ -345,10 +399,11 @@ export function quickDraft(b: Pick<PromptBrief, 'model' | 'tier' | 'shot' | 'ref
   const join = (parts: string[], by = ' '): string => parts.filter(Boolean).join(by)
   const withWho = who.length ? `With ${who.join(' and ')}.` : ''
   const setIn = where.length ? `Set in ${where.join(' and ')}.` : ''
-  const guided = !withoutGuide(b.model, shot)
+  const guided = !withoutGuide(b.model, shot, b.fal?.info)
 
   switch (id) {
     case 'seedance-2.0':
+    case 'general':
       return join([
         action,
         withWho,
@@ -402,5 +457,5 @@ export function quickDraft(b: Pick<PromptBrief, 'model' | 'tier' | 'shot' | 'ref
 }
 
 /** The generator's name as the buttons show it. */
-export const promptModelName = (model: VideoModel, tier: SeedanceTier = 'standard'): string =>
-  model === 'seedance' ? SEEDANCE_TIER_NAME[tier] : VIDEO_MODEL_INFO[model].name
+export const promptModelName = (model: VideoModel, tier: SeedanceTier = 'standard', falName?: string): string =>
+  model === 'seedance' ? SEEDANCE_TIER_NAME[tier] : (model === 'fal' && falName) || VIDEO_MODEL_INFO[model].name
