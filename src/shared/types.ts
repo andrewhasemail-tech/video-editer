@@ -112,6 +112,8 @@ export interface VideoProgress {
   sceneId: string
   shotId: string
   text: string
+  /** How a clip left over from the last time the app ran turned out, with its last message. */
+  resumed?: { ok: boolean; text: string }
 }
 
 /** Video service settings as the window sees them: never the keys themselves. */

@@ -670,6 +670,8 @@ function registerIpc(): void {
     const info = await project.loadProject(dir)
     open.set(info.root, info.meta)
     await remember(info.root)
+    // Clips that were still being made when the app closed: carries on by itself, reporting through videoProgress.
+    void video.resume(info.root).catch((err) => console.error('Could not pick up unfinished clips', err))
     return info
   })
 

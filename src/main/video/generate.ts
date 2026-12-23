@@ -52,20 +52,24 @@ import type { Shot } from '../../shared/shots'
 import { falTextPrice } from '../../shared/falPrice'
 import type { ClipCost, FalBalance, VideoProgress, VideoSettingsView } from '../../shared/types'
 import {
+  ClipStillThere,
   falBalance,
   falEstimate,
   falUpload,
+  finishJob,
   generateFal,
   generateLtx,
   generateSeedance,
   generateSeedanceAivideoapi,
   generateWan,
   ltxHealth,
+  parsePendingJob,
   seedanceInput,
   wanInput,
   type Fetch,
   type GenerateResult,
-  type MediaFile
+  type MediaFile,
+  type PendingJob
 } from './services'
 import { PROMPT_GUIDES, cleanPrompt, promptGuideId, promptRequest, writtenFor, type PromptWrittenFor } from '../../shared/promptGuides'
 import { walkerFrames } from '../../shared/walker'
@@ -159,9 +163,50 @@ const PROMPT_PICTURES = 6
 const PROMPT_PICTURE_SIDE = 768
 const PROMPT_TIMEOUT_MS = 5 * 60_000
 
+/** Where clips a service is still making are written down, inside the project's Generated folder. */
+const UNFINISHED = 'Unfinished'
+/** After this long a clip that still can't be fetched is given up; its job id stays in Generated. */
+const UNFINISHED_DAYS = 30
+
+interface ClipTake {
+  shotId: string
+  label: string
+  engine: string
+  prompt: string
+}
+
+/** Generated/Unfinished/<clip>.json: enough to fetch the clip and file it after the app was closed. */
+interface UnfinishedClip {
+  sceneId: string
+  take: ClipTake
+  record: Record<string, unknown>
+  job: PendingJob
+}
+
+function parseUnfinished(text: string): UnfinishedClip | null {
+  try {
+    const o = JSON.parse(text) as Partial<UnfinishedClip> | null
+    const job = parsePendingJob(o?.job)
+    const t = o?.take
+    if (!job || !t || typeof o.sceneId !== 'string' || typeof t.shotId !== 'string' || typeof t.label !== 'string' || typeof t.engine !== 'string') return null
+    return {
+      sceneId: o.sceneId,
+      take: { shotId: t.shotId, label: t.label, engine: t.engine, prompt: String(t.prompt ?? '') },
+      record: o.record && typeof o.record === 'object' ? o.record : {},
+      job
+    }
+  } catch {
+    return null
+  }
+}
+
+type OnQueued = (job: PendingJob) => Promise<void>
+
 export class VideoService {
   private running = new Map<string, AbortController>()
   private writing = new Map<string, AbortController>()
+  /** The Unfinished files of clips being waited for right now. */
+  private held = new Set<string>()
 
   constructor(private deps: VideoDeps) {}
 
@@ -568,7 +613,7 @@ export class VideoService {
         endpoint && Object.keys(values).length && this.deps.falModels
           ? await this.uploadExtras(root, referencesDir, await this.deps.falModels.spec(endpoint), values, this.deps.decrypt(s.falKey!), ctrl.signal)
           : undefined
-      const job = {
+      const base = {
         prompt,
         video,
         images,
@@ -596,13 +641,14 @@ export class VideoService {
         first_frame: first ?? null,
         last_frame: last ?? null,
         ...(model === 'ltx' ? { guide_follow: shot.guideFollow ?? 'layout', guide_strength: guideStrength, walking_figure: pose ? shot.walker : null } : {}),
-        seconds: job.seconds,
+        seconds: base.seconds,
         ...(extra ? { settings: values } : {}),
         started_at: new Date().toISOString()
       }
 
-      const run = async (): Promise<GenerateResult> =>
-        model === 'seedance'
+      const run = async (onQueued: OnQueued): Promise<GenerateResult> => {
+        const job = { ...base, onQueued }
+        return model === 'seedance'
           ? viaAivideoapi
             ? await generateSeedanceAivideoapi(this.deps.fetch, job, {
                 key: this.deps.decrypt(s.aivideoapiKey!),
@@ -618,8 +664,9 @@ export class VideoService {
                 endpointId: s.runpodEndpoint!,
                 size: LTX_SIZE_PX[s.ltxSize ?? '720p']
               })
+      }
 
-      return await this.fileClip(root, sceneId, { shotId, label, engine, prompt: shot.prompt.trim() }, model, record, run, status)
+      return await this.fileClip(root, sceneId, { shotId, label, engine, prompt: shot.prompt.trim() }, model, record, run, ctrl.signal, status)
     } catch (e) {
       if (ctrl.signal.aborted) throw new Error('Cancelled')
       throw e
@@ -715,24 +762,71 @@ export class VideoService {
       request: input,
       started_at: new Date().toISOString()
     }
-    const run = (): Promise<GenerateResult> => generateFal(this.deps.fetch, key, id, input, { signal, onStatus: status, pollMs: this.deps.pollMs }, name)
+    const run = (onQueued: OnQueued): Promise<GenerateResult> =>
+      generateFal(this.deps.fetch, key, id, input, { signal, onStatus: status, pollMs: this.deps.pollMs, onQueued }, name)
     // A clip made from scenes has its prompts there.
     const words = shot.prompt?.trim() || shot.description
-    return this.fileClip(root, sceneId, { shotId, label, engine: name, prompt: words }, name.toLowerCase().replace(/[^a-z0-9.]+/g, '-'), record, run, status)
+    return this.fileClip(
+      root,
+      sceneId,
+      { shotId, label, engine: name, prompt: words },
+      name.toLowerCase().replace(/[^a-z0-9.]+/g, '-'),
+      record,
+      run,
+      signal,
+      status
+    )
   }
 
-  /** Makes the clip, keeps it in <Project>/Generated with how it was made, whatever happens to the take later, and files the take. */
+  /** Makes the clip and files it. From the moment the service has the job until the clip is in, it is written down in Generated/Unfinished. */
   private async fileClip(
     root: string,
     sceneId: string,
-    take: { shotId: string; label: string; engine: string; prompt: string },
+    take: ClipTake,
     slug: string,
     record: Record<string, unknown>,
-    run: () => Promise<GenerateResult>,
+    run: (onQueued: OnQueued) => Promise<GenerateResult>,
+    signal: AbortSignal,
     status: (text: string) => void
   ): Promise<unknown> {
-    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
-    const archive = path.join(root, 'Generated', `${stamp} ${take.label} ${slug}`)
+    const name = `${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)} ${take.label} ${slug}`
+    const note = path.join(root, 'Generated', UNFINISHED, `${name}.json`)
+    this.held.add(note)
+    try {
+      const make = (): Promise<GenerateResult> =>
+        run(async (job) => {
+          const clip: UnfinishedClip = { sceneId, take, record, job }
+          // The job is running and may be charged, so carry on even if the note can't be written.
+          try {
+            await fs.mkdir(path.dirname(note), { recursive: true })
+            await fs.writeFile(`${note}.tmp`, JSON.stringify(clip, null, 2))
+            await fs.rename(`${note}.tmp`, note)
+          } catch (e) {
+            console.error('Could not write down the unfinished clip', e)
+          }
+        })
+      return await this.keepClip(root, sceneId, take, name, record, make, signal, status)
+    } finally {
+      this.held.delete(note)
+    }
+  }
+
+  /**
+   * Waits for the clip, keeps it in <Project>/Generated with how it was made, whatever happens to the take later, and
+   * files the take. Its Unfinished note goes once the clip is in or can't come any more.
+   */
+  private async keepClip(
+    root: string,
+    sceneId: string,
+    take: ClipTake | null,
+    name: string,
+    record: Record<string, unknown>,
+    run: () => Promise<GenerateResult>,
+    signal: AbortSignal,
+    status: (text: string) => void
+  ): Promise<unknown> {
+    const archive = path.join(root, 'Generated', name)
+    const settle = (): Promise<void> => fs.rm(path.join(root, 'Generated', UNFINISHED, `${name}.json`), { force: true }).catch(() => undefined)
     const keep = async (more: Record<string, unknown>): Promise<void> => {
       await fs.mkdir(path.dirname(archive), { recursive: true })
       await fs.writeFile(`${archive}.json`, JSON.stringify({ ...record, ...more }, null, 2))
@@ -741,23 +835,95 @@ export class VideoService {
     try {
       result = await run()
     } catch (e) {
+      const text = e instanceof Error ? e.message : String(e)
+      if (signal.aborted) {
+        await settle()
+        throw e
+      }
       // A clip the service made but that could not be downloaded: keep its address so it can be fetched by hand.
       const url = (e as { url?: string }).url
-      if (url) await keep({ error: e instanceof Error ? e.message : String(e), video_url: url }).catch(() => undefined)
-      throw url ? new Error(`${e instanceof Error ? e.message : String(e)}. Its address is saved in the project's Generated folder.`) : e
+      if (url) await keep({ error: text, video_url: url }).catch(() => undefined)
+      const saved = url ? " Its address is saved in the project's Generated folder." : ''
+      if (e instanceof ClipStillThere)
+        throw new ClipStillThere(`${text.replace(/\.$/, '')}. The clip was not cancelled: close and reopen the project to try again.${saved}`)
+      await settle()
+      throw url ? new Error(`${text}.${saved}`) : e
     }
+    // The note goes only after the clip is safely on disk.
     await fs.mkdir(path.dirname(archive), { recursive: true })
     await fs.writeFile(`${archive}.mp4`, result.video)
     await keep({ job_id: result.jobId, seed: result.seed ?? null, file: path.basename(`${archive}.mp4`) })
 
     const tmp = this.deps.tempFile('mp4')
-    await fs.mkdir(path.dirname(tmp), { recursive: true })
-    await fs.copyFile(`${archive}.mp4`, tmp)
-    status('Adding the clip to the takes')
     try {
+      if (!take) throw new Error('its shot is no longer in the list')
+      await fs.mkdir(path.dirname(tmp), { recursive: true })
+      await fs.copyFile(`${archive}.mp4`, tmp)
+      status('Adding the clip to the takes')
       return await this.deps.addTake(root, sceneId, take, tmp)
+    } catch (e) {
+      throw new Error(`The clip is in the project's Generated folder, but could not be added to the takes: ${e instanceof Error ? e.message : String(e)}`)
     } finally {
+      await settle()
       await fs.rm(tmp, { force: true }).catch(() => undefined)
+    }
+  }
+
+  /** Picks up the clips that were still being made when the app closed. Call it when a project opens. */
+  async resume(root: string): Promise<void> {
+    const dir = path.join(root, 'Generated', UNFINISHED)
+    const byShot = new Map<string, { note: string; clip: UnfinishedClip }[]>()
+    for (const file of (await fs.readdir(dir).catch(() => [] as string[])).filter((f) => f.endsWith('.json')).sort()) {
+      const note = path.join(dir, file)
+      const clip = parseUnfinished(await fs.readFile(note, 'utf8').catch(() => ''))
+      if (clip && !this.held.has(note)) byShot.set(clip.take.shotId, [...(byShot.get(clip.take.shotId) ?? []), { note, clip }])
+    }
+    await Promise.all(
+      [...byShot.values()].map(async (clips) => {
+        for (const { note, clip } of clips) await this.resumeOne(root, note, clip)
+      })
+    )
+  }
+
+  private async resumeOne(root: string, note: string, { sceneId, take, record, job }: UnfinishedClip): Promise<void> {
+    const { shotId } = take
+    // A clip being made for the shot right now goes first; this one waits for the next time the project opens.
+    if (this.running.has(shotId) || this.held.has(note)) return
+    const ctrl = new AbortController()
+    this.running.set(shotId, ctrl)
+    this.held.add(note)
+    const name = path.basename(note, '.json')
+    const status = (text: string): void => this.deps.progress({ sceneId, shotId, text })
+    let label = take.label
+    let outcome: VideoProgress['resumed']
+    try {
+      status('Picking up the clip from last time')
+      const s = await this.deps.readSettings()
+      // The shot may have moved in the list since, or be gone.
+      const now = await this.deps.shot(root, sceneId, shotId).catch(() => null)
+      label = now?.label ?? label
+      const run = async (): Promise<GenerateResult> => {
+        const key = { fal: s.falKey, aivideoapi: s.aivideoapiKey, runpod: s.runpodKey }[job.service]
+        if (!key) throw new ClipStillThere('The API key this clip was made with is no longer in Video settings')
+        return finishJob(this.deps.fetch, this.deps.decrypt(key), job, { signal: ctrl.signal, onStatus: status, pollMs: this.deps.pollMs })
+      }
+      await this.keepClip(root, sceneId, now && { ...take, label }, name, record, run, ctrl.signal, status)
+      outcome = { ok: true, text: `The clip that was still being made for ${label} is in its takes.` }
+    } catch (e) {
+      if (!ctrl.signal.aborted) {
+        const text = e instanceof Error ? e.message : String(e)
+        outcome = { ok: false, text: `The clip that was still being made for ${label}: ${text}` }
+        const old = Date.now() - Date.parse(String(record.started_at)) > UNFINISHED_DAYS * 86_400_000
+        if (old) await fs.rm(note, { force: true }).catch(() => undefined)
+        // Once it is no longer waited for, its job id is all there is to ask the service about it.
+        const file = path.join(root, 'Generated', `${name}.json`)
+        const waiting = await fs.stat(note).catch(() => null)
+        if (!waiting) await fs.writeFile(file, JSON.stringify({ ...record, job_id: job.id, error: text }, null, 2), { flag: 'wx' }).catch(() => undefined)
+      }
+    } finally {
+      this.held.delete(note)
+      this.running.delete(shotId)
+      this.deps.progress({ sceneId, shotId, text: '', ...(outcome ? { resumed: outcome } : {}) })
     }
   }
 }

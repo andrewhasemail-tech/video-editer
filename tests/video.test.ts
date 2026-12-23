@@ -486,8 +486,9 @@ describe('VideoService', () => {
     expect(progress.at(-1)).toBe('')
     expect(await fs.readdir(path.join(root, 'tmp'))).toEqual([])
     // A copy of every clip and its prompt stays in Generated/, whatever happens to the take.
-    const kept = (await fs.readdir(path.join(root, 'Generated'))).sort()
+    const kept = (await fs.readdir(path.join(root, 'Generated'))).filter((f) => f !== 'Unfinished').sort()
     expect(kept).toHaveLength(2)
+    expect(await fs.readdir(path.join(root, 'Generated', 'Unfinished'))).toEqual([])
     expect(kept[0]).toMatch(/1A seedance\.json$/)
     expect((await fs.readFile(path.join(root, 'Generated', kept[1]))).equals(clip)).toBe(true)
     expect(JSON.parse(await fs.readFile(path.join(root, 'Generated', kept[0]), 'utf8'))).toMatchObject({
@@ -669,5 +670,154 @@ describe('Send the Blender camera move box', () => {
     expect(withoutGuide('ltx', { camera, guideOff: true })).toBe(true)
     expect(withoutGuide('ltx', { camera })).toBe(false)
     expect(withoutGuide('seedance', {})).toBe(true)
+  })
+})
+
+describe('clips that are already paid for', () => {
+  const Q = 'https://queue.fal.run/b/requests/r'
+  const setup = async (status: () => Response | Promise<Response>, more: { root?: string; file?: () => Response; gone?: boolean } = {}) => {
+    const root = more.root ?? (await fs.mkdtemp(path.join(os.tmpdir(), 'sf-video-')))
+    await fs.mkdir(path.join(root, 'refs'), { recursive: true })
+    await fs.writeFile(path.join(root, 'refs', 'court.png'), 'court')
+    const net = fakeNet([
+      [/initiate/, () => json({ upload_url: 'https://up.example/x', file_url: 'https://v3.fal.media/1.jpg' })],
+      [/^PUT https:\/\/up/, () => new Response('')],
+      [/reference-to-video$/, () => json({ request_id: 'r', status_url: `${Q}/status`, response_url: Q })],
+      [/requests\/r\/status/, status],
+      [/^GET .*requests\/r$/, () => json({ video: { url: 'https://v3.fal.media/o.mp4' } })],
+      [/o\.mp4$/, more.file ?? (() => new Response(new Uint8Array(clip)))]
+    ])
+    const takes: { shotId: string; label: string }[] = []
+    const progress: { text: string; resumed?: { ok: boolean; text: string } }[] = []
+    const service = new VideoService({
+      fetch: net.fetch,
+      encrypt: (t) => t,
+      decrypt: (b) => b,
+      readSettings: async () => ({ falKey: 'secret-key' }),
+      writeSettings: async () => undefined,
+      shot: async () => {
+        if (more.gone) throw new Error('gone')
+        return {
+          shot: { ...newShot('s1'), prompt: 'Go.', guideOff: true, refPhotos: ['References/court.png'] },
+          label: '1A',
+          referencesDir: path.join(root, 'refs')
+        }
+      },
+      guideVideo: async () => '',
+      shrinkImage: (d) => d,
+      addTake: async (_r, _s, info) => takes.push(info),
+      tempFile: (ext) => path.join(root, 'tmp', `clip.${ext}`),
+      progress: (p) => progress.push(p),
+      pollMs: 0
+    })
+    const notes = (): Promise<string[]> => fs.readdir(path.join(root, 'Generated', 'Unfinished')).catch(() => [])
+    const cancelled = (): boolean => net.calls.some((c) => c.url.endsWith('/cancel'))
+    const sent = (): number => net.calls.filter((c) => c.url.endsWith('/reference-to-video')).length
+    return { root, service, net, takes, progress, notes, cancelled, sent }
+  }
+  const offline = (): never => {
+    throw new TypeError('fetch failed')
+  }
+  /** Leaves a clip half made, as closing the app does: the status check never answers. */
+  const closeMidway = async () => {
+    let asked = (): void => undefined
+    const asking = new Promise<void>((r) => (asked = r))
+    const app = await setup(() => (asked(), new Promise<Response>(() => undefined)))
+    void app.service.generate(app.root, 'sc', 's1').catch(() => undefined)
+    await asking
+    return app
+  }
+
+  it('waits out lost connections, busy servers and garbled answers without cancelling', async () => {
+    const bad = [
+      offline,
+      () => json({}, 503),
+      () => new Response('<html>Sign in to the wifi</html>'),
+      () => json({}, 404),
+      () => json({}, 429),
+      ...Array(20).fill(offline)
+    ]
+    const app = await setup(() => (bad.length ? bad.shift()!() : json({ status: 'COMPLETED' })))
+    await app.service.generate(app.root, 'sc', 's1')
+    expect(app.takes).toHaveLength(1)
+    expect(app.cancelled()).toBe(false)
+    expect(app.sent()).toBe(1)
+    expect(app.progress.some((p) => p.text.startsWith('No connection to Seedance'))).toBe(true)
+  })
+
+  it('does the same on RunPod and aivideoapi.ai', async () => {
+    let n = 0
+    const rp = fakeNet([
+      [/\/run$/, () => json({ id: 'j' })],
+      [/\/status\/j$/, () => (++n < 4 ? offline() : json({ status: 'COMPLETED', output: { video: clip.toString('base64') } }))]
+    ])
+    expect((await generateLtx(rp.fetch, job, { key: 'k', endpointId: 'abc12345xyz' })).video.equals(clip)).toBe(true)
+    expect(rp.calls.some((c) => c.url.includes('/cancel'))).toBe(false)
+    n = 0
+    const av = fakeNet([
+      [/initiate/, () => json({ upload_url: 'https://up.example/x', file_url: 'https://v3.fal.media/1.jpg' })],
+      [/^PUT /, () => new Response('')],
+      [/generations$/, () => json({ data: { taskId: 't' } })],
+      [/tasks\/t$/, () => (++n < 4 ? json({}, 502) : json({ data: { status: 'completed', output: { urls: ['https://x.example/o.mp4'] } } }))],
+      [/o\.mp4$/, () => new Response(new Uint8Array(clip))]
+    ])
+    expect((await generateSeedanceAivideoapi(av.fetch, job, { key: 'k', falKey: 'f' })).video.equals(clip)).toBe(true)
+  })
+
+  it('picks a clip up again after the app was closed, without paying for a second one', async () => {
+    const { root, notes } = await closeMidway()
+    expect(await notes()).toHaveLength(1)
+    expect(await fs.readFile(path.join(root, 'Generated', 'Unfinished', (await notes())[0]), 'utf8')).not.toContain('secret-key')
+    const again = await setup(() => json({ status: 'COMPLETED' }), { root })
+    // Opening the project twice must not fetch it twice.
+    await Promise.all([again.service.resume(root), again.service.resume(root)])
+    expect(again.takes).toMatchObject([{ shotId: 's1', label: '1A' }])
+    expect(again.sent()).toBe(0)
+    expect(await notes()).toEqual([])
+    expect(again.progress.at(-1)).toMatchObject({ text: '', resumed: { ok: true } })
+    const kept = (await fs.readdir(path.join(root, 'Generated'))).filter((f) => f !== 'Unfinished').sort()
+    expect(kept).toHaveLength(2)
+    expect(JSON.parse(await fs.readFile(path.join(root, 'Generated', kept[0]), 'utf8'))).toMatchObject({ prompt: 'Go.', job_id: 'r' })
+  })
+
+  it('keeps the note while the clip may still come, and drops it once it can not', async () => {
+    const { root, notes } = await closeMidway()
+    const refused = await setup(() => json({ detail: 'bad key' }, 401), { root })
+    await refused.service.resume(root)
+    expect(refused.cancelled()).toBe(false)
+    expect(await notes()).toHaveLength(1)
+    expect(refused.progress.at(-1)!.resumed!.text).toMatch(/reopen the project/)
+    const failed = await setup(() => json({ status: 'COMPLETED', error: 'Content policy' }), { root })
+    await failed.service.resume(root)
+    expect(await notes()).toEqual([])
+    const left = (await fs.readdir(path.join(root, 'Generated'))).find((f) => f.endsWith('.json'))!
+    expect(JSON.parse(await fs.readFile(path.join(root, 'Generated', left), 'utf8'))).toMatchObject({
+      job_id: 'r',
+      error: expect.stringMatching(/Content policy/)
+    })
+  })
+
+  it('keeps the clip when its shot was deleted, and forgets one the user cancels', async () => {
+    const { root, notes } = await closeMidway()
+    const gone = await setup(() => json({ status: 'COMPLETED' }), { root, gone: true })
+    await gone.service.resume(root)
+    expect(gone.takes).toEqual([])
+    expect((await fs.readdir(path.join(root, 'Generated'))).some((f) => f.endsWith('.mp4'))).toBe(true)
+    expect(gone.progress.at(-1)!.resumed!.text).toMatch(/Generated folder/)
+    expect(await notes()).toEqual([])
+
+    const app = await setup(() => (app.service.cancel('s1'), json({ status: 'IN_PROGRESS' })))
+    await expect(app.service.generate(app.root, 'sc', 's1')).rejects.toThrow('Cancelled')
+    expect(app.cancelled()).toBe(true)
+    expect(await app.notes()).toEqual([])
+  })
+
+  it('never sends the key to an address a project file made up', async () => {
+    const { root, notes } = await closeMidway()
+    const note = path.join(root, 'Generated', 'Unfinished', (await notes())[0])
+    await fs.writeFile(note, (await fs.readFile(note, 'utf8')).replaceAll('https://queue.fal.run/', 'https://queue.fal.run.evil.example/'))
+    const app = await setup(() => json({ status: 'COMPLETED' }), { root })
+    await app.service.resume(root)
+    expect(app.net.calls).toEqual([])
   })
 })
