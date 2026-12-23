@@ -43,7 +43,7 @@ export interface SetObject {
   recolor?: boolean
   /** For shape "model": a Poly Haven model id (search_models). It is scaled to fit size, standing on the bottom of the box. */
   model?: string
-  /** The downloaded model's .gltf, filled in by Story Creator, never taken from an agent. */
+  /** The downloaded model's .gltf, filled in by Video Generating App, never taken from an agent. */
   file?: string
   pos: Vec3
   size: Vec3

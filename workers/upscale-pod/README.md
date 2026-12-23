@@ -1,6 +1,6 @@
 # Upscale4K GPU worker (RunPod pod)
 
-The server that **Upscale4K.exe** and Storyframe's **Upscale to 4K** button send clips to. It
+The server that **Upscale4K.exe** and Video Generating App's **Upscale to 4K** button send clips to. It
 upscales to 4K (or 1440p or 1080p) with **SeedVR2** (live action) or **Real-ESRGAN** (anime, or as
 a fast option), keeps the frame rate and sound, and returns HEVC, H.264 or ProRes. The HTTP API is
 described at the top of `server.py`; it is the one Upscale4K.exe's client expects.
@@ -8,9 +8,9 @@ described at the top of `server.py`; it is the one Upscale4K.exe's client expect
 It runs on a **pod**, not Serverless, because Upscale4K.exe starts and stops a pod through RunPod's
 API and talks to it at `https://<pod id>-8000.proxy.runpod.net`. A stopped pod costs only its disk.
 
-## Story Creator rents its own pod
+## Video Generating App rents its own pod
 
-Story Creator's **Upscale to 4K** needs no setup beyond a RunPod key with pod access in Video
+Video Generating App's **Upscale to 4K** needs no setup beyond a RunPod key with pod access in Video
 settings (All, or Restricted with Pods read/write). Each time, it rents a fresh `upscale4k-auto`
 pod on the first free 48 GB GPU (L40S, RTX 6000 Ada, L40, A6000, A40), with a one-off password,
 and deletes it five minutes after the last upscale. The pod also deletes itself after 20 idle
@@ -45,7 +45,7 @@ pod can only restart on its own machine, whose GPU is often taken.
 | --- | --- | --- |
 | `UPSCALE4K_TOKEN` | (required) | Bearer token every request must carry |
 | `UPSCALE4K_IDLE_STOP_MINUTES` | 30 | The pod stops itself after this long with nothing to do (0 = never) |
-| `UPSCALE4K_IDLE_ACTION` | `stop` | `terminate` deletes the pod instead of stopping it (Story Creator's rented pods) |
+| `UPSCALE4K_IDLE_ACTION` | `stop` | `terminate` deletes the pod instead of stopping it (Video Generating App's rented pods) |
 | `UPSCALE4K_KEEP_HOURS` | 24 | Finished jobs nobody collected are deleted after this |
 | `SEEDVR2_MODEL` | `seedvr2_ema_7b_fp16.safetensors` | Or `seedvr2_ema_3b_fp16.safetensors`: faster, but it redraws small faces in motion |
 | `UPSCALE4K_FIDELITY` | 0.25 | Share of the plain enlargement of the original mixed into the AI result (0 to 1). Higher keeps faces and shapes truer to the source; lower keeps more invented detail |
@@ -68,7 +68,7 @@ CPU (slowly); SeedVR2 needs an NVIDIA GPU.
 
 `scripts/upscale-trial.cjs` rents a pod running any branch of this worker, upscales one clip once
 per variant (jobs take optional `fidelity`, `faces` and `model`), saves each result and log, and
-deletes the pod. Run it with Story Creator's own Electron so it can read the saved RunPod key:
+deletes the pod. Run it with Video Generating App's own Electron so it can read the saved RunPod key:
 
 ```
 node_modules\electron\dist\electron.exe scripts\upscale-trial.cjs --src <clip.mp4> --out <folder> --branch <branch> --variant a:faces=0 --variant b:fidelity=0

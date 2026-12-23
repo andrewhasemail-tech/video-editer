@@ -63,7 +63,7 @@ import {
 import { PROMPT_GUIDES, cleanPrompt, promptGuideId, promptRequest, writtenFor, type PromptWrittenFor } from '../../shared/promptGuides'
 import { walkerFrames } from '../../shared/walker'
 
-/** What Story Creator keeps in settings.json under "video". Keys are encrypted with safeStorage. */
+/** What Video Generating App keeps in settings.json under "video". Keys are encrypted with safeStorage. */
 export interface StoredVideoSettings {
   falKey?: string
   aivideoapiKey?: string

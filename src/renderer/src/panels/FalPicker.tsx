@@ -73,7 +73,7 @@ export function FalPicker({ label, catalog, own, endpoint, mode, onPick, onRefre
             </button>
           </div>
           <div className="gen-rows">
-            {mine.length > 0 && <div className="gen-maker">Set up in Story Creator</div>}
+            {mine.length > 0 && <div className="gen-maker">Set up in Video Generating App</div>}
             {mine.map((o) => (
               <button
                 key={o.key}

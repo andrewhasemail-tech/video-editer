@@ -65,7 +65,7 @@ export async function createProject(parentDir: string, name: string): Promise<Pr
   return { root, meta, wordCounts: await readWordCounts(root, meta) }
 }
 
-/** True when the folder holds a project.json, i.e. is a Story Creator project. */
+/** True when the folder holds a project.json, i.e. is a Video Generating App project. */
 export async function isProject(root: string): Promise<boolean> {
   return exists(path.join(root, META_FILE))
 }
@@ -75,7 +75,7 @@ export async function isProject(root: string): Promise<boolean> {
  * only project.json and the Draft, Scenes and Research folders are added.
  */
 export async function initProject(root: string): Promise<ProjectInfo> {
-  if (await exists(path.join(root, META_FILE))) throw new Error('This folder is already a Story Creator project')
+  if (await exists(path.join(root, META_FILE))) throw new Error('This folder is already a Video Generating App project')
   for (const dir of ['Draft', 'Scenes']) {
     const p = path.join(root, dir)
     if ((await exists(p)) && (await fs.readdir(p)).length > 0)
@@ -89,7 +89,7 @@ export async function initProject(root: string): Promise<ProjectInfo> {
 export async function loadProject(root: string): Promise<ProjectInfo> {
   const raw = await fs.readFile(path.join(root, META_FILE), 'utf8')
   const meta = JSON.parse(raw) as ProjectMeta
-  if (meta.format !== 1 || !Array.isArray(meta.binder)) throw new Error('This folder is not a Story Creator project')
+  if (meta.format !== 1 || !Array.isArray(meta.binder)) throw new Error('This folder is not a Video Generating App project')
   meta.layouts ??= {}
   const synced = await saveProject(root, meta)
   return { root, meta: synced, wordCounts: await readWordCounts(root, synced) }

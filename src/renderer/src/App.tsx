@@ -44,7 +44,7 @@ function Welcome(props: { onOpen(info: ProjectInfo): void }): ReactNode {
 
   return (
     <main className="welcome">
-      <h1>Story Creator</h1>
+      <h1>Video Generating App</h1>
       <p className="muted">Write the scene, plan the shots, block the camera.</p>
       <div className="row">
         <UpdateButton />
@@ -87,9 +87,9 @@ function Welcome(props: { onOpen(info: ProjectInfo): void }): ReactNode {
       {notProject && (
         <section className="welcome-card notice" role="alert">
           <p>
-            <strong>{notProject}</strong> isn&apos;t a Story Creator project yet.
+            <strong>{notProject}</strong> isn&apos;t a Video Generating App project yet.
           </p>
-          <p className="muted">Story Creator can make it one. Files already in the folder stay as they are; it adds project.json and Draft, Scenes and Research folders.</p>
+          <p className="muted">Video Generating App can make it one. Files already in the folder stay as they are; it adds project.json and Draft, Scenes and Research folders.</p>
           <div className="row">
             <button className="btn primary" disabled={busy} onClick={() => void run(() => window.storyframe.initProject(notProject))}>
               Make it a project

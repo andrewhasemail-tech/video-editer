@@ -2,8 +2,8 @@
  * Overnight runner: works through a queue of upscale tests on rented RunPod GPUs, within a time
  * limit and a spending cap, and deletes every pod it rented. Start it once; add tests while it runs.
  *
- * It reads the RunPod key that Story Creator keeps (encrypted) in its settings, so run it with
- * Story Creator's own Electron, from the code folder:
+ * It reads the RunPod key that Video Generating App keeps (encrypted) in its settings, so run it with
+ * Video Generating App's own Electron, from the code folder:
  *
  *   node_modules\electron\dist\electron.exe scripts\overnight-runner.cjs --dir <folder> --cap-usd 10
  *       [--start-at <ISO time>] [--hours 4] [--branch <branch>]
@@ -72,7 +72,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 function runpodKey() {
   const s = JSON.parse(fs.readFileSync(path.join(app.getPath('userData'), 'settings.json'), 'utf8'))
   const k = s.video && s.video.runpodKey
-  if (!k) throw new Error('No RunPod key in Story Creator settings (Video settings)')
+  if (!k) throw new Error('No RunPod key in Video Generating App settings (Video settings)')
   const key = k.startsWith('plain:') ? Buffer.from(k.slice(6), 'base64').toString('utf8') : safeStorage.decryptString(Buffer.from(k, 'base64'))
   return key.replace(/\s+/g, '')
 }
@@ -179,7 +179,7 @@ async function main() {
 
   say(`Overnight runner: folder ${dir}, starts ${new Date(o.startAt).toISOString()}, ends ${new Date(deadline).toISOString()}, cap ${o.cap} USD`)
   const key = runpodKey()
-  say('RunPod key read from Story Creator settings')
+  say('RunPod key read from Video Generating App settings')
   status()
   while (Date.now() < o.startAt && !stopAsked()) {
     await sleep(15000)

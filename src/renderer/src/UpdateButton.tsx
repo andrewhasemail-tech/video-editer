@@ -5,7 +5,7 @@ const clean = (e: unknown): string => (e instanceof Error ? e.message.replace(/^
 
 /**
  * Update app: checks the code folder's branch for a newer version when it appears, and on a press
- * downloads it, builds it and restarts Story Creator. `wait` holds the update while a save is running.
+ * downloads it, builds it and restarts Video Generating App. `wait` holds the update while a save is running.
  */
 export function UpdateButton(props: { wait?: boolean }): ReactNode {
   const [status, setStatus] = useState<AppUpdateStatus | null>(null)
@@ -27,21 +27,21 @@ export function UpdateButton(props: { wait?: boolean }): ReactNode {
         setNote({ text: s.text, error: s.state === 'error' || s.state === 'unavailable' })
         return
       }
-      if (!(await window.storyframe.appUpdate())) setNote({ text: 'Story Creator is up to date.' })
-      else setBusy('Restarting Story Creator…')
+      if (!(await window.storyframe.appUpdate())) setNote({ text: 'Video Generating App is up to date.' })
+      else setBusy('Restarting Video Generating App…')
     } catch (e) {
       setNote({ text: `Update failed: ${clean(e)}`, error: true })
       setBusy(null)
       return
     }
-    setBusy((b) => (b === 'Restarting Story Creator…' ? b : null))
+    setBusy((b) => (b === 'Restarting Video Generating App…' ? b : null))
   }
 
   const available = status?.state === 'available'
   const label = busy ?? (available ? `Update app (${status.behind} new)` : 'Update app')
   const title = available
-    ? `Download the newest version of Story Creator, build it and restart. ${status.text}`
-    : 'Check for a newer version of Story Creator and install it. The app restarts when it is done.'
+    ? `Download the newest version of Video Generating App, build it and restart. ${status.text}`
+    : 'Check for a newer version of Video Generating App and install it. The app restarts when it is done.'
   return (
     <span className="update">
       <button className={`btn${available ? ' primary' : ''}`} title={title} disabled={!!busy || props.wait} onClick={() => void press()}>

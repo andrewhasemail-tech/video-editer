@@ -1,4 +1,4 @@
-# Story Creator
+# Video Generating App
 
 A desktop app for taking a scene from prose to approved camera clips: write it, break it into
 shots, block the shots in a Blender environment, and file the approved takes by scene. Any AI
@@ -19,7 +19,7 @@ npm run typecheck
 npm run build      # production build into out/
 ```
 
-On Windows, `powershell -ExecutionPolicy Bypass -File scripts\desktop-shortcut.ps1` builds the app and puts a Storyframe shortcut with its icon on the desktop. After that, **Update app** in the top bar (or on the welcome screen) pulls the newest version of the branch, rebuilds and restarts Story Creator for you.
+On Windows, `powershell -ExecutionPolicy Bypass -File scripts\desktop-shortcut.ps1` builds the app and puts a Video Generating App shortcut with its icon on the desktop. After that, **Update app** in the top bar (or on the welcome screen) pulls the newest version of the branch, rebuilds and restarts Video Generating App for you.
 
 ## What works now
 
@@ -45,13 +45,13 @@ On Windows, `powershell -ExecutionPolicy Bypass -File scripts\desktop-shortcut.p
   make is recorded until Space or Stop; Esc discards). With no shot picked these make a new shot.
   In Auto the agent sets them, its camera changes apply at once, and **Agent: frame 4A** asks it
   to frame the selected shot (or every shot).
-- **Phone camera (📱 Phone):** your phone becomes a handheld virtual camera. Storyframe serves a
+- **Phone camera (📱 Phone):** your phone becomes a handheld virtual camera. Video Generating App serves a
   small page over your Wi-Fi (HTTPS on port 47322, with a certificate it makes itself, and a secret
   link in a QR code). Scan it, accept the "not private" warning once, tap **Start motion**: turning
   the phone turns the camera, the stick moves it (at the Move speed) and Up/Down change height.
   **Record move** and **Stop** on the phone use the same 3-2-1 countdown, which the phone shows
   and buzzes. On Android Chrome with ARCore, **Track position too (AR)** also follows the phone as
-  you walk. On iPhone, Safari asks once to allow motion. Windows may ask to let Storyframe on
+  you walk. On iPhone, Safari asks once to allow motion. Windows may ask to let Video Generating App on
   private networks; allow it, or the phone cannot reach the page.
 - **Export shot:** renders one shot into its own folder, `Scenes/<scene>/Shots/4A/`, ready for an
   AI video generator: `animation.mp4` (the Blender move), `first_frame.png`, `last_frame.png`
@@ -60,7 +60,7 @@ On Windows, `powershell -ExecutionPolicy Bypass -File scripts\desktop-shortcut.p
   faster and fine on a computer without a graphics card; **Full** renders it lit. The video is
   written with its index at the front, so video generators can read its length. Agents can do
   it too with the `export_shot` and `list_shot_exports` tools.
-- **Blender:** Storyframe finds Blender (or **Find Blender…** points to it) and runs it in the
+- **Blender:** Video Generating App finds Blender (or **Find Blender…** points to it) and runs it in the
   background with `resources/blender/storyframe_bridge.py`, talking over a local socket with a
   random token. Each scene gets `Scenes/<scene>/set.blend`, started from a simple blockout, and
   every shot with a camera becomes a keyed camera named `SF_<shot>` in it. Without Blender the
@@ -76,10 +76,10 @@ On Windows, `powershell -ExecutionPolicy Bypass -File scripts\desktop-shortcut.p
   Cancel. Play it in place, then **Approve** to file it in `Approved/` (the shot is marked
   approved) or **Reject** to move it to `Trash/Rejected takes/`. `takes.json` lists them.
 - **Agent panel:** chat with a built-in agent. By default it is **Claude through your own
-  Claude sign-in**: Storyframe runs the Claude Code program on this computer (`claude -p`) with
+  Claude sign-in**: Video Generating App runs the Claude Code program on this computer (`claude -p`) with
   your claude.ai plan, so no API key is needed; **Sign in** in Settings opens Claude's sign-in if
   you aren't. Claude Code's own tools are switched off for these runs, so Claude can only use
-  Storyframe's tools, reached through the local MCP server with a token made for each run.
+  Video Generating App's tools, reached through the local MCP server with a token made for each run.
   Other providers ask for an API key: Anthropic API, OpenAI, Google (Gemini) or any
   OpenAI-compatible local server (Ollama, LM Studio). Keys are encrypted with the system
   keychain and never reach the window.

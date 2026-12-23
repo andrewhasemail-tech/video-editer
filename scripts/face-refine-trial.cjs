@@ -3,8 +3,8 @@
  * re-generates the small faces of one clip once per variant with MiniMax H3, saves each result,
  * its face crops (before | after) and its log, and deletes the pod.
  *
- * It reads the RunPod key that Story Creator keeps (encrypted) in its settings, so run it with
- * Story Creator's own Electron, from the code folder:
+ * It reads the RunPod key that Video Generating App keeps (encrypted) in its settings, so run it with
+ * Video Generating App's own Electron, from the code folder:
  *
  *   node_modules\electron\dist\electron.exe scripts\face-refine-trial.cjs --src <clip.mp4> --out <folder>
  *       --ref <picture> [--ref <picture>] --prompt "<the clip's prompt>" [--branch <branch>]
@@ -70,7 +70,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 function runpodKey() {
   const s = JSON.parse(fs.readFileSync(path.join(app.getPath('userData'), 'settings.json'), 'utf8'))
   const k = s.video && s.video.runpodKey
-  if (!k) throw new Error('No RunPod key in Story Creator settings (Video settings)')
+  if (!k) throw new Error('No RunPod key in Video Generating App settings (Video settings)')
   const key = k.startsWith('plain:') ? Buffer.from(k.slice(6), 'base64').toString('utf8') : safeStorage.decryptString(Buffer.from(k, 'base64'))
   return key.replace(/\s+/g, '')
 }

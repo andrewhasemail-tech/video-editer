@@ -63,7 +63,7 @@ JOBS = ROOT / "jobs"
 REFS = ROOT / "refs"  # frame pictures sent ahead of a job (POST /refs)
 TOKEN = os.environ.get("UPSCALE4K_TOKEN", "")
 IDLE_STOP_MINUTES = float(os.environ.get("UPSCALE4K_IDLE_STOP_MINUTES", "30"))
-# "stop" keeps the pod for Upscale4K.exe to start again; "terminate" deletes it (pods Story Creator rents)
+# "stop" keeps the pod for Upscale4K.exe to start again; "terminate" deletes it (pods Video Generating App rents)
 IDLE_ACTION = "terminate" if os.environ.get("UPSCALE4K_IDLE_ACTION") == "terminate" else "stop"
 KEEP_HOURS = float(os.environ.get("UPSCALE4K_KEEP_HOURS", "24"))
 

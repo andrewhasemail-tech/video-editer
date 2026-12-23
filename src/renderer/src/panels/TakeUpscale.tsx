@@ -179,7 +179,7 @@ export function TakeUpscale({ root, sceneId, take, onTakes }: { root: string; sc
           ) : (
             <>
               {setup.fromTrayApp && <p className="muted small">Using the pod and password from the Upscale4K app on this computer.</p>}
-              {!setup.hasRunpodKey && <p className="muted small">Add your RunPod API key in Video settings so Story Creator can start and stop the GPU.</p>}
+              {!setup.hasRunpodKey && <p className="muted small">Add your RunPod API key in Video settings so Video Generating App can start and stop the GPU.</p>}
               <label className="small">
                 RunPod pod id
                 <input
