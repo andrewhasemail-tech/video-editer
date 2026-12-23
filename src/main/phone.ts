@@ -71,7 +71,7 @@ export class PhoneLink {
       // make one
     }
     const all = [...new Set([...ips, '127.0.0.1'])]
-    const pems = await generate([{ name: 'commonName', value: 'Story Creator phone camera' }], {
+    const pems = await generate([{ name: 'commonName', value: 'Video Generating App phone camera' }], {
       keySize: 2048,
       algorithm: 'sha256',
       notAfterDate: new Date(Date.now() + 365 * 86400_000),

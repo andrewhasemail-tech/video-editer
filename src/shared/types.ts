@@ -274,7 +274,7 @@ export interface StoryframeApi {
   pathForFile(file: File): string
 
   // Updating the app itself from its code folder (main/updater.ts)
-  /** Fetches the branch Story Creator runs from and says whether a newer version is there. */
+  /** Fetches the branch Video Generating App runs from and says whether a newer version is there. */
   appUpdateStatus(): Promise<AppUpdateStatus>
   /** Downloads and builds the newer version, then restarts the app. Resolves false when it was already current. */
   appUpdate(): Promise<boolean>

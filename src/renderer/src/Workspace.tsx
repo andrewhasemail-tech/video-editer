@@ -146,7 +146,7 @@ export function Workspace(): ReactNode {
   return (
     <div className="workspace">
       <header className="topbar">
-        <strong>Story Creator</strong>
+        <strong>Video Generating App</strong>
         <span className="muted">{meta.name}</span>
         <label className="sr" htmlFor="layout">
           Layout

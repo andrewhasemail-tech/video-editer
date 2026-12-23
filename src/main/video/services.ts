@@ -150,7 +150,7 @@ export interface SeedanceOptions {
   key: string
   tier?: SeedanceTier
   resolution?: '480p' | '720p' | '1080p'
-  /** Seedance can add sound; Story Creator leaves it off by default. */
+  /** Seedance can add sound; Video Generating App leaves it off by default. */
   audio?: boolean
   /** The shot's own settings for the generator, on top of the ones above. */
   extra?: Record<string, unknown>
@@ -267,7 +267,7 @@ export function wanInput(
     // With a guide the clip may be at most 15 s (the reference video's limit).
     duration: Math.min(15, Math.max(2, Math.round(job.seconds))),
     audio: !!opts.audio,
-    // Story Creator's prompt already says what each file is; letting fal rewrite it loses that.
+    // Video Generating App's prompt already says what each file is; letting fal rewrite it loses that.
     enable_prompt_expansion: false
   }
 }

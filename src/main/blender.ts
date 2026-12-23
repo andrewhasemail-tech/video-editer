@@ -55,7 +55,7 @@ export function blenderLaunch(exe: string, script: string): BridgeLaunch {
 }
 
 /**
- * Runs Blender in the background with the Story Creator bridge and sends it commands over a
+ * Runs Blender in the background with the Video Generating App bridge and sends it commands over a
  * local socket guarded by a random token. Commands go one at a time, as Blender runs them.
  */
 export class BlenderBridge {

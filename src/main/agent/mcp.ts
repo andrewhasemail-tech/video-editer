@@ -7,7 +7,7 @@ import { TOOL_DEFS, type ToolResult } from './tools'
 
 /**
  * A local Model Context Protocol server, so outside agents (Claude Desktop, Claude Code, Cursor,
- * Gemini CLI, ChatGPT…) can use Story Creator's tools. It listens on 127.0.0.1 only, and every
+ * Gemini CLI, ChatGPT…) can use Video Generating App's tools. It listens on 127.0.0.1 only, and every
  * request needs the bearer token shown in the agent settings.
  */
 export class McpHttpServer {
@@ -64,7 +64,7 @@ export class McpHttpServer {
           }
         }
         if (!ok) {
-          return void res.writeHead(401, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: 'Missing or wrong Story Creator token' }))
+          return void res.writeHead(401, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: 'Missing or wrong Video Generating App token' }))
         }
         let body: unknown
         if (req.method === 'POST') {

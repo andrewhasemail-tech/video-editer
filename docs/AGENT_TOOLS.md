@@ -1,13 +1,13 @@
-# Using Storyframe as an AI agent (MCP)
+# Using Video Generating App as an AI agent (MCP)
 
-Storyframe is a film pre-production app. A writer drafts scenes, plans each scene's shots, places
+Video Generating App is a film pre-production app. A writer drafts scenes, plans each scene's shots, places
 the shot cameras in a rough 3D set, and exports every shot as a folder that an AI video
 generator can load. You can do most of that through its tools. Paste this file into an agent's
 instructions to brief it.
 
 ## Connecting
 
-Storyframe must be running, with a project open. It serves MCP over streamable HTTP on this
+Video Generating App must be running, with a project open. It serves MCP over streamable HTTP on this
 computer only:
 
 ```

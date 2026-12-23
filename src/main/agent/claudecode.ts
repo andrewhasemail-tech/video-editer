@@ -8,7 +8,7 @@ import type { ChatPart } from '../../shared/agent'
  * Runs Claude through the Claude Code program on this computer, signed in with the user's own
  * claude.ai account, so no API key is needed. Each message is one `claude -p` run; the
  * conversation continues with --resume. Claude Code's own tools (files, commands, web) are off:
- * the only tools are Story Creator's, reached through the app's local MCP server with a token that
+ * the only tools are Video Generating App's, reached through the app's local MCP server with a token that
  * lives only for that run.
  */
 
@@ -64,7 +64,7 @@ export interface ClaudeRun {
   /** Model alias or id; "default" leaves it to Claude Code and the user's plan. */
   model: string
   systemPrompt: string
-  /** Story Creator's tools for this run, with a one-off token. Left out, Claude answers in text without any tools. */
+  /** Video Generating App's tools for this run, with a one-off token. Left out, Claude answers in text without any tools. */
   mcp?: { url: string; token: string }
   resume: string | null
   text: string

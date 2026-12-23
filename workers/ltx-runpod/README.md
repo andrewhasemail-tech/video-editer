@@ -1,6 +1,6 @@
-# Storyframe LTX 2.5 server (RunPod Serverless)
+# Video Generating App LTX 2.5 server (RunPod Serverless)
 
-Storyframe's **Generate with LTX 2.5** button sends a shot here: the prompt, the grey Blender render
+Video Generating App's **Generate with LTX 2.5** button sends a shot here: the prompt, the grey Blender render
 of the camera move (the guide video), and optional photos. This worker turns the guide into an edge
 video, runs Lightricks' LTX 2.5 IC-LoRA pipeline with the union-control adapter on it, and returns
 the clip. The request and reply are described at the top of `handler.py`.
@@ -17,12 +17,12 @@ the clip. The request and reply are described at the top of `handler.py`.
    - Max workers 1, active workers 0, idle timeout 5 s, execution timeout 1800 s.
    - Attach the network volume.
    - Environment variable `HF_TOKEN` = the Hugging Face token (as a RunPod secret).
-4. Copy the endpoint id into Storyframe's Video settings with a RunPod API key, and press Test.
+4. Copy the endpoint id into Video Generating App's Video settings with a RunPod API key, and press Test.
 
 The first job after setting up downloads the models (10 to 20 minutes, billed as GPU time on
 some data centres). After that a cold start loads them from the volume in a minute or two.
 
-Sizes: Storyframe asks for 720p, 1080p or 1440p (Video settings → Size). 1440p is generated at
+Sizes: Video Generating App asks for 720p, 1080p or 1440p (Video settings → Size). 1440p is generated at
 2560 x 1536 and takes roughly 2.5 times the GPU time of 1080p; a 10-second 1440p clip should still finish
 well inside the 1800 s execution timeout, but raise it if jobs time out.
 

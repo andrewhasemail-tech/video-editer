@@ -49,7 +49,7 @@ the whole frame as before.
 
 ## Trying it
 
-From Story Creator's code folder on Windows (it uses Story Creator's saved RunPod key):
+From Video Generating App's code folder on Windows (it uses Video Generating App's saved RunPod key):
 
 ```
 node_modules\electron\dist\electron.exe scripts\face-refine-trial.cjs --branch <branch> ^

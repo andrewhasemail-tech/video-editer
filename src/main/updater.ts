@@ -22,7 +22,7 @@ export function needsInstall(changed: string[]): boolean {
 }
 
 /**
- * Updates Story Creator when it runs from a git checkout (the desktop shortcut runs the code
+ * Updates Video Generating App when it runs from a git checkout (the desktop shortcut runs the code
  * folder itself): fetches its branch, fast-forwards to it, reinstalls packages if they changed,
  * rebuilds out/ and leaves the restart to the caller.
  */
@@ -45,7 +45,7 @@ export class AppUpdater {
   /** Looks for new commits on the branch this copy follows (fetches it first). */
   async status(): Promise<AppUpdateStatus> {
     if (!existsSync(path.join(this.dir, '.git')))
-      return { state: 'unavailable', text: 'This copy of Story Creator was not installed from its code folder, so it cannot update itself.' }
+      return { state: 'unavailable', text: 'This copy of Video Generating App was not installed from its code folder, so it cannot update itself.' }
     try {
       const branch = await this.git('rev-parse', '--abbrev-ref', 'HEAD')
       if (branch === 'HEAD') return { state: 'unavailable', text: 'The code folder is not on a branch, so there is nothing to update from.' }
@@ -54,7 +54,7 @@ export class AppUpdater {
       await this.git('fetch', '--quiet', remote, rest.join('/'))
       const behind = Number(await this.git('rev-list', '--count', `HEAD..${upstream}`)) || 0
       const latest = behind ? await this.git('log', '-1', '--format=%s', upstream) : undefined
-      if (behind === 0) return { state: 'current', branch, upstream, behind, text: 'Story Creator is up to date.' }
+      if (behind === 0) return { state: 'current', branch, upstream, behind, text: 'Video Generating App is up to date.' }
       return { state: 'available', branch, upstream, behind, latest, text: `${behind} new ${behind === 1 ? 'change' : 'changes'}: ${latest}` }
     } catch (e) {
       return { state: 'error', text: `Could not check for updates: ${e instanceof Error ? e.message : String(e)}` }
@@ -85,7 +85,7 @@ export class AppUpdater {
         this.say('build', 'Building the new version…')
         await npm(['run', 'build'])
       }
-      this.say('restart', 'Restarting Story Creator…')
+      this.say('restart', 'Restarting Video Generating App…')
       return true
     } finally {
       this.busy = false

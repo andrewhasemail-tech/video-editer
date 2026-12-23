@@ -74,7 +74,7 @@ export const TOOL_DEFS = [
   {
     name: 'propose_shots',
     description:
-      'Proposes new shots to add to the end of a scene\'s shot list. The user reviews and accepts them in Story Creator; nothing changes until then. Quote the exact words of the scene each shot covers, so the user can jump to that line.',
+      'Proposes new shots to add to the end of a scene\'s shot list. The user reviews and accepts them in Video Generating App; nothing changes until then. Quote the exact words of the scene each shot covers, so the user can jump to that line.',
     input_schema: {
       type: 'object',
       properties: {
@@ -240,7 +240,7 @@ export const TOOL_DEFS = [
   {
     name: 'suggest_edit',
     description:
-      'Suggests a change to the scene\'s text: replace one exact passage with new words. The user accepts or rejects it in Story Creator; the text never changes without them. The passage must appear exactly once in the scene.',
+      'Suggests a change to the scene\'s text: replace one exact passage with new words. The user accepts or rejects it in Video Generating App; the text never changes without them. The passage must appear exactly once in the scene.',
     input_schema: {
       type: 'object',
       properties: { scene_id: sceneId, find: { type: 'string' }, replace: { type: 'string' }, reason: { type: 'string' } },
@@ -255,7 +255,7 @@ const IMAGE_EXT: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/
 
 function resolveScene(s: ToolServices, input: Record<string, unknown>): { root: string; meta: ProjectMeta; id: string; number: number; title: string; file: string } {
   const act = s.active()
-  if (!act) throw new Error('No project is open in Story Creator')
+  if (!act) throw new Error('No project is open in Video Generating App')
   const meta = s.meta(act.root)
   const id = typeof input.scene_id === 'string' && input.scene_id ? input.scene_id : act.sceneId
   if (!id) throw new Error('No scene is open. Pass scene_id (see list_scenes).')
@@ -404,7 +404,7 @@ async function run(s: ToolServices, name: string, input: Record<string, unknown>
   switch (name) {
     case 'list_scenes': {
       const act = s.active()
-      if (!act) throw new Error('No project is open in Story Creator')
+      if (!act) throw new Error('No project is open in Video Generating App')
       const meta = s.meta(act.root)
       const scenes = listScenes(meta.binder).map((n, i) => ({ id: n.id, number: i + 1, title: n.title, synopsis: n.synopsis ?? '', open: n.id === act.sceneId }))
       return { text: JSON.stringify({ project: meta.name, scenes }, null, 1) }
@@ -450,7 +450,7 @@ async function run(s: ToolServices, name: string, input: Record<string, unknown>
     }
     case 'build_environment': {
       const sc = resolveScene(s, input)
-      if (!(await s.blenderAvailable())) throw new Error('Blender is not installed or Story Creator cannot find it, so the set cannot be built')
+      if (!(await s.blenderAvailable())) throw new Error('Blender is not installed or Video Generating App cannot find it, so the set cannot be built')
       const set = parseSetSpec(input)
       let warn = set.dropped?.length
         ? `\nLeft out ${set.dropped.join(', ')}: they would enclose the camera (a sky dome or a box around the view). Use sky for the sky colour, and far scenery as flat boxes or planes.`
@@ -469,7 +469,7 @@ async function run(s: ToolServices, name: string, input: Record<string, unknown>
       const sc = resolveScene(s, input)
       if (!s.scriptsAllowed?.() || !s.runBlenderPython)
         throw new Error('Blender scripts are turned off. Ask the user to turn on "Let the agent write Blender scripts" in the Agent settings, or use build_environment.')
-      if (!(await s.blenderAvailable())) throw new Error('Blender is not installed or Story Creator cannot find it')
+      if (!(await s.blenderAvailable())) throw new Error('Blender is not installed or Video Generating App cannot find it')
       const code = String(input.code ?? '')
       if (!code.trim()) throw new Error('No code given')
       if (code.length > 200_000) throw new Error('The script is too long; build the set in several calls.')
@@ -522,7 +522,7 @@ async function run(s: ToolServices, name: string, input: Record<string, unknown>
     }
     case 'list_photos': {
       const act = s.active()
-      if (!act) throw new Error('No project is open in Story Creator')
+      if (!act) throw new Error('No project is open in Video Generating App')
       const kinds: photos.PhotoKind[] = photos.isKind(input.kind) ? [input.kind] : ['locations', 'characters']
       const out: Record<string, unknown> = {}
       for (const k of kinds) out[k] = await photos.listGroups(act.root, k)
@@ -530,7 +530,7 @@ async function run(s: ToolServices, name: string, input: Record<string, unknown>
     }
     case 'view_photo': {
       const act = s.active()
-      if (!act) throw new Error('No project is open in Story Creator')
+      if (!act) throw new Error('No project is open in Video Generating App')
       if (!photos.isKind(input.kind)) throw new Error('kind must be locations or characters')
       const file = photos.photoPath(act.root, input.kind, String(input.folder ?? ''), String(input.file ?? ''))
       const data = await fs.readFile(file).catch(() => {
@@ -559,7 +559,7 @@ async function run(s: ToolServices, name: string, input: Record<string, unknown>
     }
     case 'export_shot': {
       const sc = resolveScene(s, input)
-      if (!(await s.blenderAvailable())) throw new Error('Blender is not installed or Story Creator cannot find it, so the shot cannot be rendered')
+      if (!(await s.blenderAvailable())) throw new Error('Blender is not installed or Video Generating App cannot find it, so the shot cannot be rendered')
       const shots = await s.serial(sc.root, () => project.readShots(sc.root, sc.meta, sc.id))
       const { shot, label } = findShot(shots, sc.number, input.shot)
       if (!shot.camera) throw new Error(`Shot ${label} has no camera yet. Set one with set_shot_camera first.`)

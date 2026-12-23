@@ -14,7 +14,7 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { RUNPOD_PODS, WORKER_BRANCH, type Fetch } from './upscale'
 
-/** Name of the pods Story Creator rents for fixing faces and deletes again afterwards. */
+/** Name of the pods Video Generating App rents for fixing faces and deletes again afterwards. */
 export const FACE_POD_NAME = 'facerefine-auto'
 /** Cards MiniMax H3 fits on (48 GB or more), best first. RunPod's own GPU type ids. */
 export const FACE_POD_GPUS = ['NVIDIA L40S', 'NVIDIA RTX 6000 Ada Generation', 'NVIDIA L40', 'NVIDIA A100 80GB PCIe', 'NVIDIA A100-SXM4-80GB']

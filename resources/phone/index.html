@@ -4,7 +4,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
 <meta name="theme-color" content="#16171a" />
-<title>Story Creator phone camera</title>
+<title>Video Generating App phone camera</title>
 <style>
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   html, body { margin: 0; height: 100%; background: #16171a; color: #e6e7ea; font: 15px/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif; overscroll-behavior: none; touch-action: none; user-select: none; -webkit-user-select: none; }
@@ -65,7 +65,7 @@
 </head>
 <body>
   <div id="top">
-    <header><span class="dot" id="dot"></span><b>Story Creator camera</b><span class="muted" id="shot"></span></header>
+    <header><span class="dot" id="dot"></span><b>Video Generating App camera</b><span class="muted" id="shot"></span></header>
     <div id="status" class="muted">Connecting…</div>
     <div class="row">
       <button class="primary" id="motion">Start motion</button>
@@ -105,7 +105,7 @@
   function connect() {
     ws = new WebSocket(`wss://${location.host}/ws?t=${encodeURIComponent(token)}`)
     ws.onopen = () => { $('dot').classList.add('on'); status(motionOn ? 'Connected. Move the phone to move the camera.' : 'Connected. Tap Start motion.'); send({ type: 'hello' }) }
-    ws.onclose = () => { $('dot').classList.remove('on'); status('Not connected. Is the phone panel still open in Story Creator? Retrying…'); setTimeout(connect, 1500) }
+    ws.onclose = () => { $('dot').classList.remove('on'); status('Not connected. Is the phone panel still open in Video Generating App? Retrying…'); setTimeout(connect, 1500) }
     ws.onmessage = (e) => {
       let m
       try { m = JSON.parse(e.data) } catch { return }

@@ -8,10 +8,10 @@
  *
  * The pod is started through RunPod's REST API with the RunPod key from Video settings, and the
  * worker is reached at https://<pod id>-8000.proxy.runpod.net with its server password. When the
- * last upscale Story Creator started is done, the pod is stopped again if Story Creator started it and
+ * last upscale Video Generating App started is done, the pod is stopped again if Video Generating App started it and
  * the worker has nothing else queued (the worker also stops itself after 30 idle minutes).
  *
- * Pod id and password come from Story Creator's own settings, or else from the Upscale4K tray app's
+ * Pod id and password come from Video Generating App's own settings, or else from the Upscale4K tray app's
  * settings on the same computer (%APPDATA%\Upscale4K\settings.json), so setting up one sets up both.
  */
 
@@ -123,7 +123,7 @@ export interface UpscaleDeps {
   pollMs?: number
   /** How long to wait for a stopped pod to come up, in ms. */
   startTimeoutMs?: number
-  /** How long the pod may sit idle after the last upscale before Story Creator stops it, in ms. */
+  /** How long the pod may sit idle after the last upscale before Video Generating App stops it, in ms. */
   idleStopMs?: number
 }
 
@@ -181,7 +181,7 @@ async function failure(res: Response, what: string): Promise<Error> {
 }
 
 interface Conn {
-  /** A pod Story Creator rented for this and deletes when done. */
+  /** A pod Video Generating App rented for this and deletes when done. */
   auto?: boolean
   podId: string
   token: string
@@ -225,7 +225,7 @@ function normalEnv(env: unknown): Record<string, string> | undefined {
 
 const workerUrl = (podId: string): string => `https://${podId}-8000.proxy.runpod.net`
 
-/** Name of the pods Story Creator rents for upscaling and deletes again afterwards. */
+/** Name of the pods Video Generating App rents for upscaling and deletes again afterwards. */
 export const AUTO_POD_NAME = 'upscale4k-auto'
 /** 48 GB cards SeedVR2 fits on at 4K, best first. RunPod's own GPU type ids. */
 export const AUTO_POD_GPUS = ['NVIDIA L40S', 'NVIDIA RTX 6000 Ada Generation', 'NVIDIA L40', 'NVIDIA RTX A6000', 'NVIDIA A40']
@@ -493,7 +493,7 @@ export class UpscaleService {
   private async ensureUp(c: Conn, status: (t: string) => void, signal: AbortSignal): Promise<void> {
     if (await this.health(c, signal)) return
     if (c.auto) return this.waitUp(c, status, signal, 'Setting up the GPU (the first few minutes install the upscaler and download its models)')
-    if (!c.key) throw new Error('The upscale server is not running. Add your RunPod API key in Video settings so Story Creator can start it.')
+    if (!c.key) throw new Error('The upscale server is not running. Add your RunPod API key in Video settings so Video Generating App can start it.')
     const st = await this.podStatus(c)
     if (!['RUNNING', 'STARTING', 'PROVISIONING'].includes(st)) {
       status('Starting the GPU')
@@ -654,7 +654,7 @@ export class UpscaleService {
     const sub = await this.deps.fetch(`${FAL_QUEUE}/${TOPAZ_ENDPOINT}`, {
       method: 'POST',
       headers: { ...auth, 'Content-Type': 'application/json' },
-      // H.264 rather than fal's default H.265: many players, Story Creator's own included, can't play 4K H.265 without a graphics card.
+      // H.264 rather than fal's default H.265: many players, Video Generating App's own included, can't play 4K H.265 without a graphics card.
       body: JSON.stringify({ video_url: url, model, upscale_factor: factor, H264_output: true }),
       signal
     })

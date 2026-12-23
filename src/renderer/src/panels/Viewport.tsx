@@ -613,7 +613,7 @@ export function ViewportPanel({ api, containerApi }: IDockviewPanelProps): React
                   <li>Record and Stop on the phone record the move, with the same 3-2-1.</li>
                 </ol>
                 <p className="small muted">
-                  If the phone cannot open the page, Windows may have blocked it: allow Story Creator on private networks when Windows asks.
+                  If the phone cannot open the page, Windows may have blocked it: allow Video Generating App on private networks when Windows asks.
                 </p>
                 <p className="small mono phone-url">{phone.url}</p>
                 {phone.others.length > 0 && <p className="small muted">Other addresses of this computer: {phone.others.join(', ')}</p>}
